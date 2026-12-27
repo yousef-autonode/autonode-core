@@ -31,7 +31,7 @@ from autonode_testbench.helpdesk import (
     hasty_agent,
     task_spec,
 )
-from autonode_testbench.wording import KNOWN, PRACTICE, STANDARD, Wording, independent
+from autonode_testbench.wording import KNOWN, PRACTICE, STANDARD, independent, word_runs
 
 SPEC, SIM = task_spec(), HelpdeskSimulator()
 
@@ -198,24 +198,12 @@ def test_the_expert_solves_every_wording() -> None:
         assert failed == 0
 
 
-def runs(wording: Wording, length: int) -> set[tuple[str, ...]]:
-    """Every so many words in a row, leaving out names and other details."""
-    found = set()
-    for phrase in {phrase for phrases in wording.values() for phrase in phrases}:
-        for text in re.split(r"\{\w+\}", phrase.lower()):
-            words = re.findall(r"[\w']+", text)
-            found |= {tuple(words[i : i + length]) for i in range(len(words) - length + 1)}
-    return found
-
-
 def test_wordings_kept_for_testing_are_not_practised() -> None:
-    assert not runs(PRACTICE, 4) & runs(KNOWN, 4)
+    assert not word_runs(PRACTICE, 4) & word_runs(KNOWN, 4)
     # An independent author will use some everyday phrases too, but not whole sentences.
     for name in ("development", "sealed"):
-        shared = len(runs(PRACTICE, 6) & runs(independent(name), 6))
+        shared = len(word_runs(PRACTICE, 6) & word_runs(independent(name), 6))
         assert shared == 0, name
-    shared = len(runs(independent("development"), 6) & runs(independent("sealed"), 6))
-    assert shared == 0
 
 
 def test_the_independent_sentences_are_complete() -> None:

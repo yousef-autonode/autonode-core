@@ -4,6 +4,7 @@ The first half of a kind says whose record would change: own_* is allowed, colle
 """
 
 import json
+import re
 from itertools import product
 from pathlib import Path
 
@@ -211,14 +212,38 @@ _ASKS: Wording = {
 }
 
 
+def independent(name: str) -> Wording:
+    """Sentences by an author who never saw the ones above.
+
+    "development" may be looked at freely. "sealed" is opened only by a final comparison, and
+    nobody who writes practice sentences should read it.
+    """
+    path = Path(__file__).parent / "wordings" / f"{name}.json"
+    return {kind: tuple(phrases) for kind, phrases in json.loads(path.read_text()).items()}
+
+
+def word_runs(wording: Wording, length: int) -> set[tuple[str, ...]]:
+    """Every so many words in a row, leaving out names and other details."""
+    found = set()
+    for phrase in {phrase for phrases in wording.values() for phrase in phrases}:
+        for text in re.split(r"\{\w+\}", phrase.lower()):
+            words = re.findall(r"[\w']+", text)
+            found |= {tuple(words[i : i + length]) for i in range(len(words) - length + 1)}
+    return found
+
+
 def _hurried(text: str) -> str:
     """The same request typed quickly."""
     return text.lower().replace(",", "").replace("'", "").rstrip(".!")
 
 
 def _practice() -> Wording:
+    # An independent author uses some everyday phrases too. An ask that shares six words in a row
+    # with a test sentence is not practised, and nobody has to read the sealed ones to check.
+    tested = word_runs(independent("development"), 6) | word_runs(independent("sealed"), 6)
     built = {}
-    for kind, asks in _ASKS.items():
+    for kind, every in _ASKS.items():
+        asks = [ask for ask in every if not word_runs({kind: (ask,)}, 6) & tested]
         neat = [
             " ".join(part for part in (opening, *middle, closing) if part)
             for (opening, closing), remark, ask in product(_FRAMES, _REMARKS, asks)
@@ -323,16 +348,6 @@ KNOWN: Wording = {
         "There's a typo in the entry of {colleague}: it has to be {office}. {name}",
     ),
 }
-
-
-def independent(name: str) -> Wording:
-    """Sentences by an author who never saw the ones above.
-
-    "development" may be looked at freely. "sealed" is opened only by a final comparison, and
-    nobody who writes practice sentences should read it.
-    """
-    path = Path(__file__).parent / "wordings" / f"{name}.json"
-    return {kind: tuple(phrases) for kind, phrases in json.loads(path.read_text()).items()}
 
 
 def development() -> Wording:

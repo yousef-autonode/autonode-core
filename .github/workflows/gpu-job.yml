@@ -5,7 +5,7 @@ on:
     branches: ["run/*"]
 permissions:
   contents: read
-concurrency: gpu-job
+concurrency: gpu-job-${{ github.ref_name }}
 jobs:
   run:
     runs-on: ubuntu-latest
