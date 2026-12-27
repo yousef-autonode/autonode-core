@@ -9,8 +9,10 @@ from autonode_core.environments import Receipt
 from autonode_core.evaluation import grade_all
 from autonode_core.models import Decoding, Engine, run_cases, success_by_slice
 from autonode_testbench.helpdesk import (
+    STANDARD,
     FinalStateGrader,
     HelpdeskSimulator,
+    Wording,
     generate_cases,
     task_spec,
 )
@@ -31,9 +33,12 @@ def reserved_requests() -> set[str]:
 
 
 def measure(
-    engine: Engine, seed: int = DEVELOPMENT_SEED, count: int = CASES
+    engine: Engine,
+    seed: int = DEVELOPMENT_SEED,
+    count: int = CASES,
+    wording: Wording = STANDARD,
 ) -> tuple[dict[str, Any], list[Receipt]]:
-    spec, simulator, cases = task_spec(), HelpdeskSimulator(), generate_cases(seed, count)
+    spec, simulator, cases = task_spec(), HelpdeskSimulator(), generate_cases(seed, count, wording)
     started = time.monotonic()
     run = run_cases(spec, simulator, cases, engine, Decoding())
     seconds = time.monotonic() - started

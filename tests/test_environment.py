@@ -22,6 +22,7 @@ from autonode_core.environments import (
 )
 from autonode_core.errors import ContractError, PolicyViolation
 from autonode_testbench.helpdesk import (
+    REWORDED,
     FinalStateGrader,
     HelpdeskSimulator,
     careful_agent,
@@ -182,3 +183,9 @@ def test_scripted_agents_behave_as_described() -> None:
         c.case_id for c in cases if c.faults.get("order_item") is Fault.TIMEOUT_AFTER_EFFECT
     }
     assert all(s.errors == ("repeated_change",) for s in hasty if not s.success)
+
+
+def test_reworded_cases_share_no_request_with_the_standard_ones() -> None:
+    reworded = {str(c.inputs["message"]) for c in generate_cases(300, 300, REWORDED)}
+    standard = {str(c.inputs["message"]) for s in (1, 100, 200) for c in generate_cases(s, 600)}
+    assert len(reworded) > 200 and not reworded & standard
