@@ -1,0 +1,36 @@
+# Re-scores finished runs from their stored receipts. Uses no GPU and no Modal secrets.
+name: independent-check
+on:
+  push:
+    branches: ["claude/project-thread-jao5l7"]
+    paths: ["review/**", ".github/workflows/independent-check.yml"]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  rescore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -e .
+      - run: |
+          for pair in \
+            52156797320:7dac72b 52151238303:86680cf 52145470283:3de9c9f 52140224610:2b18e9c \
+            52134866470:32c7a3d 52132787289:ae14b5a 52128787623:a6d0377 52125152836:e919f06; do
+            run="${pair%%:*}"; commit="${pair##*:}"
+            echo "######## run $run, code $commit"
+            git worktree add -q --detach "/tmp/$run" "$commit"
+            PYTHONPATH="/tmp/$run/src" python review/dump_cases.py > "/tmp/$run.json"
+            gh run download "$run" --name output --dir "/tmp/out-$run"
+            find "/tmp/out-$run" -type f -printf '%P %s\n' | head -20
+            python review/rescore.py "/tmp/$run.json" "/tmp/out-$run/receipts.jsonl" || echo FAILED
+            python review/training_overlap.py "/tmp/out-$run" "/tmp/$run.json" || echo FAILED
+          done
