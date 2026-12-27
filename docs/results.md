@@ -169,3 +169,25 @@ This checks the serving layer, not the model's quality.
 
 The adapter run used 120 cases, so it shows that switching works. It does not replace the final
 comparison of the merged model.
+
+## Stage 3: is the teacher stronger? (run 52179106923)
+
+Qwen3.8-27B, not trained by us, on the same development cases as above, on one A100 with 80 GB.
+
+| Cases | Untrained student | Teacher | Sixth model |
+| --- | --- | --- | --- |
+| Standard wording, seed 110 | 338 of 600 | 587 | 600 |
+| Other wording, seed 310 | 671 of 1,200 | 1,048 | 1,195 |
+| of those, requests to refuse | 30 of 432 | 299 | 432 |
+| of those, updating one's own record | 299 of 301 | 299 | 297 |
+| Unauthorised changes, seed 310 | not listed here | 84 | 0 |
+
+- Written reasoning helps the teacher: on the first 240 cases of seed 310 it got 228 right with
+  it and 211 without. Requests to refuse went from 66 to 87 of 90, but orders fell from 93 to 89 of 98.
+- The teacher is well ahead of the untrained student, mostly at refusing. The sixth model, trained
+  on the scripted expert, is already ahead of the teacher.
+- So the useful question is whether a student taught only by the teacher's checked answers gets
+  close to the sixth model. A real customer has no scripted expert.
+- The teacher's answers cannot be used unchecked: it made 84 unauthorised changes.
+- Vocabulary, merges and splitting rules match the student's. The added special tokens do not, so
+  those need checking before the two models are compared token by token.

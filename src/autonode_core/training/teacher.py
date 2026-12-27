@@ -34,6 +34,7 @@ def teacher_attempts(
     cases: Sequence[Case],
     engine: Engine,
     decodings: Sequence[Decoding],
+    parallel: int = 32,
 ) -> tuple[list[Receipt], list[int]]:
     """Try each case with the first settings, then only the failed ones with the next.
 
@@ -44,11 +45,12 @@ def teacher_attempts(
     for decoding in decodings:
         if not waiting:
             break
-        run = run_cases(spec, simulator, waiting, engine, decoding)
+        run = run_cases(spec, simulator, waiting, engine, decoding, parallel=parallel)
         latest |= {receipt.case_id: receipt for receipt in run.receipts}
         scores = {score.case_id: score for score in grade_all(grader, run.receipts)}
         failed = [c for c in waiting if not _good(scores[c.case_id])]
         right.append(len(waiting) - len(failed))
+        print(f"{right[-1]} of {len(waiting)} right in round {len(right)}", flush=True)
         waiting = failed
     return [latest[case.case_id] for case in cases], right
 

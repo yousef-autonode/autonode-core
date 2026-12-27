@@ -1,7 +1,7 @@
 """Package 08: the student learns from the teacher's own answers, with no scripted expert.
 
 The teacher's attempts at practice cases are kept on the volume, so a repeat does not pay again.
-Costs about $3 for the student, plus the teacher's time.
+Costs about $3 for the student, plus at most about $4 for the teacher.
 """
 
 from pathlib import Path
@@ -33,7 +33,7 @@ def rounds() -> list[Any]:
     ),
     gpu=["A100-80GB", "H100"],
     volumes={str(WEIGHTS): weights},
-    timeout=80 * 60,
+    timeout=100 * 60,
     max_containers=1,
     retries=0,
 )
@@ -62,6 +62,7 @@ def collect(name: str) -> tuple[list[str], list[int]]:
             practice_cases(PRACTICE_CASES),
             Instructed(engine, TEACHER_INSTRUCTIONS),
             rounds(),
+            parallel=64,
         )
     lines = [receipt.model_dump_json() for receipt in receipts]
     saved.parent.mkdir(exist_ok=True)
