@@ -1,4 +1,5 @@
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -219,3 +220,13 @@ def test_records_persist_and_cannot_be_edited(
         with pytest.raises(sqlite3.IntegrityError):
             raw.execute(statement)
     raw.close()
+
+
+def test_many_threads_can_write_at_once(reader: Session, task: Task) -> None:
+    def write(number: int) -> int:
+        made = task.model_copy(update={"record_id": f"t{number}", "source_ref": f"s{number}"})
+        return reader.append(made).position
+
+    with ThreadPoolExecutor(8) as pool:
+        positions = list(pool.map(write, range(200)))
+    assert len(set(positions)) == 200 == len(reader.all(Task))

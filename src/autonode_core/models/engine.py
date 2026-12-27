@@ -5,8 +5,11 @@ import json
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 from pydantic import Field
 
@@ -14,6 +17,7 @@ from autonode_core.contracts.base import Contract
 from autonode_core.errors import AutoNodeError
 
 Message = dict[str, Any]
+CHAT = "/v1/chat/completions"
 
 
 class EngineError(AutoNodeError):
@@ -55,15 +59,19 @@ class ChatServer:
         stop_token_ids: tuple[int, ...] = (),
         timeout_seconds: float = 120,
     ) -> None:
-        self._url = f"{base_url.rstrip('/')}/v1/chat/completions"
+        self._base = base_url.rstrip("/")
         self._model = model
         self._stop = list(stop_token_ids)
         self._timeout = timeout_seconds
 
-    def generate(
+    def for_model(self, name: str) -> "ChatServer":
+        """The same server answering as another model it has loaded, such as an adapter."""
+        return ChatServer(self._base, name, tuple(self._stop), self._timeout)
+
+    def _body(
         self, messages: list[Message], tools: list[dict[str, Any]], decoding: Decoding
-    ) -> Generation:
-        body = {
+    ) -> dict[str, Any]:
+        return {
             "model": self._model,
             "messages": messages,
             "tools": tools,
@@ -74,13 +82,28 @@ class ChatServer:
             "stop_token_ids": self._stop,
             "chat_template_kwargs": {"enable_thinking": decoding.thinking},
         }
+
+    def post(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
+        """For what only some servers offer. The probes use it."""
+        with _errors_named(), self._open(path, body) as response:
+            reply = json.load(response)
+            if not isinstance(reply, dict):
+                raise ValueError("expected an object")
+            return reply
+
+    def _open(self, path: str, body: dict[str, Any]) -> http.client.HTTPResponse:
         request = urllib.request.Request(
-            self._url, json.dumps(body).encode(), {"Content-Type": "application/json"}
+            self._base + path, json.dumps(body).encode(), {"Content-Type": "application/json"}
         )
+        response = urllib.request.urlopen(request, timeout=self._timeout)
+        return cast(http.client.HTTPResponse, response)
+
+    def generate(
+        self, messages: list[Message], tools: list[dict[str, Any]], decoding: Decoding
+    ) -> Generation:
         started = time.perf_counter()
-        try:
-            with urllib.request.urlopen(request, timeout=self._timeout) as response:
-                reply = json.load(response)
+        with _errors_named():
+            reply = self.post(CHAT, self._body(messages, tools, decoding))
             latency_ms = (time.perf_counter() - started) * 1000
             choice, usage = reply["choices"][0], reply["usage"]
             message = choice["message"]
@@ -95,10 +118,77 @@ class ChatServer:
                 completion_tokens=usage["completion_tokens"],
                 latency_ms=latency_ms,
             )
-        except urllib.error.HTTPError as error:
-            detail = error.read(500).decode(errors="replace")
-            raise EngineError("engine_refused", f"HTTP {error.code}: {detail}") from error
-        except (OSError, http.client.HTTPException) as error:
-            raise EngineError("engine_unavailable", str(error)) from error
-        except (KeyError, IndexError, TypeError, ValueError) as error:
-            raise EngineError("engine_reply_invalid", repr(error)) from error
+
+    def stream(
+        self, messages: list[Message], tools: list[dict[str, Any]], decoding: Decoding
+    ) -> Iterator[str | Generation]:
+        """Text as it is written, then the complete reply as the last item.
+
+        Close the iterator to cancel. That drops the connection, which stops the server's work.
+        """
+        body = self._body(messages, tools, decoding)
+        body |= {"stream": True, "stream_options": {"include_usage": True}}
+        text: list[str] = []
+        calls: dict[int, list[str]] = {}
+        reason, usage, done = None, None, False
+        started = time.perf_counter()
+        with _errors_named(), self._open(CHAT, body) as response:
+            for line in response:
+                if not line.startswith(b"data:"):
+                    continue
+                data = line[5:].strip()
+                if data == b"[DONE]":
+                    done = True
+                    break
+                part = json.loads(data)
+                if "error" in part:
+                    raise EngineError("engine_refused", str(part["error"])[:500])
+                usage = part.get("usage") or usage
+                for choice in part["choices"]:
+                    reason = choice.get("finish_reason") or reason
+                    for call in choice["delta"].get("tool_calls") or ():
+                        name_and_arguments = calls.setdefault(call["index"], ["", ""])
+                        function = call["function"]
+                        name_and_arguments[0] += function.get("name") or ""
+                        name_and_arguments[1] += function.get("arguments") or ""
+                    piece = choice["delta"].get("content")
+                    if piece:
+                        text.append(piece)
+                        yield piece
+        # Without this, a dropped connection would look like a short answer.
+        if not done or reason is None or usage is None:
+            raise EngineError("engine_unavailable", "the reply was cut off")
+        yield Generation(
+            text="".join(text),
+            calls=tuple((name, arguments) for _, (name, arguments) in sorted(calls.items())),
+            finish_reason=reason,
+            prompt_tokens=usage["prompt_tokens"],
+            completion_tokens=usage["completion_tokens"],
+            latency_ms=(time.perf_counter() - started) * 1000,
+        )
+
+
+def generate_batch(
+    engine: Engine,
+    requests: Sequence[tuple[list[Message], list[dict[str, Any]]]],
+    decoding: Decoding,
+    parallel: int = 32,
+) -> list[Generation]:
+    """Replies in the order of the requests. The server combines the ones that arrive together."""
+    with ThreadPoolExecutor(parallel) as pool:
+        return list(pool.map(lambda r: engine.generate(r[0], r[1], decoding), requests))
+
+
+@contextmanager
+def _errors_named() -> Iterator[None]:
+    try:
+        yield
+    except EngineError:
+        raise
+    except urllib.error.HTTPError as error:
+        detail = error.read(500).decode(errors="replace")
+        raise EngineError("engine_refused", f"HTTP {error.code}: {detail}") from error
+    except (OSError, http.client.HTTPException) as error:
+        raise EngineError("engine_unavailable", str(error)) from error
+    except (KeyError, IndexError, TypeError, ValueError) as error:
+        raise EngineError("engine_reply_invalid", repr(error)) from error

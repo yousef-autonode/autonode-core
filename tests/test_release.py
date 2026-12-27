@@ -17,7 +17,7 @@ from autonode_core.contracts import (
     Split,
 )
 from autonode_core.environments import run_attempt
-from autonode_core.errors import AutoNodeError, PolicyViolation
+from autonode_core.errors import AutoNodeError, ContractError, PolicyViolation
 from autonode_core.models import (
     AdapterManifest,
     Decoding,
@@ -175,6 +175,8 @@ def test_a_bundle_runs_only_as_it_was_tested(tmp_path: Path, spec: TaskSpec) -> 
     refused("wrong_scope", bundle(model=model, adapter=foreign))
     damaged = adapter.model_copy(update={"files": {"weights": "sha256:" + "0" * 64}})
     refused("model_file_mismatch", bundle(model=model, adapter=damaged))
+    (tmp_path / "base").mkdir()
+    refused("missing_model_file", model_folder=tmp_path / "base")
 
 
 def test_a_good_candidate_is_staged_then_promoted(releaser: Session, evaluation_id: str) -> None:
@@ -313,7 +315,7 @@ def test_other_work_continues_while_a_rollback_checks_the_incumbent(
 
 
 def test_starting_needs_authority_and_evidence(
-    releaser: Session, evaluator: Session, evaluation_id: str
+    releaser: Session, curator: Session, evaluator: Session, evaluation_id: str
 ) -> None:
     def start(policy: AcceptancePolicy, evaluated: str | None, approved_by: str | None) -> None:
         old, new = (bundle(), Engine()), (bundle(evaluated, environment={"vllm": "x"}), Engine())
@@ -335,11 +337,16 @@ def test_starting_needs_authority_and_evidence(
     refused("wrong_scope", APPROVED.model_copy(update={"scope_id": "o"}), evaluation_id, "yousef")
 
     first = evaluator.get(evaluation_id)
+    assert isinstance(first, Evaluation)
+    dataset = evaluator.get(first.dataset_id)
+    validation = "validation-set"
+    curator.append(dataset.model_copy(update={"record_id": validation, "split": Split.VALIDATION}))
     for code, change in (
         ("not_accepted", {"metrics": {"accepted": 0}}),
         ("wrong_evidence", {"model": "another"}),
+        ("wrong_evidence", {"split": Split.VALIDATION, "dataset_id": validation}),
     ):
-        other = first.model_copy(update={"record_id": code + "-1", **change})
+        other = first.model_copy(update={"record_id": f"{code}-{len(change)}", **change})
         evaluator.append(other)
         refused(code, APPROVED, other.record_id, "yousef")
     assert releaser.all(Release) == []
@@ -350,3 +357,49 @@ def test_releases_survive_as_json(releaser: Session, evaluation_id: str) -> None
     run.rollout.start(approved_by="yousef")
     stored = releaser.all(Release)[0]
     assert json.loads(stored.model_dump_json())["decision"] == "stage"
+
+
+def test_a_rollout_happens_once_and_ends_once(releaser: Session, evaluation_id: str) -> None:
+    run = make(releaser, evaluation_id)
+    run.rollout.report_outcome("x", run.rollout.candidate, ("repeated_change",))
+    assert run.rollout.decision is None, "nothing has started, so there is nothing to undo"
+    run.rollout.start(approved_by="yousef")
+    with pytest.raises(ContractError):
+        run.rollout.start(approved_by="yousef")
+    for unit in ("x", "y"):
+        run.rollout.report_outcome(unit, run.rollout.candidate, ("repeated_change",))
+    assert run.decisions() == [ReleaseDecision.STAGE, ReleaseDecision.ROLLBACK]
+
+
+def test_the_incumbents_errors_do_not_count_against_the_candidate(
+    releaser: Session, evaluation_id: str
+) -> None:
+    run = make(releaser, evaluation_id)
+    run.rollout.start(approved_by="yousef")
+    for number in range(100):
+        run.rollout.report_outcome(str(number), run.rollout.incumbent, ("repeated_change",))
+    assert run.rollout.check() is ReleaseDecision.STAGE
+
+
+def test_outcomes_alone_do_not_prove_the_speed(releaser: Session, evaluation_id: str) -> None:
+    run = make(releaser, evaluation_id)
+    run.rollout.start(approved_by="yousef")
+    for number in range(100):
+        run.rollout.report_outcome(str(number), run.rollout.candidate, ())
+    assert run.rollout.check() is ReleaseDecision.STAGE
+
+
+def test_a_slow_recovery_is_reported(releaser: Session, evaluation_id: str) -> None:
+    run = make(releaser, evaluation_id)
+    run.rollout.start(approved_by="yousef")
+    answer = run.old.generate
+
+    def slow(messages: Any, tools: Any, decoding: Decoding) -> Generation:
+        run.now += 6
+        return answer(messages, tools, decoding)
+
+    run.old.generate = slow  # type: ignore[method-assign]
+    run.rollout.report_outcome("x", run.rollout.candidate, ("repeated_change",))
+    receipt = run.rollout.receipt
+    assert receipt is not None and receipt.incumbent_healthy and not receipt.within_limit
+    assert receipt.recovery_seconds == 6

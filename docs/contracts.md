@@ -46,3 +46,17 @@ Event version 1 exists only to prove this mechanism. No system ever produced it.
   more. It does not find paraphrased or encoded answers.
 - `acceptance_policy.example.json` holds placeholder thresholds taken from the plan's worked
   example. Nobody has approved them.
+
+## Releases
+
+- A bundle ties together the model, adapter, task definition, decoding settings and package
+  versions. Its digest is its name. `verify_bundle` refuses anything that differs from what was
+  tested.
+- A rollout starts only with an accepted evaluation of that very model under the current pass
+  marks, and only if the pass marks allow automatic rollback. The approved helpdesk marks do not
+  allow it yet, so no rollout can start until a person approves that.
+- One critical error, slow replies, a broken engine, too little feedback in the time allowed, or a
+  restart of the process restores the incumbent. A withdrawn bundle cannot be rolled out again.
+- Going back does not undo what the withdrawn model already did. The receipt lists the work it had
+  started.
+- Not built yet: shadow runs on live inputs, several expansion steps, and routing across machines.

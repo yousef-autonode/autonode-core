@@ -261,8 +261,6 @@ def recover(session: Session, acceptance: AcceptancePolicy, original: str) -> st
     serving = original
     staged: Release | None = None
     for release in session.all(Release):
-        if release.scope_id != acceptance.scope_id:
-            continue
         staged = None
         match release.decision:
             case ReleaseDecision.STAGE:
