@@ -6,7 +6,7 @@ from pathlib import Path
 
 from autonode_core.capture import Recorder
 from autonode_core.contracts import DatasetVersion, Outcome, Provenance, Split, Task
-from autonode_core.data import RowStore, SplitPlan, build_datasets
+from autonode_core.data import RowStore, SplitPlan, build_datasets, near_key
 from autonode_core.environments import run_attempt
 from autonode_core.errors import ContractError
 from autonode_core.evaluation import grade_all
@@ -21,6 +21,7 @@ from autonode_testbench.helpdesk import (
     generate_cases,
     task_spec,
 )
+from autonode_testbench.measure import reserved_requests
 
 # Never used for measuring anything.
 PRACTICE_SEED = 1
@@ -37,7 +38,10 @@ def make_demonstrations(
     spec, simulator, grader = task_spec(), HelpdeskSimulator(), FinalStateGrader()
     now = datetime.now(UTC)
     links: dict[str, set[Hashable]] = {}
+    reserved = reserved_requests()
     for case in generate_cases(PRACTICE_SEED, count):
+        if near_key(case.inputs["message"]) in reserved:
+            continue
         task = Task(
             scope_id=SCOPE,
             provenance=PROVENANCE,

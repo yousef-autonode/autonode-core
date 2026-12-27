@@ -4,6 +4,7 @@ import time
 from collections import Counter
 from typing import Any
 
+from autonode_core.data import near_key
 from autonode_core.environments import Receipt
 from autonode_core.evaluation import grade_all
 from autonode_core.models import Decoding, Engine, run_cases, success_by_slice
@@ -14,9 +15,19 @@ from autonode_testbench.helpdesk import (
     task_spec,
 )
 
-# Looked at freely while building. The release test uses another seed, opened once.
+# Development cases are looked at freely while building. Release cases are opened once.
 DEVELOPMENT_SEED = 100
+RELEASE_SEED = 200
 CASES = 600
+
+
+def reserved_requests() -> set[str]:
+    """Every request kept for measuring. Names repeat across seeds, so the seed is not enough."""
+    return {
+        near_key(case.inputs["message"])
+        for seed in (DEVELOPMENT_SEED, RELEASE_SEED)
+        for case in generate_cases(seed, CASES)
+    }
 
 
 def measure(
