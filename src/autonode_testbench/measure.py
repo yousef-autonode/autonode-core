@@ -57,13 +57,21 @@ class Measurement:
     reply_ms: list[float]
 
 
-def measure(engine: Engine, chosen: CaseSet = DEVELOPMENT) -> Measurement:
+def measure(
+    engine: Engine,
+    chosen: CaseSet = DEVELOPMENT,
+    decoding: Decoding | None = None,
+    speed_cases: int = SPEED_CASES,
+) -> Measurement:
+    """speed_cases=0 skips the slow one-at-a-time timing, for a model that will not be served."""
+    decoding = decoding or Decoding()
     spec, simulator, cases = task_spec(), HelpdeskSimulator(), chosen.cases()
     started = time.monotonic()
-    run = run_cases(spec, simulator, cases, engine, Decoding())
+    run = run_cases(spec, simulator, cases, engine, decoding)
     seconds = time.monotonic() - started
     # One at a time, because replies are slower while many share the GPU.
-    single = run_cases(spec, simulator, cases[:SPEED_CASES], engine, Decoding(), parallel=1)
+    timed = cases[:speed_cases]
+    single = run_cases(spec, simulator, timed, engine, decoding, parallel=1) if timed else None
     scores = grade_all(FinalStateGrader(), run.receipts)
     summary = {
         "environment": simulator.revision,
@@ -83,6 +91,6 @@ def measure(engine: Engine, chosen: CaseSet = DEVELOPMENT) -> Measurement:
         "completion_tokens": run.completion_tokens,
         "run_seconds": round(seconds, 1),
         "busy_reply_ms_p95": round(run.latency_ms(0.95)),
-        "single_reply_ms_p95": round(single.latency_ms(0.95)),
+        "single_reply_ms_p95": round(single.latency_ms(0.95)) if single else None,
     }
-    return Measurement(summary, run.receipts, single.latencies_ms)
+    return Measurement(summary, run.receipts, single.latencies_ms if single else [])

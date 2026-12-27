@@ -26,6 +26,7 @@ def serve(
     max_length: int = 8192,
     options: Sequence[str] = (),
     adapters: Mapping[str, tuple[AdapterManifest, Path]] | None = None,
+    timeout_seconds: float = 120,
 ) -> Iterator[ChatServer]:
     """The server answers as the base model. Use for_model(name) to talk to an adapter."""
     url = f"http://127.0.0.1:{PORT}"
@@ -53,7 +54,7 @@ def serve(
                 if server.poll() is not None or time.monotonic() > deadline:
                     raise EngineError("engine_unavailable", "vLLM did not start") from None
                 time.sleep(3)
-        yield ChatServer(url, "model", manifest.stop_token_ids)
+        yield ChatServer(url, "model", manifest.stop_token_ids, timeout_seconds)
     finally:
         server.terminate()
         server.wait(timeout=60)
