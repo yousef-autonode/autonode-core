@@ -1,10 +1,10 @@
-"""Measures the untrained model on the helpdesk cases. Costs at most about $0.40."""
+"""Measures the untrained model on the helpdesk cases. Costs at most about $1."""
 
 from pathlib import Path
 from typing import Any
 
 import modal
-from shared import GPUS, WEIGHTS, gpu_name, save_output, serving, wait, weights
+from shared import GPUS, WEIGHTS, gpu_name, measure_all, save_output, serving, wait, weights
 
 app = modal.App("autonode-baseline")
 
@@ -13,24 +13,24 @@ app = modal.App("autonode-baseline")
     image=serving,
     gpu=GPUS,
     volumes={str(WEIGHTS): weights},
-    timeout=25 * 60,
+    timeout=60 * 60,
     max_containers=1,
     retries=0,
 )
-def evaluate() -> tuple[dict[str, Any], list[str]]:
-    from autonode_core.models import ModelManifest, fetch, serve
-    from autonode_testbench.measure import measure
+def evaluate() -> dict[str, dict[str, Any]]:
+    from autonode_core.models import ModelManifest, fetch
+    from autonode_testbench.measure import DEVELOPMENT, DEVELOPMENT_REWORDED
 
     print(f"started on {gpu_name()}", flush=True)
     manifest = ModelManifest.model_validate_json(Path("/app/manifest.json").read_text())
     folder = fetch(manifest, WEIGHTS)
     weights.commit()
-    with serve(folder, manifest) as engine:
-        summary, receipts = measure(engine)
-    about = {"model": f"{manifest.source}@{manifest.revision}", "manifest": manifest.digest()}
-    return {**about, "gpu": gpu_name(), **summary}, [r.model_dump_json() for r in receipts]
+    chosen = {"standard": DEVELOPMENT, "reworded": DEVELOPMENT_REWORDED}
+    return measure_all(folder, manifest, chosen)
 
 
 @app.local_entrypoint()
 def main() -> None:
-    save_output(*wait(evaluate, evaluate.spawn()))
+    results = wait(evaluate, evaluate.spawn())
+    receipts = [line for result in results.values() for line in result["receipts"]]
+    save_output({name: r["summary"] for name, r in results.items()}, receipts, results)

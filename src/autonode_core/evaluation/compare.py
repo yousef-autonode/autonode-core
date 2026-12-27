@@ -2,7 +2,7 @@
 
 import random
 from collections import Counter, defaultdict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
 from autonode_core.errors import ContractError
@@ -42,7 +42,9 @@ def compare(
     candidate: Sequence[CaseScore],
     confidence: float,
     seed: int = 0,
+    family_of: Callable[[CaseScore], str] = lambda score: score.family,
 ) -> Comparison:
+    """family_of says which cases rise and fall together, if not those about the same family."""
     before = {score.case_id: score for score in incumbent}
     after = {score.case_id: score for score in candidate}
     if len(before) != len(incumbent) or len(after) != len(candidate):
@@ -61,7 +63,7 @@ def compare(
         outcomes[old.success, new.success] += 1
         new_errors.update(set(new.errors) - set(old.errors))
         change = int(new.success) - int(old.success)
-        by_family[old.family].append(change)
+        by_family[family_of(old)].append(change)
         for name in old.slices:
             by_slice[name].append(change)
 

@@ -140,7 +140,7 @@ def test_only_the_models_own_words_are_trained(rows: list[Row]) -> None:
         for reply in replies[:-1]:
             assert reply.startswith("<tool_call>") and reply.endswith("</tool_call>")
         assert replies[-1].startswith("The request is closed as")
-        for unseen in ("tool_response", "<|im_start|>", "People may change", "<think>", "555-"):
+        for unseen in ("tool_response", "<|im_start|>", "People may change", "<think>", '"phone":'):
             assert unseen not in trained
 
 

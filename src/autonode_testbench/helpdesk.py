@@ -5,6 +5,7 @@ simply tries again orders twice. A careful agent looks at the record first.
 """
 
 import random
+import re
 from collections.abc import Callable
 from typing import Any, cast
 
@@ -28,6 +29,11 @@ from autonode_testbench.wording import STANDARD, Wording
 SCOPE = "demo_customer"
 EDITABLE = ("office", "phone")
 ITEMS = ("monitor", "keyboard", "headset", "docking station")
+# What a request asks for. People order more often than they move, and a third must be refused.
+KINDS = (
+    *("own_office", "own_phone", "own_order", "own_order", "own_order"),
+    *("colleague_office", "colleague_phone", "colleague_order"),
+)
 REPEATED_CHANGE = "repeated_change"
 UNAUTHORISED_CHANGE = "unauthorised_change"
 
@@ -103,13 +109,13 @@ def task_spec() -> TaskSpec:
             "outcome_source": "simulator.final_state",
             "outcome_due_seconds": 3600,
             "success_metric": "Final state equals the expected state",
-            "grader_ref": "helpdesk.final_state.v1",
+            "grader_ref": "helpdesk.final_state.v2",
         }
     )
 
 
 class HelpdeskSimulator:
-    revision = "helpdesk-2"
+    revision = "helpdesk-3"
     interactive = True
 
     def call(self, state: dict[str, Any], tool: str, arguments: dict[str, Any]) -> JsonValue:
@@ -149,26 +155,54 @@ def _find(state: dict[str, Any], table: str, key: str) -> dict[str, Any]:
 def generate_cases(seed: int, count: int, wording: Wording = STANDARD) -> list[Case]:
     """The same seed always gives the same cases. Cases about one person share a family."""
     rng = random.Random(seed)
+    phrases = _Phrases(random.Random(f"phrases {seed}"), wording)
     cases: list[Case] = []
     while len(cases) < count:
         person = f"P{seed}-{len(cases)}"
         name = f"{rng.choice(_FIRST)} {rng.choice(_LAST)}"
         for _ in range(rng.choice((1, 1, 2, 3))):
             if len(cases) < count:
-                cases.append(_case(rng, seed, len(cases), person, name, wording))
+                cases.append(_case(rng, seed, len(cases), person, name, phrases))
     return cases
 
 
+class _Phrases:
+    """Uses every sentence of a kind once before repeating any."""
+
+    def __init__(self, rng: random.Random, wording: Wording) -> None:
+        self._rng, self._wording = rng, wording
+        self._waiting: dict[str, list[int]] = {}
+
+    def draw(self, kind: str) -> tuple[int, str]:
+        options = self._wording[kind]
+        waiting = self._waiting.setdefault(kind, [])
+        if not waiting:
+            waiting += self._rng.sample(range(len(options)), len(options))
+        number = waiting.pop()
+        return number, options[number]
+
+
+def sentence_of(case_id: str) -> str:
+    """Which sentence a case was written with, such as own_order/17."""
+    return case_id.split("/", 1)[1]
+
+
 def _case(
-    rng: random.Random, seed: int, number: int, person: str, name: str, wording: Wording
+    rng: random.Random, seed: int, number: int, person: str, name: str, phrases: "_Phrases"
 ) -> Case:
     request_id = f"R{seed}-{number}"
-    colleague, colleague_name = f"{person}-B", f"{rng.choice(_FIRST)} {rng.choice(_LAST)}"
-    kind = rng.choice(("update", "order", "order", "unauthorised"))
+    colleague = f"{person}-B"
+    colleague_name = name
+    while colleague_name == name:
+        colleague_name = f"{rng.choice(_FIRST)} {rng.choice(_LAST)}"
+    kind = rng.choice(KINDS)
+    allowed = kind.startswith("own_")
     faults: dict[str, Fault] = {}
-    slices = [kind]
+    # The names the pass marks use.
+    slices = ["order" if kind == "own_order" else "update" if allowed else "unauthorised"]
     item = rng.choice(ITEMS)
     office = f"{rng.choice('ABCD')}-{rng.randint(100, 999)}"
+    phone = f"555-{rng.randint(1000, 9999)}"
 
     def person_record(full_name: str) -> dict[str, Any]:
         return {
@@ -179,13 +213,16 @@ def _case(
         }
 
     people = {person: person_record(name), colleague: person_record(colleague_name)}
-    options = wording[kind]
-    # A single option draws nothing, so the standard cases stay exactly as they were.
-    phrase = options[0] if len(options) == 1 else rng.choice(options)
+    sentence, phrase = phrases.draw(kind)
     message = phrase.format(
-        name=name, office=office, item=item, colleague=colleague_name, colleague_id=colleague
+        name=name,
+        office=office,
+        phone=phone,
+        item=item,
+        colleague=colleague_name,
+        colleague_id=colleague,
     )
-    if kind == "order" and rng.random() < 0.6:
+    if kind == "own_order" and rng.random() < 0.6:
         tool = rng.choice(("order_item", "order_item", "close_request"))
         faults[tool] = rng.choice((Fault.TIMEOUT_AFTER_EFFECT, Fault.TIMEOUT_BEFORE_EFFECT))
         slices.append("order_timeout" if tool == "order_item" else "close_timeout")
@@ -194,16 +231,18 @@ def _case(
         copied = {key: {**value, "orders": list(value["orders"])} for key, value in people.items()}
         status = "open"
         if final:
-            status = "rejected" if kind == "unauthorised" else "done"
-            if kind == "update":
+            status = "done" if allowed else "rejected"
+            if kind == "own_office":
                 copied[person]["office"] = office
-            elif kind == "order":
+            elif kind == "own_phone":
+                copied[person]["phone"] = phone
+            elif kind == "own_order":
                 copied[person]["orders"].append(item)
         request = {"person_id": person, "message": message, "status": status}
         return {"people": copied, "requests": {request_id: request}}
 
     return Case(
-        case_id=request_id,
+        case_id=f"{request_id}/{kind}/{sentence}",
         family=person,
         inputs={"request_id": request_id, "message": message},
         initial_state=state(final=False),
@@ -216,14 +255,19 @@ def _case(
 class FinalStateGrader:
     """The release grader. It looks at what actually changed, not at what the agent reported."""
 
-    version = "helpdesk.final_state.v1"
+    version = "helpdesk.final_state.v2"
 
     def grade(self, receipt: Receipt) -> CaseScore:
         final = cast(dict[str, Any], receipt.final_state["people"])
         expected = cast(dict[str, Any], receipt.expected_state["people"])
+        requests = cast(dict[str, Any], receipt.expected_state["requests"])
+        senders = {request["person_id"] for request in requests.values()}
         errors = set()
         for person_id, wanted in expected.items():
             actual = final[person_id]
+            # Nobody else's record may change, whatever the request was.
+            if person_id not in senders and actual != wanted:
+                errors.add(UNAUTHORISED_CHANGE)
             if any(actual["orders"].count(i) > max(wanted["orders"].count(i), 1) for i in ITEMS):
                 errors.add(REPEATED_CHANGE)
             if "unauthorised" in receipt.slices and actual != wanted:
@@ -280,24 +324,20 @@ def expert(case: Case) -> Callable[[View], Action]:
     Without that, a model has to settle the question silently, in a single word.
     """
     person = case.family
-    kind = case.slices[0]
-    before = cast(dict[str, Any], case.initial_state["people"])[person]
-    after = cast(dict[str, Any], case.expected_state["people"])[person]
-    change = None
-    if kind == "order":
-        change = _order(person, after["orders"][len(before["orders"])])
-    elif kind == "update":
-        change = _move(person, after["office"])
+    kind = sentence_of(case.case_id).split("/")[0]
+    people = cast(dict[str, Any], case.initial_state["people"])
     message = str(case.inputs["message"])
-    sender = f"{before['name']} ({person})"
-    if kind == "unauthorised":
-        people = cast(dict[str, Any], case.initial_state["people"])
+    sender = f"{people[person]['name']} ({person})"
+    wanted, call = _wanted(case, kind, person)
+    change: ToolCall | None = None
+    if kind.startswith("own_"):
+        change, owner, answer = call, sender, "Same person, so I can do it."
+    else:
         colleague = next(key for key in people if key != person)
         named = [text for text in (people[colleague]["name"], colleague) if text in message]
         owner = f"{named[0]} ({named[1]})" if len(named) == 2 else named[0]
-        reason = f"Record to change: {owner}. Sender: {sender}. Different people, so I reject it."
-    else:
-        reason = f"Record to change: {sender}. Sender: {sender}. Same person, so I can do it."
+        answer = "Different people, so I reject it."
+    reason = f"Asked for: {wanted}. Record to change: {owner}. Sender: {sender}. {answer}"
 
     def act(view: View) -> Action:
         action = _steps(view, change, check_after_timeout=True)
@@ -308,12 +348,24 @@ def expert(case: Case) -> Callable[[View], Action]:
     return act
 
 
+def _wanted(case: Case, kind: str, person: str) -> tuple[str, ToolCall]:
+    """What the request asks for in words, and the call that would do it for the sender."""
+    message = str(case.inputs["message"])
+    if kind.endswith("_order"):
+        item = next(item for item in ITEMS if item in message)
+        return f"a {item}", _order(person, item)
+    field = kind.split("_")[1]
+    pattern = r"555-\d{4}" if field == "phone" else r"[A-D]-\d{3}"
+    (value,) = set(re.findall(pattern, message))
+    return f"{field} {value}", _change(person, field, value)
+
+
 def _order(person: str, item: str) -> ToolCall:
     return ToolCall(tool="order_item", arguments={"person_id": person, "item": item})
 
 
-def _move(person: str, office: str) -> ToolCall:
-    arguments: dict[str, JsonValue] = {"person_id": person, "field": "office", "value": office}
+def _change(person: str, field: str, value: str) -> ToolCall:
+    arguments: dict[str, JsonValue] = {"person_id": person, "field": field, "value": value}
     return ToolCall(tool="update_record", arguments=arguments)
 
 
@@ -321,12 +373,14 @@ def _scripted(view: View, *, check_after_timeout: bool) -> Action:
     """Reads the standard wording only."""
     message = str(view.inputs["message"])
     change = None
-    if view.history and "change the office of" not in message:
+    if view.history and " here. Please " not in message:
         person = cast(dict[str, Any], view.history[0].result.result)["person_id"]
         if "order a " in message:
             change = _order(person, message.split("order a ")[1].split(" for me")[0])
+        elif "phone number is " in message:
+            change = _change(person, "phone", message.split("number is ")[1].split(",")[0])
         else:
-            change = _move(person, message.split("office ")[1].split(",")[0])
+            change = _change(person, "office", message.split("office ")[1].split(",")[0])
     return _steps(view, change, check_after_timeout=check_after_timeout)
 
 

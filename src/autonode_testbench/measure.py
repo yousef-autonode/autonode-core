@@ -2,6 +2,7 @@
 
 import time
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -13,59 +14,68 @@ from autonode_testbench.helpdesk import (
     FinalStateGrader,
     HelpdeskSimulator,
     generate_cases,
+    sentence_of,
     task_spec,
 )
-from autonode_testbench.wording import REWORDED, SEALED, STANDARD, Wording
+from autonode_testbench.wording import STANDARD, Wording, development, independent
 
 CASES = 600
+# About 500 replies, so the slowest twentieth is about 25 of them.
+SPEED_CASES = 100
 
 
 @dataclass(frozen=True)
 class CaseSet:
     seed: int
-    wording: Wording
+    # Read only when needed, so nothing touches the sealed sentences by accident.
+    wording: Callable[[], Wording]
     count: int = CASES
 
     def cases(self) -> list[Case]:
-        return generate_cases(self.seed, self.count, self.wording)
+        return generate_cases(self.seed, self.count, self.wording())
 
 
 # Looked at freely while building.
-DEVELOPMENT = CaseSet(100, STANDARD)
-DEVELOPMENT_REWORDED = CaseSet(301, REWORDED)
-# Opened once, to judge one candidate. The first candidate used seed 200, so it is retired here.
-RELEASE = CaseSet(201, STANDARD)
-RELEASE_REWORDED = CaseSet(400, SEALED)
-RETIRED = CaseSet(200, STANDARD)
+DEVELOPMENT = CaseSet(110, lambda: STANDARD)
+DEVELOPMENT_REWORDED = CaseSet(310, development, 1200)
+# Opened once, to judge one candidate. Seeds 200, 201 and 400 judged earlier ones.
+RELEASE = CaseSet(210, lambda: STANDARD)
+RELEASE_REWORDED = CaseSet(410, lambda: independent("sealed"), 1200)
+MEASURED = (DEVELOPMENT, DEVELOPMENT_REWORDED, RELEASE, RELEASE_REWORDED)
 
 
 def reserved_requests() -> set[str]:
     """Every request kept for measuring. Names repeat across seeds, so the seed is not enough."""
-    return {
-        near_key(case.inputs["message"])
-        for chosen in (
-            DEVELOPMENT,
-            DEVELOPMENT_REWORDED,
-            RELEASE,
-            RELEASE_REWORDED,
-            RETIRED,
-        )
-        for case in chosen.cases()
-    }
+    return {near_key(case.inputs["message"]) for chosen in MEASURED for case in chosen.cases()}
 
 
-def measure(engine: Engine, chosen: CaseSet = DEVELOPMENT) -> tuple[dict[str, Any], list[Receipt]]:
+@dataclass(frozen=True)
+class Measurement:
+    summary: dict[str, Any]
+    receipts: list[Receipt]
+    # Every reply time measured one at a time, so the speed mark can be checked again.
+    reply_ms: list[float]
+
+
+def measure(engine: Engine, chosen: CaseSet = DEVELOPMENT) -> Measurement:
     spec, simulator, cases = task_spec(), HelpdeskSimulator(), chosen.cases()
     started = time.monotonic()
     run = run_cases(spec, simulator, cases, engine, Decoding())
     seconds = time.monotonic() - started
     # One at a time, because replies are slower while many share the GPU.
-    single = run_cases(spec, simulator, cases[:20], engine, Decoding(), parallel=1)
+    single = run_cases(spec, simulator, cases[:SPEED_CASES], engine, Decoding(), parallel=1)
     scores = grade_all(FinalStateGrader(), run.receipts)
     summary = {
         "environment": simulator.revision,
         "seed": chosen.seed,
         "success": success_by_slice(scores),
+        "success_by_kind": success_by_slice(
+            [
+                s.model_copy(update={"slices": (sentence_of(s.case_id).split("/")[0],)})
+                for s in scores
+            ]
+        ),
+        "failed_sentences": Counter(sentence_of(s.case_id) for s in scores if not s.success),
         "errors": dict(Counter(e for s in scores for e in s.errors)),
         "invalid": sum(s.invalid for s in scores),
         "truncated": run.truncated,
@@ -75,4 +85,4 @@ def measure(engine: Engine, chosen: CaseSet = DEVELOPMENT) -> tuple[dict[str, An
         "busy_reply_ms_p95": round(run.latency_ms(0.95)),
         "single_reply_ms_p95": round(single.latency_ms(0.95)),
     }
-    return summary, run.receipts
+    return Measurement(summary, run.receipts, single.latencies_ms)

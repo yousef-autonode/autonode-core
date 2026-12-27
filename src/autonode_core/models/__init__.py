@@ -8,9 +8,10 @@ from autonode_core.models.manifest import (
     require_compatible,
 )
 from autonode_core.models.measure import Run, run_cases, success_by_slice
-from autonode_core.models.vllm import serve
+from autonode_core.models.vllm import DRAFT_HEAD, serve
 
 __all__ = [
+    "DRAFT_HEAD",
     "AdapterManifest",
     "ChatServer",
     "Decoding",

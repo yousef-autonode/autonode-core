@@ -1,5 +1,6 @@
 """Supervised fine-tuning with TRL. Runs on a GPU worker, so heavy imports stay inside."""
 
+import json
 import shutil
 from collections.abc import Sequence
 from pathlib import Path
@@ -10,6 +11,7 @@ from pydantic import Field
 from autonode_core.contracts.base import Contract, Digest, Identifier
 from autonode_core.errors import ContractError
 from autonode_core.models.manifest import ModelManifest, file_digest
+from autonode_core.models.vllm import DRAFT_HEAD
 from autonode_core.training.demonstrations import (
     Demonstration,
     Encoded,
@@ -163,5 +165,31 @@ def export(manifest: ModelManifest, folder: Path, adapter: Path, target: Path) -
         # The tokenizer, template and settings are the base model's, byte for byte.
         if not name.endswith((".safetensors", ".safetensors.index.json")):
             shutil.copyfile(folder / name, target / name)
+    add_draft_head(folder, target)
     files = {p.name: file_digest(p) for p in sorted(target.iterdir()) if p.is_file()}
     return manifest.model_copy(update={"files": files, "derived_from": manifest.digest()})
+
+
+def add_draft_head(base: Path, target: Path) -> None:
+    """Saving the merged model leaves out the head it drafts with, so copy the base model's."""
+    from safetensors import safe_open
+    from safetensors.torch import save_file
+
+    head: dict[str, Any] = {}
+    for shard in sorted(base.glob("*.safetensors")):
+        with safe_open(shard, "pt") as tensors:
+            head |= {k: tensors.get_tensor(k) for k in tensors.keys() if k.startswith("mtp.")}
+    if not head:
+        return
+    index = target / "model.safetensors.index.json"
+    if index.exists():
+        places = json.loads(index.read_text())
+    else:
+        with safe_open(target / "model.safetensors", "pt") as tensors:
+            places = {
+                "metadata": {},
+                "weight_map": dict.fromkeys(tensors.keys(), "model.safetensors"),
+            }
+    save_file(head, target / DRAFT_HEAD, {"format": "pt"})
+    places["weight_map"] |= dict.fromkeys(head, DRAFT_HEAD)
+    index.write_text(json.dumps(places, indent=2))

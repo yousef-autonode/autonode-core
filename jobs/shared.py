@@ -40,6 +40,9 @@ training = with_engine(
 )
 
 
+TRAINING_GPUS = ["A100", "A10"]
+
+
 def gpu_name() -> str:
     import subprocess
 
@@ -62,12 +65,36 @@ def wait(function: Any, call: Any) -> Any:
                 raise SystemExit("no GPU became available, so the job was cancelled") from None
 
 
-def save_output(summary: dict[str, Any], receipts: list[str]) -> None:
+def save_output(
+    summary: dict[str, Any], receipts: list[str], evidence: dict[str, Any] | None = None
+) -> None:
+    """receipts are the candidate's. evidence is everything else needed to score the run again."""
     import json
 
     output = ROOT / "output"
     output.mkdir(exist_ok=True)
     (output / "receipts.jsonl").write_text("\n".join(receipts) + "\n")
+    if evidence is not None:
+        (output / "evidence.json").write_text(json.dumps(evidence))
     text = json.dumps(summary, indent=2)
     (output / "summary.json").write_text(text + "\n")
     print(text)
+
+
+def measure_all(folder: Any, manifest: Any, chosen: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Serve a model and measure it on each case set. The result can be sent between workers."""
+    from autonode_core.models import serve
+    from autonode_testbench.measure import measure
+
+    results = {}
+    with serve(folder, manifest) as engine:
+        for name, cases in chosen.items():
+            done = measure(engine, cases)
+            about = {"manifest": manifest.digest(), "gpu": gpu_name()}
+            results[name] = {
+                "summary": {**about, **done.summary},
+                "receipts": [receipt.model_dump_json() for receipt in done.receipts],
+                "reply_ms": done.reply_ms,
+            }
+            print(name, done.summary["success"], flush=True)
+    return results

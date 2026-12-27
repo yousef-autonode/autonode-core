@@ -102,3 +102,21 @@ Final comparison on sealed cases, 2026-12-27, against the untrained model on the
 misses the 2,000 ms speed mark by 114 ms. No kind of case fell below the untrained model. All 20
 misses were one sentence, "Everyone here except me owns a ..., even ... Fix that?", which it
 rejected. Each miss was a refusal, not a wrong change.
+
+## Before the sixth model: faster serving and a stricter test
+
+Serving with the model's own draft head (vLLM MTP, 3 tokens) cut the time within which 95% of
+replies arrive from 1,899 to 848 ms. All 40 development cases tried gave the same result as plain
+serving. Exports now keep that head.
+
+An independent review reproduced the scores above and found gaps in the test itself. Changed since:
+
+- Any change to somebody else's record is a serious error, whatever the request was. Before, this
+  was only checked on requests that had to be refused.
+- Requests can also change a phone number or order something for a colleague (`helpdesk-3`, so
+  earlier scores are not comparable).
+- Colleague IDs appear in every kind of practice request. Before, only requests to refuse had one.
+- Development and sealed sentences come from an author who has not seen the practice sentences.
+- The gain interval on unfamiliar wording resamples sentences, not people.
+- Reply time is measured on 100 cases, not 20, and every receipt and reply time of both models is
+  kept.

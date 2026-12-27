@@ -158,6 +158,15 @@ def test_a_loss_on_one_kind_of_case_is_not_hidden_by_the_average() -> None:
     assert judge(strict, comparison, 1).reasons == ("worse on update cases by 0.333",)
 
 
+def test_cases_written_with_one_sentence_can_be_resampled_together() -> None:
+    old, new = scores(300, 100, 0, 200)
+    alone = compare(old, new, 0.95)
+    # The same gain, but all of it from a tenth of the sentences.
+    grouped = compare(old, new, 0.95, family_of=lambda s: str(int(s.case_id[1:]) // 60))
+    assert grouped.gain == alone.gain
+    assert grouped.interval[0] < alone.interval[0]
+
+
 def test_only_matched_cases_can_be_compared() -> None:
     old, new = scores(5, 1, 1, 1)
     for bad in (new[1:], [*new, new[0]], []):

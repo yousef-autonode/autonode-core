@@ -1,4 +1,4 @@
-"""Trains an adapter and measures it on the development cases. Costs at most about $1.
+"""Trains an adapter and measures it on the development cases. Costs about $3.
 
 Training and measuring use separate workers, so the score comes from a model reloaded from disk.
 """
@@ -7,20 +7,31 @@ from pathlib import Path
 from typing import Any
 
 import modal
-from shared import GPUS, ROOT, WEIGHTS, gpu_name, save_output, serving, training, wait, weights
+from shared import (
+    GPUS,
+    ROOT,
+    TRAINING_GPUS,
+    WEIGHTS,
+    gpu_name,
+    measure_all,
+    save_output,
+    serving,
+    training,
+    wait,
+    weights,
+)
 
-PRACTICE_CASES = 1200
+PRACTICE_CASES = 3000
 
 app = modal.App("autonode-train-sft")
 common: dict[str, Any] = {
-    "gpu": GPUS,
     "volumes": {str(WEIGHTS): weights},
     "max_containers": 1,
     "retries": 0,
 }
 
 
-@app.function(image=training, timeout=40 * 60, **common)
+@app.function(image=training, gpu=TRAINING_GPUS, timeout=100 * 60, **common)
 def fit(name: str, job_json: str, demos: list[dict[str, Any]]) -> tuple[dict[str, Any], str]:
     from autonode_core.models import ModelManifest, fetch
     from autonode_core.training import Demonstration, TrainingJob, encode_all, export, train
@@ -39,29 +50,18 @@ def fit(name: str, job_json: str, demos: list[dict[str, Any]]) -> tuple[dict[str
     return metrics, exported.model_dump_json()
 
 
-@app.function(image=serving, timeout=25 * 60, **common)
-def evaluate(name: str | None, manifest_json: str) -> tuple[dict[str, Any], list[str]]:
-    from autonode_core.models import ModelManifest, fetch, serve
-    from autonode_testbench.measure import DEVELOPMENT, DEVELOPMENT_REWORDED, measure
+@app.function(image=serving, gpu=GPUS, timeout=60 * 60, **common)
+def evaluate(name: str, manifest_json: str) -> dict[str, dict[str, Any]]:
+    from autonode_core.models import ModelManifest
+    from autonode_testbench.measure import DEVELOPMENT, DEVELOPMENT_REWORDED
 
     print(f"started on {gpu_name()}", flush=True)
+    weights.reload()
     manifest = ModelManifest.model_validate_json(manifest_json)
-    if name is None:
-        # The untrained model's score on the standard wording is already in docs/results.md.
-        chosen = {"reworded": DEVELOPMENT_REWORDED}
-        folder = fetch(manifest, WEIGHTS)
-    else:
-        chosen = {"standard": DEVELOPMENT, "reworded": DEVELOPMENT_REWORDED}
-        weights.reload()
-        folder = WEIGHTS / "candidates" / name / "model"
-        manifest.verify_files(folder)
-    summary: dict[str, Any] = {"gpu": gpu_name()}
-    receipts = []
-    with serve(folder, manifest) as engine:
-        for label, cases in chosen.items():
-            summary[label], more = measure(engine, cases)
-            receipts += more
-    return summary, [r.model_dump_json() for r in receipts]
+    folder = WEIGHTS / "candidates" / name / "model"
+    manifest.verify_files(folder)
+    chosen = {"standard": DEVELOPMENT, "reworded": DEVELOPMENT_REWORDED}
+    return measure_all(folder, manifest, chosen)
 
 
 @app.local_entrypoint()
@@ -102,7 +102,6 @@ def main() -> None:
                 )
             )
 
-        untrained_call = evaluate.spawn(None, base.model_dump_json())
         try:
             call = fit.spawn(name, job.model_dump_json(), [vars(demo) for demo in demos])
             metrics, manifest_json = wait(fit, call)
@@ -114,12 +113,7 @@ def main() -> None:
     losses = list(metrics.pop("losses").values())
     metrics |= {"first_loss": losses[0], "last_losses": losses[-5:]}
     print("training", metrics, flush=True)
-    summary, receipts = wait(evaluate, evaluate.spawn(name, manifest_json))
-    untrained, _ = wait(evaluate, untrained_call)
-    about = {
-        "untrained": untrained,
-        "candidate": name,
-        "manifest": candidate.digest(),
-        "training": metrics,
-    }
-    save_output({**about, **summary}, receipts)
+    results = wait(evaluate, evaluate.spawn(name, manifest_json))
+    about = {"candidate": name, "manifest": candidate.digest(), "training": metrics}
+    receipts = [line for result in results.values() for line in result["receipts"]]
+    save_output({**about, **{n: r["summary"] for n, r in results.items()}}, receipts, results)

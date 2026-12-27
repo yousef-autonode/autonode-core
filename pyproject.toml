@@ -35,5 +35,5 @@ plugins = ["pydantic.mypy"]
 
 # Installed only on the GPU workers.
 [[tool.mypy.overrides]]
-module = ["torch.*", "transformers.*", "trl.*", "peft.*", "datasets.*", "huggingface_hub.*"]
+module = ["torch.*", "transformers.*", "trl.*", "peft.*", "datasets.*", "huggingface_hub.*", "safetensors.*"]
 ignore_missing_imports = true

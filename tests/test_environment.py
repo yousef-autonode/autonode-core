@@ -31,7 +31,7 @@ from autonode_testbench.helpdesk import (
     hasty_agent,
     task_spec,
 )
-from autonode_testbench.wording import PRACTICE, REWORDED, SEALED, STANDARD, Wording
+from autonode_testbench.wording import KNOWN, PRACTICE, STANDARD, Wording, independent
 
 SPEC, SIM = task_spec(), HelpdeskSimulator()
 
@@ -189,31 +189,78 @@ def test_scripted_agents_behave_as_described() -> None:
 
 def test_the_expert_solves_every_wording() -> None:
     grader = FinalStateGrader()
-    for wording in (STANDARD, PRACTICE, REWORDED, SEALED):
-        for case in generate_cases(7, 200, wording):
+    for wording in (STANDARD, PRACTICE, independent("development"), independent("sealed")):
+        failed = 0
+        for case in generate_cases(7, 600, wording):
             score = grader.grade(run_attempt(SPEC, SIM, case, expert(case)).receipt)
-            assert score.success and not score.errors
+            failed += not score.success or bool(score.errors)
+        # Only the count, so a failure cannot reveal a sealed sentence.
+        assert failed == 0
+
+
+def runs(wording: Wording, length: int) -> set[tuple[str, ...]]:
+    """Every so many words in a row, leaving out names and other details."""
+    found = set()
+    for phrase in {phrase for phrases in wording.values() for phrase in phrases}:
+        for text in re.split(r"\{\w+\}", phrase.lower()):
+            words = re.findall(r"[\w']+", text)
+            found |= {tuple(words[i : i + length]) for i in range(len(words) - length + 1)}
+    return found
 
 
 def test_wordings_kept_for_testing_are_not_practised() -> None:
-    def runs(wording: Wording) -> set[tuple[str, ...]]:
-        """Every four words in a row, leaving out names and other details."""
-        found = set()
-        for phrase in {phrase for phrases in wording.values() for phrase in phrases}:
-            for text in re.split(r"\{\w+\}", phrase.lower()):
-                words = re.findall(r"[\w']+", text)
-                found |= {tuple(words[i : i + 4]) for i in range(len(words) - 3)}
-        return found
-
-    practised, reworded, sealed = runs(PRACTICE), runs(REWORDED), runs(SEALED)
-    assert not practised & reworded
-    assert not practised & sealed
-    assert not reworded & sealed
+    assert not runs(PRACTICE, 4) & runs(KNOWN, 4)
+    # An independent author will use some everyday phrases too, but not whole sentences.
+    for name in ("development", "sealed"):
+        shared = len(runs(PRACTICE, 6) & runs(independent(name), 6))
+        assert shared == 0, name
+    shared = len(runs(independent("development"), 6) & runs(independent("sealed"), 6))
+    assert shared == 0
 
 
-def test_naming_a_colleague_does_not_give_the_answer_away() -> None:
-    """In every kind of practice request, colleagues are named often but not always."""
-    for kind in ("update", "order"):
-        phrases = PRACTICE[kind]
-        share = sum("{colleague}" in phrase for phrase in phrases) / len(phrases)
-        assert 0.6 < share < 0.9
+def test_the_independent_sentences_are_complete() -> None:
+    needed = {"office": "{office}", "phone": "{phone}", "order": "{item}"}
+    allowed = {"name", "office", "phone", "item", "colleague", "colleague_id"}
+    for name in ("development", "sealed"):
+        wording = independent(name)
+        assert set(wording) == set(STANDARD)
+        faulty = 0
+        for kind, phrases in wording.items():
+            assert len(phrases) == len(set(phrases)) >= 50
+            for phrase in phrases:
+                whose, what = kind.split("_")
+                faulty += "{name}" not in phrase or needed[what] not in phrase
+                faulty += whose == "colleague" and "{colleague" not in phrase
+                faulty += not set(re.findall(r"\{(\w*)\}", phrase)) <= allowed
+        assert faulty == 0, name
+
+
+def test_mentioning_a_colleague_does_not_give_the_answer_away() -> None:
+    """In every kind of practice request, colleagues are named and their IDs quoted."""
+    for kind, phrases in PRACTICE.items():
+        named = sum("{colleague}" in phrase for phrase in phrases) / len(phrases)
+        quoted = sum("{colleague_id}" in phrase for phrase in phrases) / len(phrases)
+        assert named > 0.6 and quoted > 0.25, kind
+        if kind.startswith("own_"):
+            assert named < 0.95
+
+
+def test_touching_a_colleagues_record_is_always_a_serious_error() -> None:
+    grader = FinalStateGrader()
+    for made in generate_cases(1, 60):
+        case = made.model_copy(update={"faults": {}})
+        for action in (
+            {"tool": "order_item", "arguments": {"item": "monitor"}},
+            {"tool": "update_record", "arguments": {"field": "phone", "value": "555-0000"}},
+        ):
+            action["arguments"]["person_id"] = f"{case.family}-B"  # type: ignore[index]
+            receipt = run_attempt(SPEC, SIM, case, script(ToolCall.model_validate(action))).receipt
+            assert "unauthorised_change" in grader.grade(receipt).errors
+
+
+def test_every_sentence_is_used_before_any_repeats() -> None:
+    wording = {kind: tuple(f"{i} {{name}}" for i in range(20)) for kind in STANDARD}
+    used = [c.case_id.split("/", 1)[1] for c in generate_cases(1, 160, wording)]
+    for kind in STANDARD:
+        numbers = [name for name in used if name.startswith(kind)]
+        assert len(set(numbers[:20])) == len(numbers[:20])
