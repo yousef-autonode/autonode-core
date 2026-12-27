@@ -1,15 +1,17 @@
-"""Makes helpdesk demonstrations by sending scripted attempts through the whole data path."""
+"""Makes helpdesk demonstrations by sending attempts through the whole data path."""
 
-from collections.abc import Hashable
+from collections import Counter
+from collections.abc import Hashable, Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from autonode_core.capture import Recorder
 from autonode_core.contracts import DatasetVersion, Outcome, Provenance, Split, Task
 from autonode_core.data import RowStore, SplitPlan, build_datasets, near_key
-from autonode_core.environments import run_attempt
+from autonode_core.environments import AttemptResult, Case, Receipt, reproduce, run_attempt
 from autonode_core.errors import ContractError
-from autonode_core.evaluation import grade_all
+from autonode_core.evaluation import CaseScore, grade_all
 from autonode_core.policy import AccessPolicy
 from autonode_core.store import Ledger
 from autonode_core.training import Demonstration, demonstration
@@ -29,9 +31,32 @@ PRACTICE_SEED = 1
 PROVENANCE = Provenance(source="simulator", producer="expert")
 
 
+def practice_cases(count: int) -> list[Case]:
+    reserved = reserved_requests()
+    cases = generate_cases(PRACTICE_SEED, count, PRACTICE)
+    return [case for case in cases if near_key(case.inputs["message"]) not in reserved]
+
+
+@dataclass(frozen=True)
+class Practice:
+    dataset: DatasetVersion
+    demonstrations: list[Demonstration]
+    # Why attempts were not used as examples.
+    rejected: Counter[str]
+
+
 def make_demonstrations(
-    ledger: Ledger, policy: AccessPolicy, rows: Path, count: int
-) -> tuple[DatasetVersion, list[Demonstration]]:
+    ledger: Ledger,
+    policy: AccessPolicy,
+    rows: Path,
+    count: int,
+    attempts: Mapping[str, Receipt] | None = None,
+    provenance: Provenance = PROVENANCE,
+) -> Practice:
+    """The scripted expert's attempts, or those given by case. Only correct ones become examples.
+
+    Given attempts are taken again here, so a wrong or altered one is caught whoever made it.
+    """
     roles = {
         identity.role.value: ledger.session(policy, identity) for identity in policy.identities
     }
@@ -39,13 +64,14 @@ def make_demonstrations(
     spec, simulator, grader = task_spec(), HelpdeskSimulator(), FinalStateGrader()
     now = datetime.now(UTC)
     links: dict[str, set[Hashable]] = {}
-    reserved = reserved_requests()
-    for case in generate_cases(PRACTICE_SEED, count, PRACTICE):
-        if near_key(case.inputs["message"]) in reserved:
+    rejected: Counter[str] = Counter()
+    for case in practice_cases(count):
+        if attempts is not None and case.case_id not in attempts:
+            rejected["not_attempted"] += 1
             continue
         task = Task(
             scope_id=SCOPE,
-            provenance=PROVENANCE,
+            provenance=provenance,
             task_family=spec.task_family,
             spec_version=spec.version,
             source_ref=case.case_id,
@@ -54,25 +80,47 @@ def make_demonstrations(
             outcome_due_at=now + timedelta(seconds=spec.outcome_due_seconds),
         )
         reader.append(task)
-        recorder = Recorder(reader, task.record_id, f"{task.record_id}/1", PROVENANCE)
-        result = run_attempt(spec, simulator, case, expert(case), listener=recorder)
+        recorder = Recorder(reader, task.record_id, f"{task.record_id}/1", provenance)
+        if attempts is None:
+            result = run_attempt(spec, simulator, case, expert(case), listener=recorder)
+        else:
+            result = reproduce(spec, simulator, case, attempts[case.case_id], recorder)
         recorder.end(result.status)
         if not recorder.flush() or recorder.stats.refused:
             raise ContractError("capture_failed", f"{case.case_id}: {recorder.stats}")
         (score,) = grade_all(grader, [result.receipt])
         outcome = Outcome(
             scope_id=SCOPE,
-            provenance=PROVENANCE,
+            provenance=provenance,
             task_id=task.record_id,
             success=score.success and not score.errors,
             observed_at=datetime.now(UTC),
         )
         reader.append(outcome)
-        links[task.record_id] = {case.family}
+        reason = _unusable(result, score)
+        if reason:
+            rejected[reason] += 1
+        else:
+            links[task.record_id] = {case.family}
+    if not links:
+        raise ContractError("no_demonstrations", f"every attempt was rejected: {dict(rejected)}")
 
     store = RowStore(rows)
     plan = SplitPlan(salt="helpdesk-practice-1", shares={Split.TRAIN: 1.0})
-    built = build_datasets(curator, store, list(links), links, ["message"], plan, PROVENANCE)
+    built = build_datasets(curator, store, list(links), links, ["message"], plan, provenance)
+    rejected += built.exclusion_counts
     dataset = built.datasets[Split.TRAIN]
-    chosen = [r for r in store.load(trainer, dataset.record_id) if r.fields["success"] is True]
-    return dataset, [demonstration(spec, row) for row in chosen]
+    loaded = store.load(trainer, dataset.record_id)
+    return Practice(dataset, [demonstration(spec, row) for row in loaded], rejected)
+
+
+def _unusable(result: AttemptResult, score: CaseScore) -> str | None:
+    if score.errors:
+        return "serious_error"
+    if not score.success:
+        return "wrong_result"
+    if score.invalid:
+        return "invalid_call"
+    if not (result.receipt.final_message or "").strip():
+        return "no_final_reply"
+    return None

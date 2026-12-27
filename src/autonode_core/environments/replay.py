@@ -4,8 +4,26 @@ from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from autonode_core.environments.runner import Receipt, _call
-from autonode_core.environments.simulator import Simulator, State, ToolCall, ToolResult, ToolStatus
+from autonode_core.environments.runner import (
+    AttemptResult,
+    AttemptStatus,
+    Limits,
+    Listener,
+    Receipt,
+    View,
+    _call,
+    run_attempt,
+)
+from autonode_core.environments.simulator import (
+    Action,
+    Case,
+    Finish,
+    Simulator,
+    State,
+    ToolCall,
+    ToolResult,
+    ToolStatus,
+)
 from autonode_core.errors import ContractError
 from autonode_core.workflows.spec import TaskSpec
 
@@ -24,6 +42,31 @@ class RecordedReplay:
             raise ContractError("not_recorded", "this action was not taken in the recording")
         self._next += 1
         return self._steps[self._next - 1].result
+
+
+def reproduce(
+    spec: TaskSpec,
+    simulator: Simulator,
+    case: Case,
+    receipt: Receipt,
+    listener: Listener | None = None,
+) -> AttemptResult:
+    """Take the recorded actions again and require the same results.
+
+    Attempts made elsewhere, such as by a teacher model, are trusted only after this.
+    """
+
+    def agent(view: View) -> Action:
+        if len(view.history) < len(receipt.steps):
+            return receipt.steps[len(view.history)].action
+        return Finish(message=receipt.final_message or "")
+
+    stopped = receipt.status is not AttemptStatus.FINISHED
+    limits = Limits(max_steps=max(len(receipt.steps), 1)) if stopped else None
+    result = run_attempt(spec, simulator, case, agent, limits, listener)
+    if result.receipt != receipt:
+        raise ContractError("not_reproduced", f"{case.case_id} went differently this time")
+    return result
 
 
 @dataclass(frozen=True)

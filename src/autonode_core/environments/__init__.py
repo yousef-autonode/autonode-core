@@ -1,4 +1,9 @@
-from autonode_core.environments.replay import RecordedReplay, Verification, verify_simulator
+from autonode_core.environments.replay import (
+    RecordedReplay,
+    Verification,
+    reproduce,
+    verify_simulator,
+)
 from autonode_core.environments.runner import (
     Agent,
     AttemptResult,
@@ -40,6 +45,7 @@ __all__ = [
     "ToolStatus",
     "Verification",
     "View",
+    "reproduce",
     "require_interactive",
     "run_attempt",
     "run_group",

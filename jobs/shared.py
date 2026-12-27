@@ -21,7 +21,7 @@ def with_engine(image: modal.Image) -> modal.Image:
         image.env({"PYTHONPATH": "/app/src", "HF_XET_HIGH_PERFORMANCE": "1"})
         .add_local_dir(ROOT / "src", "/app/src", ignore=["**/__pycache__"])
         .add_local_file(ROOT / MANIFEST, "/app/manifest.json")
-        .add_local_python_source("shared")
+        .add_local_python_source("shared", "training_run")
     )
 
 
