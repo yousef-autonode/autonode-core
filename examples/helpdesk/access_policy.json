@@ -1,0 +1,67 @@
+{
+  "scope_id": "demo_customer",
+  "version": 1,
+  "identities": [
+    {
+      "name": "capture",
+      "role": "reader"
+    },
+    {
+      "name": "trainer",
+      "role": "trainer"
+    },
+    {
+      "name": "evaluator",
+      "role": "evaluator"
+    },
+    {
+      "name": "releaser",
+      "role": "releaser"
+    }
+  ],
+  "grants": {
+    "input.request_id": [
+      "collect",
+      "store",
+      "train",
+      "teacher"
+    ],
+    "input.message": [
+      "collect",
+      "store",
+      "train",
+      "teacher"
+    ],
+    "event.tool_call.tool_name": [
+      "collect",
+      "store",
+      "train",
+      "teacher"
+    ],
+    "event.tool_call.tool_args": [
+      "collect",
+      "store",
+      "train",
+      "teacher"
+    ],
+    "event.tool_result.status": [
+      "collect",
+      "store",
+      "train",
+      "teacher"
+    ],
+    "event.tool_result.result": [
+      "collect",
+      "store"
+    ],
+    "outcome.final_status": [
+      "collect",
+      "store",
+      "train"
+    ],
+    "private.expected_state": [
+      "collect",
+      "store"
+    ]
+  }
+}

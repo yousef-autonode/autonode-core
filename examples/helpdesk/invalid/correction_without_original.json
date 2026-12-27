@@ -1,0 +1,21 @@
+{
+  "error": "invalid_record",
+  "record": {
+    "record_type": "outcome",
+    "schema_version": 1,
+    "record_id": "outcome-1",
+    "scope_id": "demo_customer",
+    "created_at": "2026-12-27T10:00:00Z",
+    "provenance": {
+      "source": "simulator",
+      "producer": "recorder"
+    },
+    "task_id": "task-1",
+    "success": true,
+    "details": {
+      "final_status": "closed"
+    },
+    "observed_at": "2026-12-27T10:05:00Z",
+    "revision": 2
+  }
+}

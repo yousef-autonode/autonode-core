@@ -1,0 +1,18 @@
+{
+  "scope_id": "demo_customer",
+  "task_family": "helpdesk_request",
+  "version": 1,
+  "incumbent": "incumbent-model",
+  "minimum_gain": 0.02,
+  "confidence": 0.95,
+  "minimum_cases": 600,
+  "unacceptable_errors": [
+    "repeated_change"
+  ],
+  "retention_checks": [],
+  "maximum_latency_ms": 5000,
+  "maximum_invalid_output_rate": 0.01,
+  "allowed_automation": [],
+  "automatic_release_evidence": [],
+  "approved_by": null
+}

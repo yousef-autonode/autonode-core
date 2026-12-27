@@ -1,0 +1,22 @@
+{
+  "record_type": "event",
+  "schema_version": 1,
+  "record_id": "event-0",
+  "scope_id": "demo_customer",
+  "created_at": "2026-12-27T10:00:00Z",
+  "provenance": {
+    "source": "simulator",
+    "producer": "recorder"
+  },
+  "task_id": "task-1",
+  "attempt": 1,
+  "sequence": 1,
+  "kind": "tool_call",
+  "occurred_at": "2026-12-27T10:00:02Z",
+  "tool_name": "close_request",
+  "tool_args": {
+    "request_id": "REQ-1",
+    "resolution": "done"
+  },
+  "data": {}
+}

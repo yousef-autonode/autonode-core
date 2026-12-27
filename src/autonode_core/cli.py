@@ -1,0 +1,168 @@
+"""Command line for checking definitions and records. Nothing here writes to a ledger."""
+
+import argparse
+import json
+import sys
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, TypeVar
+
+from pydantic import ValidationError
+
+from autonode_core.contracts.base import Contract
+from autonode_core.contracts.migrations import ParsedRecord, parse_record
+from autonode_core.contracts.records import RECORD_TYPES, Task
+from autonode_core.errors import AutoNodeError, ContractError
+from autonode_core.policy.acceptance import AcceptancePolicy
+from autonode_core.policy.access import AccessPolicy, Identity
+from autonode_core.store.ledger import Ledger
+from autonode_core.workflows.spec import TaskSpec
+
+C = TypeVar("C", bound=Contract)
+
+DEFINITIONS: dict[str, type[Contract]] = {
+    "task-spec": TaskSpec,
+    "access-policy": AccessPolicy,
+    "acceptance-policy": AcceptancePolicy,
+}
+
+
+def load_definition(cls: type[C], path: Path) -> C:
+    try:
+        return cls.model_validate(_read_json(path))
+    except ValidationError as error:
+        first = error.errors(include_input=False, include_url=False)[0]
+        where = ".".join(str(part) for part in first["loc"]) or cls.__name__
+        raise ContractError("invalid_definition", f"{path}: {where}: {first['msg']}") from None
+
+
+def _read_json(path: Path) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise ContractError("unreadable_file", f"{path}: {error}") from None
+
+
+def _read_records(path: Path) -> list[tuple[str, Any]]:
+    """A .jsonl file holds one record per line; any other file holds one record."""
+    if path.suffix != ".jsonl":
+        return [(str(path), _read_json(path))]
+    records = []
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, ValueError) as error:
+        raise ContractError("unreadable_file", f"{path}: {error}") from None
+    for number, line in enumerate(lines, start=1):
+        if line.strip():
+            try:
+                records.append((f"{path}:{number}", json.loads(line)))
+            except ValueError as error:
+                raise ContractError("unreadable_file", f"{path}:{number}: {error}") from None
+    return records
+
+
+def _each_record(paths: list[Path], check: Callable[[ParsedRecord], str]) -> int:
+    failures = 0
+    for path in paths:
+        for where, raw in _read_records(path):
+            try:
+                print(f"ok    {where}  {check(parse_record(raw))}")
+            except AutoNodeError as error:
+                failures += 1
+                print(f"error {where}  {error}")
+    return 1 if failures else 0
+
+
+def _validate(args: argparse.Namespace) -> int:
+    def check(parsed: ParsedRecord) -> str:
+        record = parsed.record
+        if parsed.original_version == record.schema_version:
+            return f"{record.record_type} v{record.schema_version}"
+        return f"{record.record_type} v{parsed.original_version} -> v{record.schema_version}"
+
+    return _each_record(args.records, check)
+
+
+def _check(args: argparse.Namespace) -> int:
+    load_definition(DEFINITIONS[args.kind], args.file)
+    print(f"ok    {args.file}  {args.kind}")
+    return 0
+
+
+def _dry_run(args: argparse.Namespace) -> int:
+    """Run records in order through a temporary ledger, so references between them resolve."""
+    policy = load_definition(AccessPolicy, args.policy)
+    spec = load_definition(TaskSpec, args.spec) if args.spec else None
+    writer = _identity(policy, args.identity)
+    with Ledger() as ledger:
+        session = ledger.session(policy, writer)
+
+        def check(parsed: ParsedRecord) -> str:
+            if spec is not None and isinstance(parsed.record, Task):
+                spec.check_task(parsed.record)
+            stored = session.append(parsed.record)
+            return "duplicate, already stored" if stored.duplicate else "would be stored"
+
+        return _each_record(args.records, check)
+
+
+def _identity(policy: AccessPolicy, name: str) -> Identity:
+    for identity in policy.identities:
+        if identity.name == name:
+            return identity
+    raise ContractError("unknown_identity", name)
+
+
+def _public_view(args: argparse.Namespace) -> int:
+    print(json.dumps(load_definition(TaskSpec, args.spec).public_view(), indent=2))
+    return 0
+
+
+def _schema(args: argparse.Namespace) -> int:
+    contract: type[Contract] = {**RECORD_TYPES, **DEFINITIONS}[args.kind]
+    print(json.dumps(contract.model_json_schema(), indent=2))
+    return 0
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="autonode", description=__doc__)
+    commands = parser.add_subparsers(required=True, metavar="command")
+
+    check = commands.add_parser("check", help="check a definition file")
+    check.add_argument("kind", choices=sorted(DEFINITIONS))
+    check.add_argument("file", type=Path)
+    check.set_defaults(run=_check)
+
+    validate = commands.add_parser("validate", help="check records against their schema")
+    validate.add_argument("records", type=Path, nargs="+")
+    validate.set_defaults(run=_validate)
+
+    dry_run = commands.add_parser("dry-run", help="check records against an access policy too")
+    dry_run.add_argument("records", type=Path, nargs="+")
+    dry_run.add_argument("--policy", type=Path, required=True)
+    dry_run.add_argument("--identity", required=True, help="name of the identity that writes")
+    dry_run.add_argument("--spec", type=Path, help="also check tasks against this definition")
+    dry_run.set_defaults(run=_dry_run)
+
+    public_view = commands.add_parser("public-view", help="print what the model may see")
+    public_view.add_argument("spec", type=Path)
+    public_view.set_defaults(run=_public_view)
+
+    schema = commands.add_parser("schema", help="print the JSON schema of a contract")
+    schema.add_argument("kind", choices=sorted({**RECORD_TYPES, **DEFINITIONS}))
+    schema.set_defaults(run=_schema)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    try:
+        code: int = args.run(args)
+        return code
+    except AutoNodeError as error:
+        print(f"error {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

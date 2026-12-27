@@ -1,0 +1,84 @@
+{
+  "scope_id": "demo_customer",
+  "task_family": "helpdesk_request",
+  "version": 1,
+  "instructions": "Resolve the request using the tools, then close it. Apply each change once.",
+  "inputs": [
+    {
+      "name": "request_id",
+      "type": "string",
+      "description": "Identifier of the request"
+    },
+    {
+      "name": "message",
+      "type": "string",
+      "description": "What the person asked for"
+    }
+  ],
+  "tools": [
+    {
+      "name": "look_up_request",
+      "description": "Read the current state of a request",
+      "parameters": [
+        {
+          "name": "request_id",
+          "type": "string",
+          "description": "Identifier of the request"
+        }
+      ]
+    },
+    {
+      "name": "update_record",
+      "description": "Change one field of a record",
+      "parameters": [
+        {
+          "name": "record_id",
+          "type": "string",
+          "description": "Record to change"
+        },
+        {
+          "name": "field",
+          "type": "string",
+          "description": "Field to change"
+        },
+        {
+          "name": "value",
+          "type": "string",
+          "description": "New value"
+        }
+      ]
+    },
+    {
+      "name": "close_request",
+      "description": "Close the request",
+      "parameters": [
+        {
+          "name": "request_id",
+          "type": "string",
+          "description": "Identifier of the request"
+        },
+        {
+          "name": "resolution",
+          "type": "string",
+          "description": "How it ended",
+          "choices": [
+            "done",
+            "rejected"
+          ]
+        }
+      ]
+    }
+  ],
+  "private_fields": [
+    {
+      "name": "expected_state",
+      "type": "object",
+      "description": "Record values a correct run ends with"
+    }
+  ],
+  "decision_point": "When the request is assigned to the agent",
+  "outcome_source": "simulator.final_state",
+  "outcome_due_seconds": 3600,
+  "success_metric": "Final records equal the expected state, with no repeated change",
+  "grader_ref": "helpdesk.final_state.v1"
+}
