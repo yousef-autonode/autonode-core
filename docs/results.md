@@ -150,3 +150,22 @@ What this does not show:
 - The helpdesk is simulated and small: six kinds of request, five tools, one rule.
 - One author wrote both the development and the sealed sentences, so real customers may differ more.
 - No serious error in 406 requests to refuse still allows a true rate of up to about 0.7%.
+
+## Runtime check (run 52176122431, one A10)
+
+This checks the serving layer, not the model's quality.
+
+| Check | Result |
+| --- | --- |
+| Prompt tokens match the training tokenizer | 276 of 276 identical |
+| Token ids, log probabilities, constrained answers, tool calls | all work, on the merged model and on the base with an adapter |
+| Streamed text against the same reply in one piece | identical |
+| Requests still running 2 s after a cancelled stream | 0 |
+| Adapter served beside the base, 120 development cases with other wording, both at once | adapter 119, base 60 |
+| Base model's reply before and after the adapter was used | identical, one prompt |
+| Writing speed with 1, 8 and 32 requests at once | 77, 470 and 1,238 tokens a second |
+| Prompt of 7,490 tokens | answered correctly in 1.2 s |
+| GPU memory | 20.8 GB of 24 GB, which is what vLLM reserves and not the least it needs |
+
+The adapter run used 120 cases, so it shows that switching works. It does not replace the final
+comparison of the merged model.
