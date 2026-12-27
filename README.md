@@ -40,15 +40,19 @@ autonode dry-run valid/*.json --policy access_policy.json --identity capture --s
 | `data/` | Groups related cases, assigns splits, writes datasets, traces a withdrawn task |
 | `evaluation/` | Grades receipts, compares two models on matched cases, applies the thresholds |
 | `models/` | Pins a model's exact files, talks to a chat server, runs a model on many cases |
+| `training/` | Turns successful attempts into training examples and trains an adapter |
+| `release/` | Bundles what was tested, rolls it out to a limited share and goes back if needed |
 | `examples/helpdesk/` | Definitions and sample records for a helpdesk workflow |
 
-The first nine are in `src/autonode_core`, which contains no workflow logic. The simulated
+All but the examples are in `src/autonode_core`, which contains no workflow logic. The simulated
 helpdesk used to test them is separate, in `src/autonode_testbench`.
 
 ## GPU jobs
 
 Files in `jobs/` run on Modal, started from GitHub Actions. Pushing a branch named `run/<job>` runs
 `jobs/<job>.py` and spends credits. Each job has a time limit that caps its cost.
+
+Measured results are in [docs/results.md](docs/results.md).
 
 See [docs/contracts.md](docs/contracts.md) and [docs/evidence.md](docs/evidence.md) for the rules
 these enforce and their known limits.
