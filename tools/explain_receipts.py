@@ -39,8 +39,8 @@ def main(path: Path) -> None:
             for pattern, count in Counter(map(sequence, group)).most_common(5):
                 print(f"  {count:4} {pattern}")
             if not success:
-                for receipt in group:
-                    print(f"  {receipt.case_id}: {receipt.inputs.get('message')}")
+                for receipt in filter(lambda r: r.steps, group):
+                    print(f"  {receipt.case_id}: {receipt.steps[0].result.result}"[:300])
             for receipt in group[: 1 if success else EXAMPLES]:
                 show(receipt)
 
