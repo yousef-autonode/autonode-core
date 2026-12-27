@@ -1,4 +1,4 @@
-"""Trains the first adapter and measures it on the development cases. Costs at most about $1.
+"""Trains an adapter and measures it on the development cases. Costs at most about $1.
 
 Training and measuring use separate workers, so the score comes from a model reloaded from disk.
 """
@@ -40,20 +40,28 @@ def fit(name: str, job_json: str, demos: list[dict[str, Any]]) -> tuple[dict[str
 
 
 @app.function(image=serving, timeout=25 * 60, **common)
-def evaluate(name: str, manifest_json: str) -> tuple[dict[str, Any], list[str]]:
-    from autonode_core.models import ModelManifest, serve
+def evaluate(name: str | None, manifest_json: str) -> tuple[dict[str, Any], list[str]]:
+    from autonode_core.models import ModelManifest, fetch, serve
     from autonode_testbench.measure import DEVELOPMENT, DEVELOPMENT_REWORDED, measure
 
     print(f"started on {gpu_name()}", flush=True)
-    weights.reload()
     manifest = ModelManifest.model_validate_json(manifest_json)
-    folder = WEIGHTS / "candidates" / name / "model"
-    manifest.verify_files(folder)
+    if name is None:
+        # The untrained model's score on the standard wording is already in docs/results.md.
+        chosen = {"reworded": DEVELOPMENT_REWORDED}
+        folder = fetch(manifest, WEIGHTS)
+    else:
+        chosen = {"standard": DEVELOPMENT, "reworded": DEVELOPMENT_REWORDED}
+        weights.reload()
+        folder = WEIGHTS / "candidates" / name / "model"
+        manifest.verify_files(folder)
+    summary: dict[str, Any] = {"gpu": gpu_name()}
+    receipts = []
     with serve(folder, manifest) as engine:
-        standard, receipts = measure(engine, DEVELOPMENT)
-        reworded, more = measure(engine, DEVELOPMENT_REWORDED)
-    summary = {"gpu": gpu_name(), "standard": standard, "reworded": reworded}
-    return summary, [r.model_dump_json() for r in (*receipts, *more)]
+        for label, cases in chosen.items():
+            summary[label], more = measure(engine, cases)
+            receipts += more
+    return summary, [r.model_dump_json() for r in receipts]
 
 
 @app.local_entrypoint()
@@ -94,6 +102,7 @@ def main() -> None:
                 )
             )
 
+        untrained_call = evaluate.spawn(None, base.model_dump_json())
         try:
             call = fit.spawn(name, job.model_dump_json(), [vars(demo) for demo in demos])
             metrics, manifest_json = wait(fit, call)
@@ -106,5 +115,11 @@ def main() -> None:
     metrics |= {"first_loss": losses[0], "last_losses": losses[-5:]}
     print("training", metrics, flush=True)
     summary, receipts = wait(evaluate, evaluate.spawn(name, manifest_json))
-    about = {"candidate": name, "manifest": candidate.digest(), "training": metrics}
+    untrained, _ = wait(evaluate, untrained_call)
+    about = {
+        "untrained": untrained,
+        "candidate": name,
+        "manifest": candidate.digest(),
+        "training": metrics,
+    }
     save_output({**about, **summary}, receipts)

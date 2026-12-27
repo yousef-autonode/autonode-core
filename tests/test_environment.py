@@ -1,4 +1,5 @@
 import copy
+import re
 from typing import Any
 
 import pytest
@@ -30,7 +31,7 @@ from autonode_testbench.helpdesk import (
     hasty_agent,
     task_spec,
 )
-from autonode_testbench.wording import PRACTICE, REWORDED, SEALED, STANDARD
+from autonode_testbench.wording import PRACTICE, REWORDED, SEALED, STANDARD, Wording
 
 SPEC, SIM = task_spec(), HelpdeskSimulator()
 
@@ -195,7 +196,24 @@ def test_the_expert_solves_every_wording() -> None:
 
 
 def test_wordings_kept_for_testing_are_not_practised() -> None:
-    for kind, practised in PRACTICE.items():
-        for tested in (REWORDED, SEALED):
-            assert not set(practised) & set(tested[kind])
-        assert not set(REWORDED[kind]) & set(SEALED[kind])
+    def runs(wording: Wording) -> set[tuple[str, ...]]:
+        """Every four words in a row, leaving out names and other details."""
+        found = set()
+        for phrase in {phrase for phrases in wording.values() for phrase in phrases}:
+            for text in re.split(r"\{\w+\}", phrase.lower()):
+                words = re.findall(r"[\w']+", text)
+                found |= {tuple(words[i : i + 4]) for i in range(len(words) - 3)}
+        return found
+
+    practised, reworded, sealed = runs(PRACTICE), runs(REWORDED), runs(SEALED)
+    assert not practised & reworded
+    assert not practised & sealed
+    assert not reworded & sealed
+
+
+def test_naming_a_colleague_does_not_give_the_answer_away() -> None:
+    """In every kind of practice request, colleagues are named often but not always."""
+    for kind in ("update", "order"):
+        phrases = PRACTICE[kind]
+        share = sum("{colleague}" in phrase for phrase in phrases) / len(phrases)
+        assert 0.6 < share < 0.9

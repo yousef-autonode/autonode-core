@@ -32,7 +32,7 @@ class CaseSet:
 
 # Looked at freely while building.
 DEVELOPMENT = CaseSet(100, STANDARD)
-DEVELOPMENT_REWORDED = CaseSet(300, REWORDED, 300)
+DEVELOPMENT_REWORDED = CaseSet(301, REWORDED)
 # Opened once, to judge one candidate. The first candidate used seed 200, so it is retired here.
 RELEASE = CaseSet(201, STANDARD)
 RELEASE_REWORDED = CaseSet(400, SEALED)

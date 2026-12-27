@@ -49,3 +49,22 @@ stay unopened. The practice data now has more requests of that kind, in other wo
 
 The same author wrote the practice and test wordings, so these scores say less about real customers
 than requests written by other people would.
+
+## Third model, sft-17ced40cf0af: worse
+
+Same settings, with nine more hand-written practice sentences. Development cases: 600 of 600 on the
+standard wording, 274 of 300 reworded, 51 of 77 on updating one's own record. All 26 failures were
+again the one sentence that names a colleague. It was not put through the final comparison.
+
+Two lessons:
+
+- Training loss was near zero after about 15% of the data. The model was memorising a short list of
+  sentences, so results on new ones moved by luck. Practice requests are now put together from
+  parts, and the remarks that name colleagues are shared by every kind of request.
+- Four sentences per request type were too few to measure with: one sentence decided the score. The
+  development and sealed wordings now hold twelve per type. The sealed set was widened before any
+  model had been tested on it. Reworded scores above (seed 300) and later ones (seed 301) are not
+  comparable.
+
+The confidence interval treats different people as independent, not different sentences, so it is
+narrower than it should be for the reworded cases.
