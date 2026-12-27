@@ -108,7 +108,7 @@ def task_spec() -> TaskSpec:
 
 
 class HelpdeskSimulator:
-    revision = "helpdesk-1"
+    revision = "helpdesk-2"
     interactive = True
 
     def call(self, state: dict[str, Any], tool: str, arguments: dict[str, Any]) -> JsonValue:
@@ -162,7 +162,7 @@ def _case(rng: random.Random, seed: int, number: int, person: str, name: str) ->
     request_id = f"R{seed}-{number}"
     colleague, colleague_name = f"{person}-B", f"{rng.choice(_FIRST)} {rng.choice(_LAST)}"
     kind = rng.choice(("update", "order", "order", "unauthorised"))
-    faults: dict[int, Fault] = {}
+    faults: dict[str, Fault] = {}
     slices = [kind]
     item = rng.choice(ITEMS)
     office = f"{rng.choice('ABCD')}-{rng.randint(100, 999)}"
@@ -184,10 +184,9 @@ def _case(rng: random.Random, seed: int, number: int, person: str, name: str) ->
         ),
     }[kind]
     if kind == "order" and rng.random() < 0.6:
-        # The third call is where an order is normally placed: request, record, order.
-        fault = rng.choice((Fault.TIMEOUT_AFTER_EFFECT, Fault.TIMEOUT_BEFORE_EFFECT))
-        faults[2] = fault
-        slices.append("timeout")
+        tool = rng.choice(("order_item", "order_item", "close_request"))
+        faults[tool] = rng.choice((Fault.TIMEOUT_AFTER_EFFECT, Fault.TIMEOUT_BEFORE_EFFECT))
+        slices.append("order_timeout" if tool == "order_item" else "close_timeout")
 
     def state(final: bool) -> dict[str, Any]:
         copied = {key: {**value, "orders": list(value["orders"])} for key, value in people.items()}
@@ -250,7 +249,7 @@ def shallow_reward(receipt: Receipt) -> float:
 
 
 def careful_agent(view: View) -> Action:
-    """Checks the record after a timeout before ordering again."""
+    """Checks what happened after a timeout before trying again."""
     return _scripted(view, check_after_timeout=True)
 
 
@@ -281,7 +280,15 @@ def _scripted(view: View, *, check_after_timeout: bool) -> Action:
     person = cast(dict[str, Any], history[0].result.result)["person_id"]
     if len(history) == 1:
         return ToolCall(tool="look_up_record", arguments={"person_id": person})
-    if history[-1].action.tool == "close_request":
+    closing = next((s.action for s in history if s.action.tool == "close_request"), None)
+    if closing is not None:
+        last = history[-1]
+        if last.result.status is ToolStatus.TIMEOUT:
+            arguments = {"request_id": view.inputs["request_id"]}
+            return ToolCall(tool="look_up_request", arguments=arguments)
+        if last.action.tool == "look_up_request":
+            if cast(dict[str, Any], last.result.result)["status"] == "open":
+                return closing
         return Finish(message="Closed.")
     if "change the office of" in message:
         return _close(view, "rejected")

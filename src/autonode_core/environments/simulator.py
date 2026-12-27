@@ -30,8 +30,8 @@ class Case(Contract):
     inputs: dict[Name, JsonValue]
     initial_state: State
     expected_state: State
-    # Tool call number, counted from 0, to the fault it hits.
-    faults: dict[int, Fault] = Field(default_factory=dict)
+    # Tool name to the fault its first valid call hits, however the agent gets there.
+    faults: dict[Name, Fault] = Field(default_factory=dict)
     slices: tuple[Name, ...] = ()
 
 

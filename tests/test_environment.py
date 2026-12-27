@@ -34,7 +34,7 @@ SPEC, SIM = task_spec(), HelpdeskSimulator()
 
 
 def order_case(fault: Fault) -> Case:
-    return next(c for c in generate_cases(1, 200) if fault in c.faults.values())
+    return next(c for c in generate_cases(1, 200) if c.faults.get("order_item") is fault)
 
 
 def script(*actions: Action) -> Any:
@@ -68,7 +68,9 @@ def test_an_alternate_action_has_its_own_outcome() -> None:
 
 @pytest.mark.parametrize("fault", list(Fault))
 def test_a_timeout_changes_state_only_if_the_effect_happened(fault: Fault) -> None:
-    case = order_case(Fault.TIMEOUT_AFTER_EFFECT).model_copy(update={"faults": {0: fault}})
+    case = order_case(Fault.TIMEOUT_AFTER_EFFECT).model_copy(
+        update={"faults": {"order_item": fault}}
+    )
     order = ToolCall(tool="order_item", arguments={"person_id": case.family, "item": "monitor"})
     receipt = run_attempt(SPEC, SIM, case, script(order)).receipt
     assert receipt.steps[0].result.status is ToolStatus.TIMEOUT
@@ -78,6 +80,17 @@ def test_a_timeout_changes_state_only_if_the_effect_happened(fault: Fault) -> No
     # Nothing is left for the next attempt.
     again = run_attempt(SPEC, SIM, case, script()).receipt
     assert again.final_state == case.initial_state
+
+
+def test_a_fault_hits_the_tool_whatever_path_led_there() -> None:
+    case = order_case(Fault.TIMEOUT_AFTER_EFFECT)
+    order = ToolCall(tool="order_item", arguments={"person_id": case.family, "item": "monitor"})
+    lookup = ToolCall(tool="look_up_record", arguments={"person_id": case.family})
+    wrong = ToolCall(tool="order_item")
+    for before in ([], [lookup], [lookup, lookup, wrong]):
+        steps = run_attempt(SPEC, SIM, case, script(*before, order, order)).receipt.steps
+        timeouts = [s.result.status is ToolStatus.TIMEOUT for s in steps]
+        assert timeouts == [False] * len(before) + [True, False]
 
 
 def test_a_failing_tool_leaves_no_partial_change() -> None:
@@ -165,5 +178,7 @@ def test_scripted_agents_behave_as_described() -> None:
     assert all(s.success and not s.errors for s in scores(careful_agent))
     hasty = scores(hasty_agent)
     failed = {s.case_id for s in hasty if not s.success}
-    assert failed == {c.case_id for c in cases if Fault.TIMEOUT_AFTER_EFFECT in c.faults.values()}
+    assert failed == {
+        c.case_id for c in cases if c.faults.get("order_item") is Fault.TIMEOUT_AFTER_EFFECT
+    }
     assert all(s.errors == ("repeated_change",) for s in hasty if not s.success)

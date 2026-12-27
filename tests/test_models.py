@@ -90,7 +90,7 @@ def test_results_are_counted_by_slice() -> None:
     counts = success_by_slice(grade_all(GRADER, run.receipts))
     assert counts["all"][1] == 80
     assert counts["update"][0] == counts["update"][1]
-    assert counts["timeout"][0] < counts["timeout"][1]
+    assert counts["order_timeout"][0] < counts["order_timeout"][1]
 
 
 @pytest.mark.parametrize("raw", ["{not json", "[1]"])

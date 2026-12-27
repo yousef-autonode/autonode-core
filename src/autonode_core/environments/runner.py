@@ -114,7 +114,12 @@ def run_attempt(
             break
         action = action.model_copy(deep=True)
         tell(EventKind.TOOL_CALL, {"tool_name": action.tool, "tool_args": action.arguments})
-        result = _call(spec, simulator, state, action, case.faults.get(len(steps)))
+        used = any(
+            s.action.tool == action.tool and s.result.status is not ToolStatus.INVALID
+            for s in steps
+        )
+        fault = None if used else case.faults.get(action.tool)
+        result = _call(spec, simulator, state, action, fault)
         steps.append(Step(action=action, result=result))
         tell(EventKind.TOOL_RESULT, {"status": result.status.value, "result": result.result})
 

@@ -12,7 +12,9 @@ from autonode_core.environments import Fault
 from autonode_core.store import Session
 from autonode_testbench.helpdesk import careful_agent, generate_cases, hasty_agent
 
-CASE = next(c for c in generate_cases(1, 200) if Fault.TIMEOUT_AFTER_EFFECT in c.faults.values())
+CASE = next(
+    c for c in generate_cases(1, 200) if c.faults.get("order_item") is Fault.TIMEOUT_AFTER_EFFECT
+)
 
 
 def test_a_task_with_a_retry_and_a_delayed_correction_is_rebuilt(
