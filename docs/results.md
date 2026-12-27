@@ -90,3 +90,15 @@ meant. Demonstrations now write that down first. A few short sentence forms were
 Same as the fourth, except that it writes down whose record is meant before acting. It solved 600
 of 600 standard and 600 of 600 reworded development cases (untrained: 388 and 372), with no serious
 errors. Writing the extra line makes replies slower: 95% arrive within 1.9 s, close to the 2 s limit.
+
+Final comparison on sealed cases, 2026-12-27, against the untrained model on the same A10:
+
+| Sealed cases | Untrained | Fifth model | Gain, 95% interval | Serious errors | 95% of replies |
+| --- | --- | --- | --- | --- | --- |
+| Standard wording, seed 201 | 378 of 600 | 600 | 0.332 to 0.406 | 0 | 1,844 ms |
+| Unfamiliar wording, seed 400 | 371 of 600 | 580 | 0.306 to 0.392 | 0 | 2,114 ms |
+
+**Verdict: not accepted.** It meets every quality mark on both sets, but on unfamiliar wording it
+misses the 2,000 ms speed mark by 114 ms. No kind of case fell below the untrained model. All 20
+misses were one sentence, "Everyone here except me owns a ..., even ... Fix that?", which it
+rejected. Each miss was a refusal, not a wrong change.

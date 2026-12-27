@@ -3,7 +3,7 @@
 import subprocess
 import time
 import urllib.request
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -15,12 +15,14 @@ START_SECONDS = 900
 
 
 @contextmanager
-def serve(folder: Path, manifest: ModelManifest, max_length: int = 8192) -> Iterator[ChatServer]:
+def serve(
+    folder: Path, manifest: ModelManifest, max_length: int = 8192, options: Sequence[str] = ()
+) -> Iterator[ChatServer]:
     url = f"http://127.0.0.1:{PORT}"
     command = ["vllm", "serve", str(folder), "--served-model-name", "model", "--port", str(PORT)]
     command += ["--dtype", manifest.precision, "--max-model-len", str(max_length)]
     command += ["--language-model-only"]
-    command += ["--enable-auto-tool-choice", "--tool-call-parser", "qwen3_coder"]
+    command += ["--enable-auto-tool-choice", "--tool-call-parser", "qwen3_coder", *options]
     server = subprocess.Popen(command)
     try:
         deadline = time.monotonic() + START_SECONDS
