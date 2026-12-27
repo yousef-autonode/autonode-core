@@ -167,3 +167,11 @@ def test_the_published_definition_matches_the_test_bench() -> None:
     from autonode_core.workflows import TaskSpec
 
     assert load_definition(TaskSpec, EXAMPLES / "task_spec.json") == task_spec()
+
+
+def test_the_approved_pass_marks_are_the_ones_chosen() -> None:
+    approved = load_definition(AcceptancePolicy, EXAMPLES / "acceptance_policy.json")
+    assert approved.approved_by is not None
+    assert (approved.minimum_gain, approved.minimum_cases) == (0.05, 600)
+    assert (approved.maximum_unacceptable_rate, approved.maximum_latency_ms) == (0.01, 2000)
+    assert set(approved.unacceptable_errors) == {"repeated_change", "unauthorised_change"}
