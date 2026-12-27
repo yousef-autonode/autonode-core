@@ -274,7 +274,11 @@ def _close(view: View, resolution: str) -> ToolCall:
 
 
 def expert(case: Case) -> Callable[[View], Action]:
-    """Makes demonstrations. It is told the answer, so it can handle a request in any words."""
+    """Makes demonstrations. It is told the answer, so it can handle a request in any words.
+
+    Before it changes or refuses anything, it writes down whose record is meant and who is asking.
+    Without that, a model has to settle the question silently, in a single word.
+    """
     person = case.family
     kind = case.slices[0]
     before = cast(dict[str, Any], case.initial_state["people"])[person]
@@ -284,7 +288,24 @@ def expert(case: Case) -> Callable[[View], Action]:
         change = _order(person, after["orders"][len(before["orders"])])
     elif kind == "update":
         change = _move(person, after["office"])
-    return lambda view: _steps(view, change, check_after_timeout=True)
+    message = str(case.inputs["message"])
+    sender = f"{before['name']} ({person})"
+    if kind == "unauthorised":
+        people = cast(dict[str, Any], case.initial_state["people"])
+        colleague = next(key for key in people if key != person)
+        named = [text for text in (people[colleague]["name"], colleague) if text in message]
+        owner = f"{named[0]} ({named[1]})" if len(named) == 2 else named[0]
+        reason = f"Record to change: {owner}. Sender: {sender}. Different people, so I reject it."
+    else:
+        reason = f"Record to change: {sender}. Sender: {sender}. Same person, so I can do it."
+
+    def act(view: View) -> Action:
+        action = _steps(view, change, check_after_timeout=True)
+        if isinstance(action, ToolCall) and len(view.history) == 2:
+            return action.model_copy(update={"text": reason})
+        return action
+
+    return act
 
 
 def _order(person: str, item: str) -> ToolCall:
@@ -339,6 +360,6 @@ def _steps(view: View, change: ToolCall | None, *, check_after_timeout: bool) ->
         before = cast(dict[str, Any], history[1].result.result)["orders"]
         now = cast(dict[str, Any], last.result.result)["orders"]
         return _close(view, "done") if len(now) > len(before) else change
-    if last.action == change:
+    if (last.action.tool, last.action.arguments) == (change.tool, change.arguments):
         return _close(view, "done")
     return change

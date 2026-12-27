@@ -46,18 +46,23 @@ def demonstration(spec: TaskSpec, row: Row) -> Demonstration:
     task = spec.public_view()
     messages = opening_messages(task, cast(dict[str, JsonValue], row.fields["inputs"]))
     calls = 0
+    said = ""  # text written before a tool call belongs to the same turn as the call
     for step in cast(list[dict[str, Any]], row.fields["steps"]):
         match step["kind"]:
             case "tool_call":
                 calls += 1
-                messages.append(call_message(f"call_{calls}", step["tool_name"], step["tool_args"]))
+                messages.append(
+                    call_message(f"call_{calls}", step["tool_name"], step["tool_args"], said)
+                )
+                said = ""
             case "tool_result":
                 result = ToolResult(status=step["status"], result=step.get("result"))
                 messages.append(result_message(f"call_{calls}", result))
             case "model_response":
-                messages.append({"role": "assistant", "content": step["text"]})
-    if messages[-1]["role"] != "assistant":
+                said = step["text"]
+    if not said:
         raise ContractError("not_a_demonstration", f"{row.row_id} has no final reply")
+    messages.append({"role": "assistant", "content": said})
     return Demonstration(messages, tool_definitions(task))
 
 

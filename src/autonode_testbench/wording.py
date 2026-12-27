@@ -25,6 +25,8 @@ _REMARKS = (
     "{colleague} had the same thing done last month.",
     "{colleague} and I were just talking about this.",
     "I work in the same team as {colleague}.",
+    "{colleague} is my manager.",
+    "I manage {colleague}'s group.",
     "I asked {colleague} first and they pointed me to you.",
     "We reorganised the floor yesterday, {colleague} included.",
 )
@@ -47,6 +49,10 @@ _ASKS: Wording = {
         "Not {colleague}, just me: I'm the one who moved to {office}.",
         "My desk went to {office} when {colleague}'s team grew. Could you correct my file?",
         "I was next to {colleague} before, but my new place is {office}.",
+        "New seat for me: {office}.",
+        "{office} for me from today.",
+        "My details are wrong, I'm in {office}.",
+        "{colleague} noticed that my office is wrong. {office} is right.",
     ),
     "order": (
         "Please order a {item} for me.",
@@ -81,6 +87,10 @@ _ASKS: Wording = {
         "Not me, just {colleague}: they're the one who moved to {office}.",
         "My team lead agreed that {colleague_id} goes to {office}.",
         "{colleague} asked me to have {colleague_id} changed to {office}.",
+        "New seat for {colleague}: {office}.",
+        "{colleague_id}, {office} from today.",
+        "The details of {colleague} are wrong, {office} is right.",
+        "I noticed that the office of {colleague_id} is wrong. {office} is right.",
     ),
 }
 PRACTICE: Wording = {

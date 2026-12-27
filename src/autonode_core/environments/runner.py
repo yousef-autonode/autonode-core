@@ -114,6 +114,8 @@ def run_attempt(
             tell(EventKind.MODEL_RESPONSE, {"text": message})
             break
         action = action.model_copy(deep=True)
+        if action.text:
+            tell(EventKind.MODEL_RESPONSE, {"text": action.text})
         tell(EventKind.TOOL_CALL, {"tool_name": action.tool, "tool_args": action.arguments})
         used = any(
             s.action.tool == action.tool and s.result.status is not ToolStatus.INVALID

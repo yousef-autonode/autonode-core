@@ -39,6 +39,8 @@ class ToolCall(Contract):
     kind: Literal["tool_call"] = "tool_call"
     tool: str
     arguments: dict[str, JsonValue] = Field(default_factory=dict)
+    # What the agent wrote before the call. It is recorded, and has no effect on the tool.
+    text: str = ""
 
 
 class Finish(Contract):

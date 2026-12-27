@@ -39,8 +39,8 @@ class ModelAgent:
         arguments = _read_arguments(raw)
         self._messages.append(call_message(self._call_id(), name, arguments or {}, generation.text))
         if arguments is None:
-            return ToolCall(tool=UNREADABLE, arguments={"text": raw})
-        return ToolCall(tool=name, arguments=arguments)
+            return ToolCall(tool=UNREADABLE, arguments={"text": raw}, text=generation.text)
+        return ToolCall(tool=name, arguments=arguments, text=generation.text)
 
     def _call_id(self) -> str:
         return f"call_{len(self.generations)}"
