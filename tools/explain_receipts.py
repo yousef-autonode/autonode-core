@@ -38,6 +38,9 @@ def main(path: Path) -> None:
             print(f"\n== {name}: {len(group)} {'succeeded' if success else 'failed'}")
             for pattern, count in Counter(map(sequence, group)).most_common(5):
                 print(f"  {count:4} {pattern}")
+            if not success:
+                for receipt in group:
+                    print(f"  {receipt.case_id}: {receipt.inputs.get('message')}")
             for receipt in group[: 1 if success else EXAMPLES]:
                 show(receipt)
 
