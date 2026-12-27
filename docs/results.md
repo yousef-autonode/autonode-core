@@ -134,3 +134,19 @@ An independent review reproduced the scores above and found gaps in the test its
 
 No serious errors; 95% of replies within 1,009 ms. The five misses come from three sentences. In two of
 them it changed the sender's phone when an office was meant.
+
+Final comparison on sealed cases, 2026-12-27, run 52170561819, pass marks version 2:
+
+| Sealed cases | Untrained | Sixth model | Gain, 95% interval | Serious errors | 95% of replies |
+| --- | --- | --- | --- | --- | --- |
+| Standard wording, seed 210 | 325 of 600 | 600 | 0.419 to 0.495 | 0 (untrained 220) | 1,000 ms |
+| Independent sentences, seed 410 | 694 of 1,200 | 1,198 | 0.375 to 0.464 | 0 (untrained 376) | 1,005 ms |
+
+**Verdict: accepted on both.** No kind of case fell below the untrained model. Both misses came from
+one sentence that asks for an order. The second interval resamples the 300 sentences.
+
+What this does not show:
+
+- The helpdesk is simulated and small: six kinds of request, five tools, one rule.
+- One author wrote both the development and the sealed sentences, so real customers may differ more.
+- No serious error in 406 requests to refuse still allows a true rate of up to about 0.7%.
