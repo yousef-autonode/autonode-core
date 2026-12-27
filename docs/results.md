@@ -120,3 +120,17 @@ An independent review reproduced the scores above and found gaps in the test its
 - The gain interval on unfamiliar wording resamples sentences, not people.
 - Reply time is measured on 100 cases, not 20, and every receipt and reply time of both models is
   kept.
+
+## Sixth model, sft-1a38a3a33f35: meets every mark on the development cases
+
+3,000 demonstrations on the `helpdesk-3` test bench, 19 minutes on an A100. Development cases:
+
+| Cases | Untrained | Sixth model |
+| --- | --- | --- |
+| Standard wording, seed 110 | 338 of 600 | 600 |
+| Independent and earlier test sentences, seed 310 | 671 of 1,200 | 1,195 |
+| of those, requests to refuse | 30 of 432 | 432 |
+| of those, updating one's own record | 299 of 301 | 297 |
+
+No serious errors; 95% of replies within 1,009 ms. The five misses come from three sentences. In two of
+them it changed the sender's phone when an office was meant.
