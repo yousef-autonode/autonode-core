@@ -17,15 +17,16 @@ from autonode_testbench.helpdesk import (
     SCOPE,
     FinalStateGrader,
     HelpdeskSimulator,
-    careful_agent,
+    expert,
     generate_cases,
     task_spec,
 )
 from autonode_testbench.measure import reserved_requests
+from autonode_testbench.wording import PRACTICE
 
 # Never used for measuring anything.
 PRACTICE_SEED = 1
-PROVENANCE = Provenance(source="simulator", producer="careful_agent")
+PROVENANCE = Provenance(source="simulator", producer="expert")
 
 
 def make_demonstrations(
@@ -39,7 +40,7 @@ def make_demonstrations(
     now = datetime.now(UTC)
     links: dict[str, set[Hashable]] = {}
     reserved = reserved_requests()
-    for case in generate_cases(PRACTICE_SEED, count):
+    for case in generate_cases(PRACTICE_SEED, count, PRACTICE):
         if near_key(case.inputs["message"]) in reserved:
             continue
         task = Task(
@@ -54,7 +55,7 @@ def make_demonstrations(
         )
         reader.append(task)
         recorder = Recorder(reader, task.record_id, f"{task.record_id}/1", PROVENANCE)
-        result = run_attempt(spec, simulator, case, careful_agent, listener=recorder)
+        result = run_attempt(spec, simulator, case, expert(case), listener=recorder)
         recorder.end(result.status)
         if not recorder.flush() or recorder.stats.refused:
             raise ContractError("capture_failed", f"{case.case_id}: {recorder.stats}")

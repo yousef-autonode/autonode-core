@@ -3,7 +3,13 @@ from pathlib import Path
 from autonode_core.data import near_key
 from autonode_core.policy import AccessPolicy
 from autonode_core.store import Ledger
-from autonode_testbench.helpdesk import generate_cases
+from autonode_testbench.measure import (
+    DEVELOPMENT,
+    DEVELOPMENT_REWORDED,
+    RELEASE,
+    RELEASE_REWORDED,
+    RETIRED,
+)
 from autonode_testbench.practice import make_demonstrations
 
 
@@ -20,5 +26,9 @@ def test_no_practice_request_is_also_used_for_measuring(
 ) -> None:
     _, demos = make_demonstrations(ledger, policy, tmp_path, 200)
     asked = {near_key(d.messages[1]["content"].split("message: ")[1]) for d in demos}
-    measured = {near_key(c.inputs["message"]) for s in (100, 200) for c in generate_cases(s, 600)}
+    measured = {
+        near_key(case.inputs["message"])
+        for chosen in (DEVELOPMENT, DEVELOPMENT_REWORDED, RELEASE, RELEASE_REWORDED, RETIRED)
+        for case in chosen.cases()
+    }
     assert asked and not asked & measured

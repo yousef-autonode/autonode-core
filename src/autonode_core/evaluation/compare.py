@@ -117,6 +117,10 @@ def judge(
             f"gain not proven: lower bound {comparison.interval[0]:.3f}"
             f" is not above {policy.minimum_gain:.3f}"
         )
+    if policy.maximum_slice_loss is not None:
+        for name, gain in comparison.slice_gains.items():
+            if gain < -policy.maximum_slice_loss:
+                reasons.append(f"worse on {name} cases by {-gain:.3f}")
     for check in policy.retention_checks:
         if not (retention or {}).get(check, False):
             reasons.append(f"retention check failed or missing: {check}")

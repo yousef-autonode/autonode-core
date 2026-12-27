@@ -28,6 +28,8 @@ class AcceptancePolicy(Contract):
     unacceptable_errors: tuple[Name, ...]
     # Blocks a candidate that merely repeats the incumbent's serious errors.
     maximum_unacceptable_rate: float = Field(ge=0, le=1)
+    # The most any kind of case may fall below the incumbent. Averages can hide such a loss.
+    maximum_slice_loss: float | None = Field(default=None, ge=0, le=1)
     retention_checks: tuple[Name, ...] = ()
     maximum_latency_ms: int = Field(gt=0)
     maximum_invalid_output_rate: float = Field(ge=0, le=1)

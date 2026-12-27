@@ -22,14 +22,15 @@ from autonode_core.environments import (
 )
 from autonode_core.errors import ContractError, PolicyViolation
 from autonode_testbench.helpdesk import (
-    REWORDED,
     FinalStateGrader,
     HelpdeskSimulator,
     careful_agent,
+    expert,
     generate_cases,
     hasty_agent,
     task_spec,
 )
+from autonode_testbench.wording import PRACTICE, REWORDED, SEALED, STANDARD
 
 SPEC, SIM = task_spec(), HelpdeskSimulator()
 
@@ -185,7 +186,16 @@ def test_scripted_agents_behave_as_described() -> None:
     assert all(s.errors == ("repeated_change",) for s in hasty if not s.success)
 
 
-def test_reworded_cases_share_no_request_with_the_standard_ones() -> None:
-    reworded = {str(c.inputs["message"]) for c in generate_cases(300, 300, REWORDED)}
-    standard = {str(c.inputs["message"]) for s in (1, 100, 200) for c in generate_cases(s, 600)}
-    assert len(reworded) > 200 and not reworded & standard
+def test_the_expert_solves_every_wording() -> None:
+    grader = FinalStateGrader()
+    for wording in (STANDARD, PRACTICE, REWORDED, SEALED):
+        for case in generate_cases(7, 200, wording):
+            score = grader.grade(run_attempt(SPEC, SIM, case, expert(case)).receipt)
+            assert score.success and not score.errors
+
+
+def test_wordings_kept_for_testing_are_not_practised() -> None:
+    for kind, practised in PRACTICE.items():
+        for tested in (REWORDED, SEALED):
+            assert not set(practised) & set(tested[kind])
+        assert not set(REWORDED[kind]) & set(SEALED[kind])

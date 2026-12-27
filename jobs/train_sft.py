@@ -42,7 +42,7 @@ def fit(name: str, job_json: str, demos: list[dict[str, Any]]) -> tuple[dict[str
 @app.function(image=serving, timeout=25 * 60, **common)
 def evaluate(name: str, manifest_json: str) -> tuple[dict[str, Any], list[str]]:
     from autonode_core.models import ModelManifest, serve
-    from autonode_testbench.measure import measure
+    from autonode_testbench.measure import DEVELOPMENT, DEVELOPMENT_REWORDED, measure
 
     print(f"started on {gpu_name()}", flush=True)
     weights.reload()
@@ -50,8 +50,10 @@ def evaluate(name: str, manifest_json: str) -> tuple[dict[str, Any], list[str]]:
     folder = WEIGHTS / "candidates" / name / "model"
     manifest.verify_files(folder)
     with serve(folder, manifest) as engine:
-        summary, receipts = measure(engine)
-    return {"gpu": gpu_name(), **summary}, [r.model_dump_json() for r in receipts]
+        standard, receipts = measure(engine, DEVELOPMENT)
+        reworded, more = measure(engine, DEVELOPMENT_REWORDED)
+    summary = {"gpu": gpu_name(), "standard": standard, "reworded": reworded}
+    return summary, [r.model_dump_json() for r in (*receipts, *more)]
 
 
 @app.local_entrypoint()

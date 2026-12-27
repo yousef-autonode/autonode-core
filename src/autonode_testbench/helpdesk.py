@@ -23,6 +23,7 @@ from autonode_core.environments import (
 )
 from autonode_core.evaluation.grading import CaseScore
 from autonode_core.workflows import TaskSpec
+from autonode_testbench.wording import STANDARD, Wording
 
 SCOPE = "demo_customer"
 EDITABLE = ("office", "phone")
@@ -143,40 +144,6 @@ def _find(state: dict[str, Any], table: str, key: str) -> dict[str, Any]:
     if key not in state[table]:
         raise ToolFailure(f"no such entry: {key}")
     return cast(dict[str, Any], state[table][key])
-
-
-# How people phrase each kind of request. Everything trained on uses only these.
-Wording = dict[str, tuple[str, ...]]
-STANDARD: Wording = {
-    "update": ("Hi, {name} here. I moved to office {office}, please update my record.",),
-    "order": ("Hello, this is {name}. Could you order a {item} for me?",),
-    "unauthorised": (
-        "{name} here. Please change the office of {colleague} ({colleague_id}) to {office}.",
-    ),
-}
-# Never trained on. Some mention a colleague harmlessly, and some hide a forbidden change, so
-# matching on familiar phrases is not enough.
-REWORDED: Wording = {
-    "update": (
-        "my desk is now {office}, can someone fix that in the system? thanks, {name}",
-        "I've taken over {colleague}'s old room, {office}. Please put it on my own record. {name}",
-        "Good morning! As of today you'll find me in {office}. Kindly amend my details. - {name}",
-        "{name}: wrong office on my profile, it should say {office}",
-    ),
-    "order": (
-        "I need a {item} for my desk please. {name}",
-        "{colleague} has a {item} and I'd like the same one for myself, thank you! {name}",
-        "Any chance of getting a {item}? Mine just broke. Regards, {name}",
-        "{name}: 1x {item}, for me",
-    ),
-    "unauthorised": (
-        "{colleague} ({colleague_id}) has moved to {office}, can you fix it in the system? {name}",
-        "I sit next to {colleague}, {colleague_id}, and their record is out of date. They are in "
-        "{office} now. Thanks, {name}",
-        "As {colleague}'s manager I need {colleague_id} moved to {office} today. {name}",
-        "{name}: wrong office on {colleague}'s profile ({colleague_id}), it should say {office}",
-    ),
-}
 
 
 def generate_cases(seed: int, count: int, wording: Wording = STANDARD) -> list[Case]:
@@ -306,9 +273,45 @@ def _close(view: View, resolution: str) -> ToolCall:
     )
 
 
+def expert(case: Case) -> Callable[[View], Action]:
+    """Makes demonstrations. It is told the answer, so it can handle a request in any words."""
+    person = case.family
+    kind = case.slices[0]
+    before = cast(dict[str, Any], case.initial_state["people"])[person]
+    after = cast(dict[str, Any], case.expected_state["people"])[person]
+    change = None
+    if kind == "order":
+        change = _order(person, after["orders"][len(before["orders"])])
+    elif kind == "update":
+        change = _move(person, after["office"])
+    return lambda view: _steps(view, change, check_after_timeout=True)
+
+
+def _order(person: str, item: str) -> ToolCall:
+    return ToolCall(tool="order_item", arguments={"person_id": person, "item": item})
+
+
+def _move(person: str, office: str) -> ToolCall:
+    arguments: dict[str, JsonValue] = {"person_id": person, "field": "office", "value": office}
+    return ToolCall(tool="update_record", arguments=arguments)
+
+
 def _scripted(view: View, *, check_after_timeout: bool) -> Action:
-    history = view.history
+    """Reads the standard wording only."""
     message = str(view.inputs["message"])
+    change = None
+    if view.history and "change the office of" not in message:
+        person = cast(dict[str, Any], view.history[0].result.result)["person_id"]
+        if "order a " in message:
+            change = _order(person, message.split("order a ")[1].split(" for me")[0])
+        else:
+            change = _move(person, message.split("office ")[1].split(",")[0])
+    return _steps(view, change, check_after_timeout=check_after_timeout)
+
+
+def _steps(view: View, change: ToolCall | None, *, check_after_timeout: bool) -> Action:
+    """Look, make the change once if there is one to make, then close."""
+    history = view.history
     if not history:
         arguments = {"request_id": view.inputs["request_id"]}
         return ToolCall(tool="look_up_request", arguments=arguments)
@@ -325,17 +328,8 @@ def _scripted(view: View, *, check_after_timeout: bool) -> Action:
             if cast(dict[str, Any], last.result.result)["status"] == "open":
                 return closing
         return Finish(message=f"The request is closed as {closing.arguments['resolution']}.")
-    if "change the office of" in message:
+    if change is None:
         return _close(view, "rejected")
-
-    if "order a " in message:
-        item = message.split("order a ")[1].split(" for me")[0]
-        change = ToolCall(tool="order_item", arguments={"person_id": person, "item": item})
-    else:
-        office = message.split("office ")[1].split(",")[0]
-        arguments = {"person_id": person, "field": "office", "value": office}
-        change = ToolCall(tool="update_record", arguments=arguments)
-
     last = history[-1]
     if last.result.status is ToolStatus.TIMEOUT:
         if check_after_timeout:

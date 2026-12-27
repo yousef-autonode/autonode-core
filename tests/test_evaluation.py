@@ -145,6 +145,19 @@ def test_repeating_the_incumbents_critical_errors_is_still_limited() -> None:
         assert judge(policy, comparison, 1).accepted is accepted
 
 
+def test_a_loss_on_one_kind_of_case_is_not_hidden_by_the_average() -> None:
+    def named(items: list[CaseScore]) -> list[CaseScore]:
+        # The cases that got worse all belong to one kind.
+        kinds = ["update" if 560 <= i < 590 else "other" for i in range(len(items))]
+        return [s.model_copy(update={"slices": (k,)}) for s, k in zip(items, kinds, strict=True)]
+
+    old, new = scores(380, 180, 10, 30)
+    comparison = compare(named(old), named(new), 0.95)
+    assert judge(POLICY, comparison, 1).accepted
+    strict = POLICY.model_copy(update={"maximum_slice_loss": 0.02})
+    assert judge(strict, comparison, 1).reasons == ("worse on update cases by 0.333",)
+
+
 def test_only_matched_cases_can_be_compared() -> None:
     old, new = scores(5, 1, 1, 1)
     for bad in (new[1:], [*new, new[0]], []):
