@@ -84,3 +84,9 @@ It would fail two marks: 37 unauthorised changes (6.2%, limit 1%) and a 3.1 poin
 record (limit 2). It was not put through the final comparison. The mistakes came from many
 sentences, and in each one the model chose to change or refuse without saying whose record was
 meant. Demonstrations now write that down first. A few short sentence forms were added as well.
+
+## Fifth model, sft-27d33a823555: meets every mark on the development cases
+
+Same as the fourth, except that it writes down whose record is meant before acting. It solved 600
+of 600 standard and 600 of 600 reworded development cases (untrained: 388 and 372), with no serious
+errors. Writing the extra line makes replies slower: 95% arrive within 1.9 s, close to the 2 s limit.

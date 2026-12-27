@@ -8,16 +8,16 @@ from pathlib import Path
 from typing import Any
 
 import modal
-from shared import GPUS, ROOT, WEIGHTS, gpu_name, save_output, serving, wait, weights
+from shared import ROOT, WEIGHTS, gpu_name, save_output, serving, wait, weights
 
-CANDIDATE = "set-before-running"
+CANDIDATE = "sft-27d33a823555"
 
 app = modal.App("autonode-release-test")
 
 
 @app.function(
     image=serving,
-    gpu=GPUS,
+    gpu="A10",  # the card every earlier reply time was measured on
     volumes={str(WEIGHTS): weights},
     timeout=30 * 60,
     max_containers=2,
