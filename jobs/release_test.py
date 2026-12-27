@@ -1,7 +1,7 @@
 """Compares a candidate with the incumbent on the release cases. Costs at most about $1.
 
-Run it once per candidate, with release cases no earlier candidate has seen. Choosing between candidates by their release scores would turn the
-release cases into training guidance.
+Run it once per candidate, with release cases no earlier candidate has seen. Choosing between
+candidates by their release scores would turn the release cases into training guidance.
 """
 
 from pathlib import Path
