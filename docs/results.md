@@ -28,5 +28,24 @@ Unfamiliar wording by request type:
 model learned to act on those sentences and to refuse others. The release cases share those
 sentences and could not show it.
 
-The practice data now holds ten wordings per request type, and later candidates are also judged on a
-sealed set of wordings.
+Later candidates are also judged on a sealed set of wordings.
+
+On 2026-12-27 Yousef added this to the pass marks: they apply to unfamiliar wording as well, and no
+kind of case may fall more than 2 points below the untrained model.
+
+## Second model, sft-76967a9b69b0
+
+Trained on 1,125 examples with ten wordings per request type. Development cases only:
+
+| Cases | Untrained | First model | Second model |
+| --- | --- | --- | --- |
+| Standard wording, seed 100 | 388 of 600 | 600 | 600 |
+| Reworded, seed 300 | 182 of 300 | 231 | 290 |
+| Reworded, updating one's own record | 77 of 77 | 38 | 67 |
+
+All ten failures were one sentence: a person updating their own record who also names a colleague.
+It would miss the 2 point limit, so it was not put through the final comparison and the sealed cases
+stay unopened. The practice data now has more requests of that kind, in other words.
+
+The same author wrote the practice and test wordings, so these scores say less about real customers
+than requests written by other people would.

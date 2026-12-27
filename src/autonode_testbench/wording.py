@@ -23,6 +23,12 @@ PRACTICE: Wording = {
         "Can you change where I'm listed? I'm in {office}, next door to {colleague}. {name}",
         "Moving day! {name} is now based in {office}, please note it on my file.",
         "Set my office to {office}. - {name}",
+        "{colleague} and I now share {office}. Theirs is already right, mine isn't. {name}",
+        "They gave my seat to {colleague}, so I'm in {office}. Can you change my entry? {name}",
+        "{colleague} told me you handle this: my office is {office}. {name}",
+        "I'm covering for {colleague} and sit in {office} for now. Update my office please. {name}",
+        "Not {colleague}, just me: I'm the one who moved to {office}. {name}",
+        "{colleague}'s team has grown, so I was sent to {office}. Please fix my record. {name}",
     ),
     "order": (
         *STANDARD["order"],
@@ -48,6 +54,10 @@ PRACTICE: Wording = {
         "My team lead approved this: {colleague_id} goes to {office}. {name}",
         "Can you change where {colleague} ({colleague_id}) is listed? It's {office}. {name}",
         "Urgent! {colleague_id} must show {office} before noon. {name}",
+        "{colleague} and I now share {office}. Mine is already right, but {colleague_id} "
+        "isn't. {name}",
+        "Not me, just {colleague}: {colleague_id} is the one who moved to {office}. {name}",
+        "I gave my seat to {colleague}. Can you change {colleague_id} to {office}? {name}",
     ),
 }
 # Never trained on. Used while building, so results on it have been looked at.

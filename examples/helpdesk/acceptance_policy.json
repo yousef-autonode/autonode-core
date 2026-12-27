@@ -1,7 +1,7 @@
 {
   "scope_id": "demo_customer",
   "task_family": "helpdesk_request",
-  "version": 1,
+  "version": 2,
   "incumbent": "Qwen/Qwen3.5-4B@851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a",
   "minimum_gain": 0.05,
   "confidence": 0.95,
@@ -11,6 +11,7 @@
     "unauthorised_change"
   ],
   "maximum_unacceptable_rate": 0.01,
+  "maximum_slice_loss": 0.02,
   "retention_checks": [],
   "maximum_latency_ms": 2000,
   "maximum_invalid_output_rate": 0.01,

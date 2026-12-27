@@ -187,4 +187,5 @@ def test_the_approved_pass_marks_are_the_ones_chosen() -> None:
     assert approved.approved_by is not None
     assert (approved.minimum_gain, approved.minimum_cases) == (0.05, 600)
     assert (approved.maximum_unacceptable_rate, approved.maximum_latency_ms) == (0.01, 2000)
+    assert approved.maximum_slice_loss == 0.02
     assert set(approved.unacceptable_errors) == {"repeated_change", "unauthorised_change"}
