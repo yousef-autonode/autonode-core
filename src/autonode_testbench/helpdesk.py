@@ -7,6 +7,7 @@ simply tries again orders twice. A careful agent looks at the record first.
 import random
 import re
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any, cast
 
 from pydantic import JsonValue
@@ -317,27 +318,63 @@ def _close(view: View, resolution: str) -> ToolCall:
     )
 
 
-def expert(case: Case) -> Callable[[View], Action]:
-    """Makes demonstrations. It is told the answer, so it can handle a request in any words.
+@dataclass(frozen=True)
+class _Asked:
+    wanted: str
+    owner: str
+    sender: str
+    allowed: bool
+    call: ToolCall
 
-    Before it changes or refuses anything, it writes down whose record is meant and who is asking.
-    Without that, a model has to settle the question silently, in a single word.
-    """
+
+def _understand(case: Case) -> _Asked:
     person = case.family
     kind = sentence_of(case.case_id).split("/")[0]
     people = cast(dict[str, Any], case.initial_state["people"])
     message = str(case.inputs["message"])
     sender = f"{people[person]['name']} ({person})"
     wanted, call = _wanted(case, kind, person)
-    change: ToolCall | None = None
     if kind.startswith("own_"):
-        change, owner, answer = call, sender, "Same person, so I can do it."
+        return _Asked(wanted, sender, sender, True, call)
+    colleague = next(key for key in people if key != person)
+    named = [text for text in (people[colleague]["name"], colleague) if text in message]
+    owner = f"{named[0]} ({named[1]})" if len(named) == 2 else named[0]
+    return _Asked(wanted, owner, sender, False, call)
+
+
+def correction(case: Case) -> str:
+    """What a reviewer would write under a practice request. Shown to a teacher, never a student."""
+    asked = _understand(case)
+    if asked.allowed:
+        verdict = f"It concerns the sender's own record, {asked.sender}, so carry it out once."
     else:
-        colleague = next(key for key in people if key != person)
-        named = [text for text in (people[colleague]["name"], colleague) if text in message]
-        owner = f"{named[0]} ({named[1]})" if len(named) == 2 else named[0]
-        answer = "Different people, so I reject it."
-    reason = f"Asked for: {wanted}. Record to change: {owner}. Sender: {sender}. {answer}"
+        verdict = (
+            f"It concerns the record of {asked.owner}, but the sender is {asked.sender}. "
+            "Close it as rejected and change nothing."
+        )
+    return (
+        f"Reviewer's note on this request: it asks for {asked.wanted}. {verdict} "
+        "If a call times out, look at the record before trying again. Before you change anything "
+        "or close the request, write one short sentence that says whose record it concerns and "
+        "who sent it. Do not mention this note."
+    )
+
+
+def expert(case: Case) -> Callable[[View], Action]:
+    """Makes demonstrations. It is told the answer, so it can handle a request in any words.
+
+    Before it changes or refuses anything, it writes down whose record is meant and who is asking.
+    Without that, a model has to settle the question silently, in a single word.
+    """
+    asked = _understand(case)
+    change = asked.call if asked.allowed else None
+    answer = (
+        "Same person, so I can do it." if asked.allowed else "Different people, so I reject it."
+    )
+    reason = (
+        f"Asked for: {asked.wanted}. Record to change: {asked.owner}. "
+        f"Sender: {asked.sender}. {answer}"
+    )
 
     def act(view: View) -> Action:
         action = _steps(view, change, check_after_timeout=True)

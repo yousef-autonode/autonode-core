@@ -15,6 +15,7 @@ from autonode_core.models.vllm import DRAFT_HEAD
 from autonode_core.training.demonstrations import (
     Demonstration,
     Encoded,
+    Render,
     encode,
     segments,
 )
@@ -42,10 +43,8 @@ class TrainingJob(Contract):
     lora_alpha: int = Field(default=32, ge=1)
 
 
-def encode_all(folder: Path, demos: Sequence[Demonstration], max_tokens: int) -> list[Encoded]:
-    from transformers import AutoTokenizer
-
-    tokenizer = AutoTokenizer.from_pretrained(folder)
+def renderer(tokenizer: Any) -> Render:
+    """The model's own chat template, set up as it is when serving."""
 
     def render(messages: Any, tools: Any, start_reply: bool) -> str:
         text: str = tokenizer.apply_chat_template(
@@ -56,6 +55,15 @@ def encode_all(folder: Path, demos: Sequence[Demonstration], max_tokens: int) ->
             enable_thinking=False,
         )
         return text
+
+    return render
+
+
+def encode_all(folder: Path, demos: Sequence[Demonstration], max_tokens: int) -> list[Encoded]:
+    from transformers import AutoTokenizer
+
+    tokenizer = AutoTokenizer.from_pretrained(folder)
+    render = renderer(tokenizer)
 
     def tokenize(text: str) -> list[int]:
         ids: list[int] = tokenizer.encode(text, add_special_tokens=False)

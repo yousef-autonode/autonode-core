@@ -1,7 +1,7 @@
 """Makes helpdesk demonstrations by sending attempts through the whole data path."""
 
 from collections import Counter
-from collections.abc import Hashable, Mapping
+from collections.abc import Hashable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -12,6 +12,7 @@ from autonode_core.data import RowStore, SplitPlan, build_datasets, near_key
 from autonode_core.environments import AttemptResult, Case, Receipt, reproduce, run_attempt
 from autonode_core.errors import ContractError
 from autonode_core.evaluation import CaseScore, grade_all
+from autonode_core.models.agent import opening_messages
 from autonode_core.policy import AccessPolicy
 from autonode_core.store import Ledger
 from autonode_core.training import Demonstration, demonstration
@@ -19,6 +20,7 @@ from autonode_testbench.helpdesk import (
     SCOPE,
     FinalStateGrader,
     HelpdeskSimulator,
+    correction,
     expert,
     generate_cases,
     task_spec,
@@ -35,6 +37,14 @@ def practice_cases(count: int) -> list[Case]:
     reserved = reserved_requests()
     cases = generate_cases(PRACTICE_SEED, count, PRACTICE)
     return [case for case in cases if near_key(case.inputs["message"]) not in reserved]
+
+
+def notes_for(cases: Iterable[Case]) -> dict[str, str]:
+    """The reviewer's note for each case, keyed by the opening message the model is shown."""
+    return {
+        opening_messages({"instructions": ""}, case.inputs)[1]["content"]: correction(case)
+        for case in cases
+    }
 
 
 @dataclass(frozen=True)

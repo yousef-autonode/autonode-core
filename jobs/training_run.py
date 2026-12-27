@@ -70,8 +70,13 @@ def train_and_measure(
     method: Any,
     provenance: Any,
     about: dict[str, Any] | None = None,
+    learn: Any = None,
+    more: tuple[Any, ...] = (),
 ) -> None:
-    """Train on the examples, keep a record of the trial, then measure the saved model."""
+    """Train on the examples, keep a record of the trial, then measure the saved model.
+
+    learn is the worker that trains: plain supervised training unless another is given.
+    """
     from autonode_core.contracts import Trial, TrialStatus
     from autonode_core.models import ModelManifest
     from autonode_testbench.helpdesk import SCOPE
@@ -94,9 +99,10 @@ def train_and_measure(
             )
         )
 
+    learn = learn or fit
     try:
         demos = [vars(demo) for demo in practice.demonstrations]
-        metrics, manifest_json = wait(fit, fit.spawn(name, job.model_dump_json(), demos))
+        metrics, manifest_json = wait(learn, learn.spawn(name, job.model_dump_json(), demos, *more))
     except BaseException:
         record(TrialStatus.FAILED, None)
         raise

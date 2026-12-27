@@ -1,6 +1,6 @@
 """Collects a teacher model's attempts at training cases and checks each one."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from autonode_core.environments import Case, Receipt, Simulator
@@ -22,9 +22,27 @@ class Instructed:
     def generate(
         self, messages: list[Message], tools: list[dict[str, Any]], decoding: Decoding
     ) -> Generation:
-        first, *rest = messages
-        told = {**first, "content": f"{first['content']}\n\n{self._extra}"}
-        return self._engine.generate([told, *rest], tools, decoding)
+        return self._engine.generate(instruct(messages, self._extra), tools, decoding)
+
+
+class Corrected:
+    """An engine whose model sees the reviewer's note on the very request it is working on."""
+
+    def __init__(self, engine: Engine, notes: Mapping[str, str]) -> None:
+        # Keyed by the opening user message, which is what an engine can see of a case.
+        self._engine, self._notes = engine, notes
+
+    def generate(
+        self, messages: list[Message], tools: list[dict[str, Any]], decoding: Decoding
+    ) -> Generation:
+        note = self._notes[messages[1]["content"]]
+        return self._engine.generate(instruct(messages, note), tools, decoding)
+
+
+def instruct(messages: list[Message], extra: str) -> list[Message]:
+    """Add to the system message, leaving the original conversation as it was."""
+    first, *rest = messages
+    return [{**first, "content": f"{first['content']}\n\n{extra}"}, *rest]
 
 
 def teacher_attempts(
