@@ -7,6 +7,10 @@
       "role": "reader"
     },
     {
+      "name": "curator",
+      "role": "curator"
+    },
+    {
       "name": "trainer",
       "role": "trainer"
     },
@@ -52,7 +56,9 @@
     ],
     "event.tool_result.result": [
       "collect",
-      "store"
+      "store",
+      "train",
+      "teacher"
     ],
     "outcome.final_status": [
       "collect",
@@ -60,6 +66,14 @@
       "train"
     ],
     "private.expected_state": [
+      "collect",
+      "store"
+    ],
+    "event.attempt_end.status": [
+      "collect",
+      "store"
+    ],
+    "event.attempt_end.event_count": [
       "collect",
       "store"
     ]

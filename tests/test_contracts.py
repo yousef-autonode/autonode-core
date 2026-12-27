@@ -156,8 +156,16 @@ def test_a_promotion_needs_evidence_and_a_manual_one_needs_a_name() -> None:
 
 
 def test_the_engine_holds_no_workflow_logic(tmp_path: object) -> None:
-    source = EXAMPLES.parent.parent / "src"
-    names = {"helpdesk", "ticket", "look_up_request", "close_request", "demo_customer"}
+    source = EXAMPLES.parent.parent / "src" / "autonode_core"
+    assert source.is_dir()
+    names = {
+        "helpdesk",
+        "ticket",
+        "order_item",
+        "look_up_request",
+        "close_request",
+        "demo_customer",
+    }
     for path in source.rglob("*.py"):
         assert not [n for n in names if n in path.read_text().casefold()], path
 

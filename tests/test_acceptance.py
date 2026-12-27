@@ -77,18 +77,18 @@ def test_a_private_answer_in_a_model_request_is_rejected(
 
 
 def test_a_correction_supersedes_without_rewriting_the_experiment(
-    reader: Session, trainer: Session, task: Task, outcome: Outcome, correction: Outcome
+    reader: Session, curator: Session, task: Task, outcome: Outcome, correction: Outcome
 ) -> None:
     reader.append(task)
     reader.append(outcome)
-    experiment = trainer.take_snapshot([task.record_id], PROVENANCE)
+    experiment = curator.take_snapshot([task.record_id], PROVENANCE)
 
     reader.append(correction)
 
     assert reader.outcome(task.record_id) == correction
     assert reader.outcome(task.record_id, cutoff=experiment.cutoff) == outcome
-    unchanged = trainer.get(experiment.record_id)
+    unchanged = curator.get(experiment.record_id)
     assert isinstance(unchanged, Snapshot)
     assert unchanged == experiment
-    assert [trainer.get(i) for i in unchanged.outcome_ids] == [outcome]
-    assert trainer.take_snapshot([task.record_id], PROVENANCE).outcome_ids == ("outcome-2",)
+    assert [curator.get(i) for i in unchanged.outcome_ids] == [outcome]
+    assert curator.take_snapshot([task.record_id], PROVENANCE).outcome_ids == ("outcome-2",)

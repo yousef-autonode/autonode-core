@@ -21,9 +21,15 @@ def build_model_request(spec: TaskSpec, task: Task) -> dict[str, Any]:
 
 
 def check_model_request(
-    spec: TaskSpec, request: JsonValue, evidence: PrivateEvidence | None = None
+    spec: TaskSpec,
+    request: JsonValue,
+    evidence: PrivateEvidence | None = None,
+    task: Task | None = None,
 ) -> None:
     """Reject a request holding a private field, or a private value under any other name.
+
+    Values that the given task already shows in its public inputs are not leaks: an answer often
+    repeats something the customer asked for.
 
     Value matching ignores case and spacing. It does not catch paraphrases, encodings or values
     shorter than MINIMUM_MATCH_LENGTH; keeping private evidence out of reach is the real control.
@@ -38,10 +44,13 @@ def check_model_request(
     if evidence is None:
         return
     text = _normalise(" ".join(_leaves(request)))
+    public = _normalise(" ".join(_leaves(task.inputs))) if task is not None else ""
     for name, value in evidence.values.items():
         for leaf in _leaves(value):
             needle = _normalise(leaf)
-            if len(needle) >= MINIMUM_MATCH_LENGTH and needle in text:
+            if len(needle) < MINIMUM_MATCH_LENGTH or needle in public:
+                continue
+            if needle in text:
                 raise PolicyViolation("private_value_in_request", f"value of {name}")
 
 

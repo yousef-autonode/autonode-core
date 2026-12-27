@@ -9,12 +9,13 @@ import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
-from typing import Self
+from typing import Self, TypeVar
 
 from autonode_core.contracts.migrations import parse_record
 from autonode_core.contracts.records import (
     DatasetVersion,
     Evaluation,
+    Event,
     Outcome,
     Provenance,
     Record,
@@ -22,6 +23,8 @@ from autonode_core.contracts.records import (
 )
 from autonode_core.errors import ConflictError, ContractError, PolicyViolation
 from autonode_core.policy.access import AccessPolicy, Identity
+
+R = TypeVar("R", bound=Record)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS records (
@@ -185,6 +188,29 @@ class Session:
         if not self._policy.can_read(self._identity, found.record):
             raise PolicyViolation("role_denied", f"{self._identity.role} cannot read this record")
         return found.record
+
+    @property
+    def policy(self) -> AccessPolicy:
+        return self._policy
+
+    @property
+    def identity(self) -> Identity:
+        return self._identity
+
+    def all(self, cls: type[R], task_id: str | None = None) -> list[R]:
+        """Records of one type that this identity may read, oldest first."""
+        rows = self._db.execute(
+            "SELECT body FROM records WHERE scope_id = ? AND record_type = ?"
+            " AND (? IS NULL OR task_id = ?) ORDER BY position",
+            (self._scope, cls.model_fields["record_type"].default, task_id, task_id),
+        ).fetchall()
+        records = [_load(row[0]) for row in rows]
+        return [
+            r for r in records if isinstance(r, cls) and self._policy.can_read(self._identity, r)
+        ]
+
+    def events(self, task_id: str) -> list[Event]:
+        return self.all(Event, task_id)
 
     def outcome(self, task_id: str, *, cutoff: int | None = None) -> Outcome | None:
         """The outcome that was current at the cutoff, or now."""

@@ -6,7 +6,7 @@ from typing import Annotated, Self
 from pydantic import Field, JsonValue, StringConstraints, model_validator
 
 from autonode_core.contracts.base import SORTED, Contract, Identifier
-from autonode_core.contracts.records import Evaluation, Record, Split
+from autonode_core.contracts.records import DatasetVersion, Evaluation, Record, Split
 from autonode_core.errors import PolicyViolation
 
 # For example input.subject, event.tool_call.tool_args, outcome.status, private.answer.
@@ -25,33 +25,42 @@ class Use(StrEnum):
 
 class Role(StrEnum):
     READER = "reader"
+    CURATOR = "curator"
     TRAINER = "trainer"
     EVALUATOR = "evaluator"
     RELEASER = "releaser"
 
 
 _WRITES: dict[Role, frozenset[str]] = {
-    Role.READER: frozenset({"task", "event", "outcome"}),
-    Role.TRAINER: frozenset({"snapshot", "dataset_version", "trial"}),
+    Role.READER: frozenset({"task", "event", "outcome", "revocation"}),
+    Role.CURATOR: frozenset({"snapshot", "dataset_version"}),
+    Role.TRAINER: frozenset({"trial"}),
     Role.EVALUATOR: frozenset({"private_evidence", "evaluation"}),
     Role.RELEASER: frozenset({"release"}),
 }
 
-_SHARED_READS = frozenset({"task", "event", "outcome"})
+_SOURCE = frozenset({"task", "event", "outcome", "revocation"})
+_EXPERIMENT = frozenset({"dataset_version", "trial", "evaluation"})
 _READS: dict[Role, frozenset[str]] = {
-    Role.READER: _SHARED_READS,
-    Role.TRAINER: _SHARED_READS | {"snapshot", "dataset_version", "trial", "evaluation"},
-    Role.EVALUATOR: _SHARED_READS
-    | {"private_evidence", "snapshot", "dataset_version", "trial", "evaluation"},
-    Role.RELEASER: frozenset({"dataset_version", "trial", "evaluation", "release"}),
+    Role.READER: _SOURCE,
+    Role.CURATOR: _SOURCE | {"snapshot", "dataset_version"},
+    # The trainer works from prepared datasets. Reading tasks would show it the release cases.
+    Role.TRAINER: _EXPERIMENT,
+    Role.EVALUATOR: _SOURCE | _EXPERIMENT | {"private_evidence", "snapshot", "release"},
+    Role.RELEASER: _EXPERIMENT | {"release"},
 }
 
 _USES: dict[Role, frozenset[Use]] = {
     Role.READER: frozenset({Use.COLLECT, Use.STORE}),
-    Role.TRAINER: frozenset({Use.TRAIN, Use.TEACHER}),
+    Role.CURATOR: frozenset({Use.TRAIN, Use.TEACHER}),
+    Role.TRAINER: frozenset(),
     Role.EVALUATOR: frozenset({Use.COLLECT, Use.STORE}),
     Role.RELEASER: frozenset({Use.EXPORT}),
 }
+
+
+# Release and retention cases, and their results, must not steer training.
+TRAINER_SPLITS = frozenset({Split.TRAIN, Split.VALIDATION})
 
 
 class Identity(Contract):
@@ -111,9 +120,9 @@ class AccessPolicy(Contract):
     def can_read(self, identity: Identity, record: Record) -> bool:
         if record.record_type not in _READS[identity.role]:
             return False
-        # Release results must not steer training.
-        sealed = isinstance(record, Evaluation) and record.split is Split.RELEASE
-        return not (sealed and identity.role is Role.TRAINER)
+        if identity.role is Role.TRAINER and isinstance(record, DatasetVersion | Evaluation):
+            return record.split in TRAINER_SPLITS
+        return True
 
     def fields_for(self, identity: Identity, record: Record, use: Use) -> dict[str, JsonValue]:
         """The record's customer fields that this identity may put to this use."""

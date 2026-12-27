@@ -16,7 +16,7 @@ dev = ["pytest>=8", "ruff>=0.9", "mypy>=1.14"]
 autonode = "autonode_core.cli:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/autonode_core"]
+packages = ["src/autonode_core", "src/autonode_testbench"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -46,6 +46,11 @@ def reader(ledger: Ledger, policy: AccessPolicy) -> Session:
 
 
 @pytest.fixture
+def curator(ledger: Ledger, policy: AccessPolicy) -> Session:
+    return ledger.session(policy, identity(policy, "curator"))
+
+
+@pytest.fixture
 def trainer(ledger: Ledger, policy: AccessPolicy) -> Session:
     return ledger.session(policy, identity(policy, "trainer"))
 

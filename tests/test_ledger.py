@@ -69,18 +69,18 @@ def test_corrections_must_follow_the_chain(
 
 
 def test_a_backdated_correction_cannot_enter_an_old_cutoff(
-    reader: Session, trainer: Session, task: Task, outcome: Outcome, correction: Outcome
+    reader: Session, curator: Session, task: Task, outcome: Outcome, correction: Outcome
 ) -> None:
     reader.append(task)
     reader.append(outcome)
-    cutoff = trainer.take_snapshot([task.record_id], PROVENANCE).cutoff
+    cutoff = curator.take_snapshot([task.record_id], PROVENANCE).cutoff
     reader.append(correction.model_copy(update={"created_at": task.created_at.replace(year=2020)}))
     assert reader.outcome(task.record_id, cutoff=cutoff) == outcome
 
 
 def test_a_snapshot_cannot_pin_a_stale_outcome(
     reader: Session,
-    trainer: Session,
+    curator: Session,
     policy: AccessPolicy,
     task: Task,
     outcome: Outcome,
@@ -97,7 +97,7 @@ def test_a_snapshot_cannot_pin_a_stale_outcome(
         access_policy_digest=policy.digest(),
     )
     with pytest.raises(ContractError) as caught:
-        trainer.append(stale)
+        curator.append(stale)
     assert caught.value.code == "not_current_at_cutoff"
 
 
@@ -131,7 +131,12 @@ def test_an_identity_outside_the_policy_gets_no_session(
 
 
 def test_the_trainer_cannot_read_answers_or_release_results(
-    reader: Session, trainer: Session, evaluator: Session, task: Task, outcome: Outcome
+    reader: Session,
+    curator: Session,
+    trainer: Session,
+    evaluator: Session,
+    task: Task,
+    outcome: Outcome,
 ) -> None:
     reader.append(task)
     reader.append(outcome)
@@ -145,7 +150,10 @@ def test_the_trainer_cannot_read_answers_or_release_results(
     with pytest.raises(PolicyViolation):
         trainer.get(evidence.record_id)
 
-    snapshot = trainer.take_snapshot([task.record_id], PROVENANCE)
+    with pytest.raises(PolicyViolation):
+        trainer.get(task.record_id)
+
+    snapshot = curator.take_snapshot([task.record_id], PROVENANCE)
 
     def evaluate(split: Split, dataset_split: Split) -> Evaluation:
         dataset = DatasetVersion(
@@ -156,7 +164,7 @@ def test_the_trainer_cannot_read_answers_or_release_results(
             content=DIGEST,
             row_count=1,
         )
-        trainer.append(dataset)
+        curator.append(dataset)
         evaluation = Evaluation(
             scope_id=task.scope_id,
             provenance=PROVENANCE,
@@ -174,8 +182,9 @@ def test_the_trainer_cannot_read_answers_or_release_results(
     validation = evaluate(Split.VALIDATION, Split.VALIDATION)
     assert trainer.get(validation.record_id) == validation
     release = evaluate(Split.RELEASE, Split.RELEASE)
-    with pytest.raises(PolicyViolation):
-        trainer.get(release.record_id)
+    for sealed in (release.record_id, release.dataset_id):
+        with pytest.raises(PolicyViolation):
+            trainer.get(sealed)
     with pytest.raises(ContractError) as caught:
         evaluate(Split.VALIDATION, Split.RELEASE)
     assert caught.value.code == "split_mismatch"

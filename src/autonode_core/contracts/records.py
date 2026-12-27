@@ -96,6 +96,7 @@ class EventKind(StrEnum):
     TOOL_CALL = "tool_call"
     TOOL_RESULT = "tool_result"
     HANDOFF = "handoff"
+    ATTEMPT_END = "attempt_end"
 
 
 class Event(Record):
@@ -175,6 +176,21 @@ class PrivateEvidence(Record):
         return {f"private.{name}": value for name, value in self.values.items()}
 
 
+class Revocation(Record):
+    """Permission to use a task was withdrawn. The task stays recorded but must not be used."""
+
+    record_type: Literal["revocation"] = "revocation"
+    schema_version: Literal[1] = 1
+    task_id: Identifier
+    reason: str = Field(min_length=1)
+
+    def retry_key(self) -> str:
+        return self.task_id
+
+    def references(self) -> list[tuple[str, str]]:
+        return [("task", self.task_id)]
+
+
 class Snapshot(Record):
     """A fixed view of outcomes. It pins outcome ids, so later corrections do not change it."""
 
@@ -202,6 +218,7 @@ class DatasetVersion(Record):
     split: Split
     content: Digest
     row_count: int = Field(ge=0)
+    source_task_ids: tuple[Identifier, ...] = ()
     excluded_count: int = Field(default=0, ge=0)
 
     def references(self) -> list[tuple[str, str]]:
@@ -319,6 +336,7 @@ RECORD_TYPES: dict[str, type[Record]] = {
         Event,
         Outcome,
         PrivateEvidence,
+        Revocation,
         Snapshot,
         DatasetVersion,
         Trial,

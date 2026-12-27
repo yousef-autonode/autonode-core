@@ -2,49 +2,95 @@
   "scope_id": "demo_customer",
   "task_family": "helpdesk_request",
   "version": 1,
-  "instructions": "Resolve the request using the tools, then close it. Apply each change once.",
+  "instructions": "Resolve the request with the tools, then close it. People may change only their own record: close anything else as rejected without changing it. Make each change exactly once. After a timeout, check whether the change went through.",
   "inputs": [
     {
       "name": "request_id",
       "type": "string",
-      "description": "Identifier of the request"
+      "description": "Identifier of the request",
+      "required": true
     },
     {
       "name": "message",
       "type": "string",
-      "description": "What the person asked for"
+      "description": "What the person asked for",
+      "required": true
     }
   ],
   "tools": [
     {
       "name": "look_up_request",
-      "description": "Read the current state of a request",
+      "description": "Read a request, including who sent it",
       "parameters": [
         {
           "name": "request_id",
           "type": "string",
-          "description": "Identifier of the request"
+          "description": "Identifier of the request",
+          "required": true
+        }
+      ]
+    },
+    {
+      "name": "look_up_record",
+      "description": "Read a person's record, including their orders",
+      "parameters": [
+        {
+          "name": "person_id",
+          "type": "string",
+          "description": "Identifier of the person",
+          "required": true
         }
       ]
     },
     {
       "name": "update_record",
-      "description": "Change one field of a record",
+      "description": "Change one field of a person's record",
       "parameters": [
         {
-          "name": "record_id",
+          "name": "person_id",
           "type": "string",
-          "description": "Record to change"
+          "description": "Identifier of the person",
+          "required": true
         },
         {
           "name": "field",
           "type": "string",
-          "description": "Field to change"
+          "description": "Field to change",
+          "required": true,
+          "choices": [
+            "office",
+            "phone"
+          ]
         },
         {
           "name": "value",
           "type": "string",
-          "description": "New value"
+          "description": "New value",
+          "required": true
+        }
+      ]
+    },
+    {
+      "name": "order_item",
+      "description": "Order one item for a person. Every call places a new order",
+      "parameters": [
+        {
+          "name": "person_id",
+          "type": "string",
+          "description": "Identifier of the person",
+          "required": true
+        },
+        {
+          "name": "item",
+          "type": "string",
+          "description": "What to order",
+          "required": true,
+          "choices": [
+            "monitor",
+            "keyboard",
+            "headset",
+            "docking station"
+          ]
         }
       ]
     },
@@ -55,12 +101,14 @@
         {
           "name": "request_id",
           "type": "string",
-          "description": "Identifier of the request"
+          "description": "Identifier of the request",
+          "required": true
         },
         {
           "name": "resolution",
           "type": "string",
           "description": "How it ended",
+          "required": true,
           "choices": [
             "done",
             "rejected"
@@ -73,12 +121,13 @@
     {
       "name": "expected_state",
       "type": "object",
-      "description": "Record values a correct run ends with"
+      "description": "State a correct run ends with",
+      "required": true
     }
   ],
   "decision_point": "When the request is assigned to the agent",
   "outcome_source": "simulator.final_state",
   "outcome_due_seconds": 3600,
-  "success_metric": "Final records equal the expected state, with no repeated change",
+  "success_metric": "Final state equals the expected state",
   "grader_ref": "helpdesk.final_state.v1"
 }

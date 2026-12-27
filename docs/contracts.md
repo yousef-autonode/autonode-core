@@ -20,13 +20,15 @@
 
 | Role | Writes | Cannot read |
 | --- | --- | --- |
-| reader | tasks, events, outcomes | private evidence, training and release records |
-| trainer | snapshots, datasets, trials | private evidence, release-test results, releases |
-| evaluator | private evidence, evaluations | releases |
+| reader | tasks, events, outcomes, revocations | private evidence, training and release records |
+| curator | snapshots, datasets | private evidence, trials, evaluations, releases |
+| trainer | trials | tasks, events, outcomes, private evidence, release and retention data, releases |
+| evaluator | private evidence, evaluations | nothing |
 | releaser | releases | tasks, events, outcomes, private evidence, snapshots |
 
 The engineering plan names reader, training and release identities. The evaluator is separate so
-that the trainer cannot reach the answers.
+that the trainer cannot reach the answers. The curator is separate because building the splits
+means reading every task, including those that end up in the release test.
 
 ## Schema upgrades
 

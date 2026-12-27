@@ -20,8 +20,10 @@ def test_storing_does_not_imply_training(policy: AccessPolicy, event: Event) -> 
     result = event.model_copy(
         update={"kind": "tool_result", "payload": {"status": "ok", "result": "customer text"}}
     )
+    grants = {**policy.grants, "event.tool_result.result": frozenset({Use.COLLECT, Use.STORE})}
+    policy = policy.model_copy(update={"grants": grants})
     policy.require_write(identity(policy, "capture"), result)
-    usable = policy.fields_for(identity(policy, "trainer"), result, Use.TRAIN)
+    usable = policy.fields_for(identity(policy, "curator"), result, Use.TRAIN)
     assert usable == {"event.tool_result.status": "ok"}
 
 
