@@ -10,7 +10,7 @@ requires-python = ">=3.11"
 dependencies = ["pydantic>=2.11,<3"]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.9", "mypy>=1.14"]
+dev = ["pytest>=8", "ruff>=0.9", "mypy>=1.14", "jinja2>=3.1"]
 
 [project.scripts]
 autonode = "autonode_core.cli:main"
@@ -32,3 +32,8 @@ select = ["E", "F", "I", "B", "UP", "RUF"]
 strict = true
 files = ["src"]
 plugins = ["pydantic.mypy"]
+
+# Installed only on the GPU workers.
+[[tool.mypy.overrides]]
+module = ["torch.*", "transformers.*", "trl.*", "peft.*", "datasets.*", "huggingface_hub.*"]
+ignore_missing_imports = true

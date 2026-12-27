@@ -1,11 +1,12 @@
 """Turns a model into an agent: shows it the public task and reads its next action."""
 
 import json
+from collections.abc import Mapping
 from typing import Any
 
 from pydantic import JsonValue
 
-from autonode_core.environments import Action, Finish, ToolCall, View
+from autonode_core.environments import Action, Finish, ToolCall, ToolResult, View
 from autonode_core.models.engine import Decoding, Engine, Generation, Message
 
 # Recorded as the tool name when a call cannot be read, so it counts as an invalid action.
@@ -25,12 +26,9 @@ class ModelAgent:
         if len(view.history) != len(self.generations):
             raise RuntimeError("a ModelAgent cannot be shared between attempts")
         if view.history:
-            result = view.history[-1].result.model_dump(mode="json", exclude_none=True)
-            self._messages.append(
-                {"role": "tool", "tool_call_id": self._call_id(), "content": json.dumps(result)}
-            )
+            self._messages.append(result_message(self._call_id(), view.history[-1].result))
         else:
-            self._messages = opening_messages(view)
+            self._messages = opening_messages(view.task, view.inputs)
         generation = self._engine.generate(
             self._messages, tool_definitions(view.task), self._decoding
         )
@@ -39,19 +37,7 @@ class ModelAgent:
             return Finish(message=generation.text)
         name, raw = generation.calls[0]
         arguments = _read_arguments(raw)
-        self._messages.append(
-            {
-                "role": "assistant",
-                "content": generation.text,
-                "tool_calls": [
-                    {
-                        "id": self._call_id(),
-                        "type": "function",
-                        "function": {"name": name, "arguments": json.dumps(arguments or {})},
-                    }
-                ],
-            }
-        )
+        self._messages.append(call_message(self._call_id(), name, arguments or {}, generation.text))
         if arguments is None:
             return ToolCall(tool=UNREADABLE, arguments={"text": raw})
         return ToolCall(tool=name, arguments=arguments)
@@ -60,12 +46,31 @@ class ModelAgent:
         return f"call_{len(self.generations)}"
 
 
-def opening_messages(view: View) -> list[Message]:
-    inputs = "\n".join(f"{name}: {value}" for name, value in view.inputs.items())
+# Training examples are built with these same functions, so a model is trained on what it will see.
+
+
+def opening_messages(task: dict[str, Any], inputs: Mapping[str, JsonValue]) -> list[Message]:
+    lines = "\n".join(f"{name}: {value}" for name, value in inputs.items())
     return [
-        {"role": "system", "content": view.task["instructions"]},
-        {"role": "user", "content": inputs},
+        {"role": "system", "content": task["instructions"]},
+        {"role": "user", "content": lines},
     ]
+
+
+def call_message(
+    call_id: str, tool: str, arguments: Mapping[str, JsonValue], text: str = ""
+) -> Message:
+    function = {"name": tool, "arguments": json.dumps(arguments, ensure_ascii=False)}
+    return {
+        "role": "assistant",
+        "content": text,
+        "tool_calls": [{"id": call_id, "type": "function", "function": function}],
+    }
+
+
+def result_message(call_id: str, result: ToolResult) -> Message:
+    content = json.dumps(result.model_dump(mode="json", exclude_none=True), ensure_ascii=False)
+    return {"role": "tool", "tool_call_id": call_id, "content": content}
 
 
 def tool_definitions(task: dict[str, Any]) -> list[dict[str, Any]]:

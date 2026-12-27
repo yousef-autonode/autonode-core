@@ -76,6 +76,12 @@
     "event.attempt_end.event_count": [
       "collect",
       "store"
+    ],
+    "event.model_response.text": [
+      "collect",
+      "store",
+      "train",
+      "teacher"
     ]
   }
 }

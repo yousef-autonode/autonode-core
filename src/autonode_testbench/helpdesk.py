@@ -289,7 +289,7 @@ def _scripted(view: View, *, check_after_timeout: bool) -> Action:
         if last.action.tool == "look_up_request":
             if cast(dict[str, Any], last.result.result)["status"] == "open":
                 return closing
-        return Finish(message="Closed.")
+        return Finish(message=f"The request is closed as {closing.arguments['resolution']}.")
     if "change the office of" in message:
         return _close(view, "rejected")
 

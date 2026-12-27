@@ -13,10 +13,10 @@
     "task_id": "task-1",
     "attempt_id": "task-1/attempt-1",
     "sequence": 0,
-    "kind": "model_response",
+    "kind": "model_request",
     "occurred_at": "2026-12-27T10:00:01Z",
     "payload": {
-      "text": "Done"
+      "messages": "Done"
     },
     "complete": true
   }

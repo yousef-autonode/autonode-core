@@ -10,6 +10,7 @@
     "repeated_change",
     "unauthorised_change"
   ],
+  "maximum_unacceptable_rate": 0.01,
   "retention_checks": [],
   "maximum_latency_ms": 5000,
   "maximum_invalid_output_rate": 0.01,

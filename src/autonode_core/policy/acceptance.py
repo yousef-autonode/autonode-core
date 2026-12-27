@@ -26,6 +26,8 @@ class AcceptancePolicy(Contract):
     confidence: float = Field(ge=0.8, lt=1)
     minimum_cases: int = Field(ge=1)
     unacceptable_errors: tuple[Name, ...]
+    # Blocks a candidate that merely repeats the incumbent's serious errors.
+    maximum_unacceptable_rate: float = Field(ge=0, le=1)
     retention_checks: tuple[Name, ...] = ()
     maximum_latency_ms: int = Field(gt=0)
     maximum_invalid_output_rate: float = Field(ge=0, le=1)

@@ -1,0 +1,167 @@
+"""Supervised fine-tuning with TRL. Runs on a GPU worker, so heavy imports stay inside."""
+
+import shutil
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+from pydantic import Field
+
+from autonode_core.contracts.base import Contract, Digest, Identifier
+from autonode_core.errors import ContractError
+from autonode_core.models.manifest import ModelManifest, file_digest
+from autonode_core.training.demonstrations import (
+    Demonstration,
+    Encoded,
+    encode,
+    segments,
+)
+
+# Text layers only. The image encoder is never used or changed.
+LAYERS = (
+    r".*language_model.*\.(q_proj|k_proj|v_proj|o_proj|in_proj_qkv|in_proj_z|out_proj"
+    r"|gate_proj|up_proj|down_proj)"
+)
+
+
+class TrainingJob(Contract):
+    """Everything that decides the result, so the run can be repeated."""
+
+    base: Digest
+    dataset_id: Identifier
+    seed: int = 0
+    epochs: int = Field(default=2, ge=1)
+    batch_size: int = Field(default=8, ge=1)
+    learning_rate: float = Field(default=1e-4, gt=0)
+    warmup_steps: int = Field(default=10, ge=0)
+    max_tokens: int = Field(default=4096, ge=1)
+    save_every: int = Field(default=50, ge=1)
+    lora_rank: int = Field(default=16, ge=1)
+    lora_alpha: int = Field(default=32, ge=1)
+
+
+def encode_all(folder: Path, demos: Sequence[Demonstration], max_tokens: int) -> list[Encoded]:
+    from transformers import AutoTokenizer
+
+    tokenizer = AutoTokenizer.from_pretrained(folder)
+
+    def render(messages: Any, tools: Any, start_reply: bool) -> str:
+        text: str = tokenizer.apply_chat_template(
+            messages,
+            tools=tools,
+            tokenize=False,
+            add_generation_prompt=start_reply,
+            enable_thinking=False,
+        )
+        return text
+
+    def tokenize(text: str) -> list[int]:
+        ids: list[int] = tokenizer.encode(text, add_special_tokens=False)
+        return ids
+
+    end = tokenizer.eos_token
+    encoded = [encode(segments(demo, render, end), tokenize, max_tokens) for demo in demos]
+    trained = [token for token in encoded[0].labels if token >= 0]
+    print("first example, trained text only:", repr(tokenizer.decode(trained)), flush=True)
+    return encoded
+
+
+def train(
+    job: TrainingJob,
+    manifest: ModelManifest,
+    folder: Path,
+    examples: Sequence[Encoded],
+    output: Path,
+    stop_after: int | None = None,
+) -> dict[str, Any]:
+    """Train an adapter, continuing from the newest checkpoint in output if there is one.
+
+    stop_after ends the run early, as losing the worker would.
+    """
+    import torch
+    from datasets import Dataset
+    from peft import LoraConfig
+    from transformers import AutoModelForImageTextToText, AutoTokenizer, TrainerCallback
+    from transformers.trainer_utils import get_last_checkpoint
+    from trl import SFTConfig, SFTTrainer
+
+    if manifest.digest() != job.base:
+        raise ContractError("wrong_base", "the job names another base model")
+
+    class StopEarly(TrainerCallback):  # type: ignore[misc]
+        def on_step_end(self, args: Any, state: Any, control: Any, **_: Any) -> None:
+            if state.global_step == stop_after:
+                control.should_save = control.should_training_stop = True
+
+    model = AutoModelForImageTextToText.from_pretrained(folder, dtype=manifest.precision)
+    config = SFTConfig(
+        output_dir=str(output),
+        num_train_epochs=job.epochs,
+        per_device_train_batch_size=job.batch_size,
+        learning_rate=job.learning_rate,
+        warmup_steps=job.warmup_steps,
+        lr_scheduler_type="cosine",
+        seed=job.seed,
+        bf16=True,
+        gradient_checkpointing=True,
+        max_length=None,
+        packing=False,
+        logging_steps=1,
+        save_strategy="steps",
+        save_steps=job.save_every,
+        save_total_limit=2,
+        report_to="none",
+        disable_tqdm=True,
+    )
+    trainer = SFTTrainer(
+        model=model,
+        args=config,
+        processing_class=AutoTokenizer.from_pretrained(folder),
+        train_dataset=Dataset.from_list([vars(example) for example in examples]),
+        peft_config=LoraConfig(
+            r=job.lora_rank, lora_alpha=job.lora_alpha, target_modules=LAYERS, bias="none"
+        ),
+        callbacks=[StopEarly()],
+    )
+    trainable = [name for name, weight in trainer.model.named_parameters() if weight.requires_grad]
+    if not trainable or any("lora_" not in name for name in trainable):
+        raise ContractError("wrong_parameters", "only adapter weights may be trained")
+
+    output.mkdir(parents=True, exist_ok=True)
+    checkpoint = get_last_checkpoint(str(output))
+    trainer.train(resume_from_checkpoint=checkpoint)
+    # The second adapter matrix starts at zero, so a zero here means a layer never learned.
+    idle = [
+        name
+        for name, weight in trainer.model.named_parameters()
+        if "lora_B" in name and not weight.any()
+    ]
+    if idle:
+        raise ContractError("untrained_layers", f"{len(idle)} adapter layers did not change")
+    losses = {e["step"]: e["loss"] for e in trainer.state.log_history if "loss" in e}
+    trainer.save_model(str(output / "adapter"))
+    return {
+        "steps": trainer.state.global_step,
+        "resumed_from": checkpoint,
+        "losses": losses,
+        "trained_layers": len(trainable) // 2,
+        "peak_memory_gb": round(torch.cuda.max_memory_allocated() / 1e9, 1),
+        "seconds": round(trainer.state.log_history[-1].get("train_runtime", 0)),
+    }
+
+
+def export(manifest: ModelManifest, folder: Path, adapter: Path, target: Path) -> ModelManifest:
+    """Fold the adapter into the base weights, giving a model that stands on its own."""
+    from peft import PeftModel
+    from transformers import AutoModelForImageTextToText
+
+    base = AutoModelForImageTextToText.from_pretrained(folder, dtype=manifest.precision)
+    merged = PeftModel.from_pretrained(base, adapter).merge_and_unload()
+    shutil.rmtree(target, ignore_errors=True)
+    merged.save_pretrained(target)
+    for name in manifest.files:
+        # The tokenizer, template and settings are the base model's, byte for byte.
+        if not name.endswith((".safetensors", ".safetensors.index.json")):
+            shutil.copyfile(folder / name, target / name)
+    files = {p.name: file_digest(p) for p in sorted(target.iterdir()) if p.is_file()}
+    return manifest.model_copy(update={"files": files, "derived_from": manifest.digest()})

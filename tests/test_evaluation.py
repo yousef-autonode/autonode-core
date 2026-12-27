@@ -132,6 +132,19 @@ def test_related_cases_widen_the_interval() -> None:
     assert tied.interval[0] < alone.interval[0]
 
 
+def test_repeating_the_incumbents_critical_errors_is_still_limited() -> None:
+    old, new = scores(480, 80, 0, 40)
+    for index in range(560, 567):
+        for side in (old, new):
+            side[index] = side[index].model_copy(update={"errors": ("repeated_change",)})
+    comparison = compare(old, new, 0.95)
+    assert not comparison.new_errors
+    limits = {0.01: False, 0.02: True}
+    for limit, accepted in limits.items():
+        policy = POLICY.model_copy(update={"maximum_unacceptable_rate": limit})
+        assert judge(policy, comparison, 1).accepted is accepted
+
+
 def test_only_matched_cases_can_be_compared() -> None:
     old, new = scores(5, 1, 1, 1)
     for bad in (new[1:], [*new, new[0]], []):

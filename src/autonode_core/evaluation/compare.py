@@ -25,6 +25,8 @@ class Comparison:
     interval: tuple[float, float]
     # Errors the candidate made on cases where the incumbent did not make them.
     new_errors: Counter[str]
+    # For each candidate case, the errors made there.
+    errors_by_case: tuple[tuple[str, ...], ...]
     invalid_rate: float
     slice_gains: dict[str, float]
 
@@ -74,6 +76,7 @@ def compare(
         gain=(outcomes[False, True] - outcomes[True, False]) / total,
         interval=_interval(list(by_family.values()), confidence, seed),
         new_errors=new_errors,
+        errors_by_case=tuple(score.errors for score in after.values()),
         invalid_rate=sum(s.invalid for s in after.values()) / total,
         slice_gains={name: sum(c) / len(c) for name, c in sorted(by_slice.items())},
     )
@@ -105,6 +108,10 @@ def judge(
     for error in policy.unacceptable_errors:
         if comparison.new_errors[error]:
             reasons.append(f"new critical error: {error} in {comparison.new_errors[error]} case(s)")
+    unacceptable = set(policy.unacceptable_errors)
+    rate = sum(bool(unacceptable & set(e)) for e in comparison.errors_by_case) / comparison.cases
+    if rate > policy.maximum_unacceptable_rate:
+        reasons.append(f"critical errors in {rate:.3f} of cases")
     if comparison.interval[0] <= policy.minimum_gain:
         reasons.append(
             f"gain not proven: lower bound {comparison.interval[0]:.3f}"

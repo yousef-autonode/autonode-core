@@ -1,0 +1,13 @@
+from pathlib import Path
+
+from autonode_core.policy import AccessPolicy
+from autonode_core.store import Ledger
+from autonode_testbench.practice import make_demonstrations
+
+
+def test_demonstrations_come_through_the_whole_data_path(
+    ledger: Ledger, policy: AccessPolicy, tmp_path: Path
+) -> None:
+    dataset, demos = make_demonstrations(ledger, policy, tmp_path, 60)
+    assert len(demos) == dataset.row_count and dataset.row_count + dataset.excluded_count == 60
+    assert all(demo.messages[-1]["role"] == "assistant" for demo in demos)

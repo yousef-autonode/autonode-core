@@ -111,6 +111,7 @@ def run_attempt(
             break
         if isinstance(action, Finish):
             status, message = AttemptStatus.FINISHED, action.message
+            tell(EventKind.MODEL_RESPONSE, {"text": message})
             break
         action = action.model_copy(deep=True)
         tell(EventKind.TOOL_CALL, {"tool_name": action.tool, "tool_args": action.arguments})

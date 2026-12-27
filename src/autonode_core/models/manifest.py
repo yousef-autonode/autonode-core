@@ -24,6 +24,8 @@ class ModelManifest(Contract):
     stop_token_ids: tuple[int, ...] = Field(min_length=1)
     # Every file the model loads from, including the tokenizer and chat template.
     files: dict[str, Digest] = Field(min_length=1)
+    # The model this one was trained from. Its source and revision are the original's.
+    derived_from: Digest | None = None
 
     def verify_files(self, folder: Path) -> None:
         for name, expected in self.files.items():
@@ -32,6 +34,21 @@ class ModelManifest(Contract):
                 raise ContractError("missing_model_file", name)
             if file_digest(path) != expected:
                 raise ContractError("model_file_mismatch", name)
+
+
+def fetch(manifest: ModelManifest, root: Path) -> Path:
+    """Download the model if needed and check every file."""
+    from huggingface_hub import snapshot_download
+
+    folder = root / manifest.source / manifest.revision
+    snapshot_download(
+        manifest.source,
+        revision=manifest.revision,
+        local_dir=folder,
+        allow_patterns=list(manifest.files),
+    )
+    manifest.verify_files(folder)
+    return folder
 
 
 class AdapterManifest(Contract):

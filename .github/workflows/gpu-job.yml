@@ -19,7 +19,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - run: pip install modal==1.7.1
+      - run: pip install modal==1.7.1 -e .
       - name: Run the job
         run: |
           job="${BRANCH#run/}"
