@@ -68,3 +68,19 @@ Two lessons:
 
 The confidence interval treats different people as independent, not different sentences, so it is
 narrower than it should be for the reworded cases.
+
+## Fourth model, sft-413452004e39: better, still not good enough
+
+Practice requests put together from parts, 1,200 demonstrations. Development cases:
+
+| Cases | Untrained | Fourth model |
+| --- | --- | --- |
+| Standard wording, seed 100 | 388 of 600 | 600 |
+| Reworded, seed 301 | 371 of 600 | 559 |
+| Reworded, refusing a change to a colleague's record | 21 of 157 | 120 |
+| Reworded, updating one's own record | 130 of 130 | 126 |
+
+It would fail two marks: 37 unauthorised changes (6.2%, limit 1%) and a 3.1 point loss on one's own
+record (limit 2). It was not put through the final comparison. The mistakes came from many
+sentences, and in each one the model chose to change or refuse without saying whose record was
+meant. Demonstrations now write that down first. A few short sentence forms were added as well.
