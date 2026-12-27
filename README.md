@@ -5,6 +5,7 @@ releases it only when independent evidence supports it.
 
 Built so far, from the engineering plan: contracts and permissions (01), the attempt recorder
 (first half of 03), the environment runner (04), datasets and splits (05), and evaluation (06).
+Package 02, running a real model, is under way.
 Nothing here trains a model yet.
 
 ## Set up
@@ -38,10 +39,16 @@ autonode dry-run valid/*.json --policy access_policy.json --identity capture --s
 | `capture/` | Records attempts without holding them up, and rebuilds them for training |
 | `data/` | Groups related cases, assigns splits, writes datasets, traces a withdrawn task |
 | `evaluation/` | Grades receipts, compares two models on matched cases, applies the thresholds |
+| `models/` | Pins a model's exact files, talks to a chat server, runs a model on many cases |
 | `examples/helpdesk/` | Definitions and sample records for a helpdesk workflow |
 
-The first eight are in `src/autonode_core`, which contains no workflow logic. The simulated
+The first nine are in `src/autonode_core`, which contains no workflow logic. The simulated
 helpdesk used to test them is separate, in `src/autonode_testbench`.
+
+## GPU jobs
+
+Files in `jobs/` run on Modal, started from GitHub Actions. Pushing a branch named `run/<job>` runs
+`jobs/<job>.py` and spends credits. Each job has a time limit that caps its cost.
 
 See [docs/contracts.md](docs/contracts.md) and [docs/evidence.md](docs/evidence.md) for the rules
 these enforce and their known limits.

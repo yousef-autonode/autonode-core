@@ -1,0 +1,34 @@
+# Pushing a branch named run/<job> runs jobs/<job>.py on Modal, which spends credits.
+name: gpu-job
+on:
+  push:
+    branches: ["run/*"]
+permissions:
+  contents: read
+concurrency: gpu-job
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+      BRANCH: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install modal==1.7.1
+      - name: Run the job
+        run: |
+          job="${BRANCH#run/}"
+          [[ "$job" =~ ^[a-z_]+$ && -f "jobs/$job.py" ]] || { echo "::error::no such job"; exit 1; }
+          modal run "jobs/$job.py"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: output
+          path: output/
+          if-no-files-found: ignore
+          retention-days: 30
