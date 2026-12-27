@@ -1,0 +1,26 @@
+# Pushing a branch named explain/<run id> prints how the model failed in that gpu-job run.
+name: explain-run
+on:
+  push:
+    branches: ["explain/*"]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  explain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      BRANCH: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -e .
+      - run: |
+          run="${BRANCH#explain/}"
+          [[ "$run" =~ ^[0-9]+$ ]] || { echo "::error::not a run id"; exit 1; }
+          gh run download "$run" --name output --dir output
+          python tools/explain_receipts.py output/receipts.jsonl
