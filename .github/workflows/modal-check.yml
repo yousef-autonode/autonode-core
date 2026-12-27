@@ -1,0 +1,36 @@
+name: modal-check
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - jobs/connection_check.py
+      - .github/workflows/modal-check.yml
+permissions:
+  contents: read
+concurrency: modal-check
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+    steps:
+      - name: Look for the secrets
+        id: secrets
+        run: |
+          if [ -n "$MODAL_TOKEN_ID" ] && [ -n "$MODAL_TOKEN_SECRET" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Skipped: MODAL_TOKEN_ID or MODAL_TOKEN_SECRET is not set"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.secrets.outputs.ready == 'true'
+      - uses: actions/setup-python@v5
+        if: steps.secrets.outputs.ready == 'true'
+        with:
+          python-version: "3.13"
+      - run: pip install modal==1.7.1
+        if: steps.secrets.outputs.ready == 'true'
+      - run: modal run jobs/connection_check.py
+        if: steps.secrets.outputs.ready == 'true'
