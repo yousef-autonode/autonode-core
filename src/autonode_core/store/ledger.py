@@ -6,6 +6,7 @@ deployments must pass the same tests and add row-level security.
 
 import json
 import sqlite3
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
@@ -58,12 +59,14 @@ class Stored:
 
 class Ledger:
     def __init__(self, path: str | Path = ":memory:") -> None:
-        self._db = sqlite3.connect(path, isolation_level=None)
+        self._db = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+        # The connection is shared, so only one thread may use it at a time.
+        self._lock = threading.RLock()
         self._db.executescript(_SCHEMA)
 
     def session(self, policy: AccessPolicy, identity: Identity) -> "Session":
         policy.require_identity(identity)
-        return Session(self._db, policy, identity)
+        return Session(self._db, self._lock, policy, identity)
 
     def close(self) -> None:
         self._db.close()
@@ -83,8 +86,14 @@ class Ledger:
 class Session:
     """One identity working inside one customer scope."""
 
-    def __init__(self, db: sqlite3.Connection, policy: AccessPolicy, identity: Identity) -> None:
-        self._db = db
+    def __init__(
+        self,
+        db: sqlite3.Connection,
+        lock: threading.RLock,
+        policy: AccessPolicy,
+        identity: Identity,
+    ) -> None:
+        self._db, self._lock = db, lock
         self._policy = policy
         self._identity = identity
         self._scope = policy.scope_id
@@ -92,14 +101,15 @@ class Session:
     def append(self, record: Record, *, dry_run: bool = False) -> Stored:
         """Store a record once. A retry returns the record already stored."""
         self._policy.require_write(self._identity, record)
-        self._db.execute("BEGIN IMMEDIATE")
-        try:
-            stored = self._append(record)
-        except BaseException:
-            self._db.execute("ROLLBACK")
-            raise
-        self._db.execute("ROLLBACK" if dry_run else "COMMIT")
-        return stored
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                stored = self._append(record)
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
+            self._db.execute("ROLLBACK" if dry_run else "COMMIT")
+            return stored
 
     def _append(self, record: Record) -> Stored:
         existing = self._db.execute(
@@ -199,11 +209,12 @@ class Session:
 
     def all(self, cls: type[R], task_id: str | None = None) -> list[R]:
         """Records of one type that this identity may read, oldest first."""
-        rows = self._db.execute(
-            "SELECT body FROM records WHERE scope_id = ? AND record_type = ?"
-            " AND (? IS NULL OR task_id = ?) ORDER BY position",
-            (self._scope, cls.model_fields["record_type"].default, task_id, task_id),
-        ).fetchall()
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT body FROM records WHERE scope_id = ? AND record_type = ?"
+                " AND (? IS NULL OR task_id = ?) ORDER BY position",
+                (self._scope, cls.model_fields["record_type"].default, task_id, task_id),
+            ).fetchall()
         records = [_load(row[0]) for row in rows]
         return [
             r for r in records if isinstance(r, cls) and self._policy.can_read(self._identity, r)

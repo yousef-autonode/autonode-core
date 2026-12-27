@@ -297,6 +297,8 @@ class ReleaseMode(StrEnum):
 
 
 class ReleaseDecision(StrEnum):
+    # A limited share of the work, watched closely.
+    STAGE = "stage"
     PROMOTE = "promote"
     REJECT = "reject"
     RETAIN = "retain"
@@ -317,7 +319,7 @@ class Release(Record):
 
     @model_validator(mode="after")
     def _promotion_has_evidence_and_authority(self) -> Self:
-        if self.decision is not ReleaseDecision.PROMOTE:
+        if self.decision not in (ReleaseDecision.STAGE, ReleaseDecision.PROMOTE):
             return self
         if self.evaluation_id is None:
             raise ValueError("a promotion must name its evaluation")

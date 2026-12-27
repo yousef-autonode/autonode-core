@@ -28,12 +28,7 @@ class ModelManifest(Contract):
     derived_from: Digest | None = None
 
     def verify_files(self, folder: Path) -> None:
-        for name, expected in self.files.items():
-            path = folder / name
-            if not path.is_file():
-                raise ContractError("missing_model_file", name)
-            if file_digest(path) != expected:
-                raise ContractError("model_file_mismatch", name)
+        _verify(self.files, folder)
 
 
 def fetch(manifest: ModelManifest, root: Path) -> Path:
@@ -58,6 +53,18 @@ class AdapterManifest(Contract):
     scope_id: Identifier
     base_digest: Digest
     files: dict[str, Digest] = Field(min_length=1)
+
+    def verify_files(self, folder: Path) -> None:
+        _verify(self.files, folder)
+
+
+def _verify(files: dict[str, str], folder: Path) -> None:
+    for name, expected in files.items():
+        path = folder / name
+        if not path.is_file():
+            raise ContractError("missing_model_file", name)
+        if file_digest(path) != expected:
+            raise ContractError("model_file_mismatch", name)
 
 
 def require_compatible(base: ModelManifest, adapter: AdapterManifest) -> None:
