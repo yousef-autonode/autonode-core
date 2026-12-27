@@ -159,6 +159,7 @@ def main(cases_path, receipts_path):
         expected_ids = {i for i in cases if i.split("-")[0] == seed}
         print(f"    missing {len(expected_ids - set(ids))}, unknown {len(set(ids) - expected_ids)}")
         won, total, harms, trouble, lines = Counter(), Counter(), Counter(), Counter(), Counter()
+        odd = Counter()
         per_sentence, families, failed = defaultdict(list), defaultdict(list), []
         for receipt in group:
             case = cases.get(receipt["case_id"])
@@ -175,7 +176,16 @@ def main(cases_path, receipts_path):
             ] or list(receipt["slices"]) != list(case["slices"])
             good, harm = judge(case, receipt, state)
             harms.update(harm)
-            lines[owner_line(case, receipt)] += 1
+            owner = owner_line(case, receipt)
+            lines[owner] += 1
+            if "WRONG" in owner:
+                said = next(
+                    s["action"]["text"]
+                    for s in receipt["steps"]
+                    if "Record to change:" in s["action"].get("text", "")
+                )
+                names = [r["name"] for r in case["initial_state"]["people"].values()]
+                odd[owner, template(case), said.replace(names[0], "<me>")] += 1
             for name in ("all", *case["slices"]):
                 won[name] += good
                 total[name] += 1
@@ -188,6 +198,8 @@ def main(cases_path, receipts_path):
         print("    harmful changes:", dict(harms) or "none")
         print("    disagreements with the recording:", {k: v for k, v in trouble.items() if v})
         print("    owner line:", dict(lines))
+        for (owner, sentence, said), count in odd.most_common(12):
+            print(f"      {count} {owner} | {sentence} | {said}")
         print("    steps per case:", Counter(len(r["steps"]) for r in group).most_common(8))
         print(f"    solved, 95% interval over people: {interval(list(families.values()))}")
         print(f"    solved, 95% interval over sentences: {interval(list(per_sentence.values()))}")
