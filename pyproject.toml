@@ -10,8 +10,9 @@ requires-python = ">=3.11"
 dependencies = ["pydantic>=2.11,<3"]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.9", "mypy>=1.14", "jinja2>=3.1", "psycopg[binary]>=3.2,<4"]
+dev = ["pytest>=8", "ruff>=0.9", "mypy>=1.14", "jinja2>=3.1", "psycopg[binary]>=3.2,<4", "optuna>=4,<5"]
 postgres = ["psycopg[binary]>=3.2,<4"]
+tuning = ["optuna>=4,<5"]
 
 [project.scripts]
 autonode = "autonode_core.cli:main"

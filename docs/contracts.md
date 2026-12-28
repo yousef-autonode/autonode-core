@@ -91,8 +91,11 @@ Event version 1 exists only to prove this mechanism. No system ever produced it.
 - Every requirement for a release applies before ranking. Then the highest proven gain wins, and
   close results are repeated with other seeds and separated by compute.
 - Keeping the current model is a valid decision, and is recorded like any other.
-- Not built yet: searching settings within a method (the plan names Optuna), and learning from past
-  choices. `assess` compares the selector with simpler rules, but that needs several workflows.
+- `repair` tries better instructions and tool descriptions, written by a person or by a model that
+  reads failed attempts. The best one on tuning cases must meet the pass marks on others.
+- `tune` searches settings within a method, using Optuna, before the methods are compared. Give every
+  method the same `TuningPolicy`.
+- Not built yet: learning from past choices. `assess` compares the selector with simpler rules, but that needs several workflows.
 
 ## Automatic training cycles
 

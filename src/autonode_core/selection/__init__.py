@@ -16,6 +16,7 @@ from autonode_core.selection.eligible import (
     TeacherEvidence,
     eligible,
 )
+from autonode_core.selection.repair import Repair, RepairResult, Tried, Writer, repair
 from autonode_core.selection.trials import (
     Decision,
     Runner,
@@ -25,6 +26,7 @@ from autonode_core.selection.trials import (
     TrialResult,
     select,
 )
+from autonode_core.selection.tune import Options, Range, Tuned, TuningPolicy, tune
 
 __all__ = [
     "Cause",
@@ -37,7 +39,11 @@ __all__ = [
     "EnvironmentEvidence",
     "Failure",
     "NextStep",
+    "Options",
+    "Range",
     "Recipe",
+    "Repair",
+    "RepairResult",
     "Runner",
     "StrategyReport",
     "Supervision",
@@ -46,10 +52,16 @@ __all__ = [
     "TrialNote",
     "TrialPolicy",
     "TrialResult",
+    "Tried",
     "Truth",
+    "Tuned",
+    "TuningPolicy",
     "Workflow",
+    "Writer",
     "assess",
     "diagnose",
     "eligible",
+    "repair",
     "select",
+    "tune",
 ]
