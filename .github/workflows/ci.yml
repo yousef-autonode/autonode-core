@@ -1,6 +1,8 @@
 name: ci
+# Not for run/*: those commits were tested on their own branch, and minutes are limited.
 on:
   push:
+    branches: ["main", "stage-*"]
 permissions:
   contents: read
 jobs:
