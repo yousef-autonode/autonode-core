@@ -132,5 +132,5 @@ Event version 1 exists only to prove this mechanism. No system ever produced it.
 - A newer foundation model replaces a release only if it loses no more than the customer accepts
   and meets every other requirement. If it does that untrained, it is used untrained.
 - `autonode affected` lists everything built on one task, for a deletion request.
-- Not proven yet: restoring a real model on a clean GPU machine, a disconnected installation, and
-  the comparison with a second foundation model. Those need GPU time.
+- A real model was restored on a clean GPU machine without a network and gave the same answers
+  (docs/results.md). Not proven yet: the comparison with a second foundation model.

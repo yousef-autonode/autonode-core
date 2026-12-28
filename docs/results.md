@@ -293,3 +293,19 @@ cases, scored again. Cases that share a sentence were resampled together.
 - The teacher and self-distillation were excluded, because neither had a finished result.
 - The sixth model came after five earlier rounds. Their time is not counted, which flatters it.
 - This is one workflow. Whether the selector chooses well on new ones is not known yet.
+
+## Package 14: a packed release on a clean machine (run 52253440057)
+
+The sixth model was packed with its evidence (19 files, 9.3 GB) and started on a second GPU worker
+that had only the package: no access to our storage, and no network.
+
+| Check | Result |
+| --- | --- |
+| Our model storage visible, network reachable | neither |
+| Another vLLM version than the tested one | refused |
+| Known questions with the same prompt, the same action and the same text | 100 of 100 each |
+
+- Both workers had the same kind of GPU (A10), so this does not show how another card behaves.
+- The same worker also ran the 600 development cases, but the result was too large to send back
+  without a network and was lost. The job now writes it to the package's volume. Not rerun yet.
+- It was a rehearsal: nobody has approved handing this package to anyone.

@@ -131,7 +131,7 @@ def build(name: str) -> dict[str, Any]:
     max_containers=1,
     retries=0,
 )
-def run_elsewhere(name: str) -> tuple[dict[str, Any], list[str]]:
+def run_elsewhere(name: str) -> dict[str, Any]:
     import os
     import socket
 
@@ -166,7 +166,12 @@ def run_elsewhere(name: str) -> tuple[dict[str, Any], list[str]]:
         print(found, flush=True)
         done = measure(engine, DEVELOPMENT, restored.bundle.decoding)
     found["development"] = done.summary
-    return found, [receipt.model_dump_json() for receipt in done.receipts]
+    print(found["development"]["success"], flush=True)
+    # A large result cannot leave a machine without a network, so the receipts go to the volume.
+    lines = [receipt.model_dump_json() for receipt in done.receipts]
+    (DELIVERY / f"{name}.receipts.jsonl").write_text("\n".join(lines))
+    delivery.commit()
+    return found
 
 
 @app.local_entrypoint()
@@ -176,5 +181,6 @@ def main() -> None:
     name = f"{CANDIDATE}-{datetime.now(UTC):%Y%m%d%H%M%S}"
     built = wait(build, build.spawn(name))
     print("packed", built, flush=True)
-    found, receipts = wait(run_elsewhere, run_elsewhere.spawn(name))
+    found = wait(run_elsewhere, run_elsewhere.spawn(name))
+    receipts = b"".join(delivery.read_file(f"{name}.receipts.jsonl")).decode().splitlines()
     save_output({"package": name, "built": built, "elsewhere": found}, receipts)
