@@ -41,6 +41,25 @@ class TrainingJob(Contract):
     save_every: int = Field(default=50, ge=1)
     lora_rank: int = Field(default=16, ge=1)
     lora_alpha: int = Field(default=32, ge=1)
+    max_minutes: float = Field(default=60, gt=0)
+
+
+def time_limit(seconds: float) -> Any:
+    """Ends training after this long, so that what was learned is saved before the worker ends."""
+    import time
+
+    from transformers import TrainerCallback
+
+    class TimeLimit(TrainerCallback):  # type: ignore[misc]
+        def on_train_begin(self, args: Any, state: Any, control: Any, **_: Any) -> None:
+            self.ends = time.monotonic() + seconds
+
+        def on_step_end(self, args: Any, state: Any, control: Any, **_: Any) -> None:
+            if time.monotonic() > self.ends:
+                print(f"time is up after step {state.global_step}", flush=True)
+                control.should_training_stop = True
+
+    return TimeLimit()
 
 
 def renderer(tokenizer: Any) -> Render:
@@ -131,7 +150,7 @@ def train(
         peft_config=LoraConfig(
             r=job.lora_rank, lora_alpha=job.lora_alpha, target_modules=LAYERS, bias="none"
         ),
-        callbacks=[StopEarly()],
+        callbacks=[StopEarly(), time_limit(job.max_minutes * 60)],
     )
     trainable = [name for name, weight in trainer.model.named_parameters() if weight.requires_grad]
     if not trainable or any("lora_" not in name for name in trainable):
@@ -152,6 +171,7 @@ def train(
     trainer.save_model(str(output / "adapter"))
     return {
         "steps": trainer.state.global_step,
+        "planned_steps": trainer.state.max_steps,
         "resumed_from": checkpoint,
         "losses": losses,
         "trained_layers": len(trainable) // 2,

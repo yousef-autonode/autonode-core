@@ -15,7 +15,7 @@ from pydantic import Field
 from autonode_core.errors import ContractError
 from autonode_core.models.manifest import ModelManifest
 from autonode_core.training.demonstrations import Demonstration, Render, template_messages
-from autonode_core.training.sft import LAYERS, TrainingJob
+from autonode_core.training.sft import LAYERS, TrainingJob, time_limit
 from autonode_core.training.teacher import instruct
 
 # Two ways of running the same model differ by rounding. More than this is a real misalignment.
@@ -28,6 +28,7 @@ class SelfDistillationJob(TrainingJob):
     # 0 follows the teacher's whole distribution, 1 only where the student already puts weight.
     alpha: float = Field(default=0.5, ge=0, le=1)
     top_tokens: int = Field(default=100, ge=1)
+    max_minutes: float = Field(default=35, gt=0)
     # The control: a teacher that sees no more than the student has nothing to teach.
     corrections: bool = True
 
@@ -94,6 +95,12 @@ def self_distill(
         # The default cuts prompts to 512 tokens without a word, losing the instructions.
         max_prompt_length=None,
         max_completion_length=job.max_reply_tokens,
+        # The default writes eight replies to one prompt per step, for eight times the steps.
+        num_generations=1,
+        use_vllm=True,
+        vllm_mode="colocate",
+        vllm_gpu_memory_utilization=0.35,
+        vllm_max_model_length=job.max_tokens,
         teacher_model_kind="base",
         distillation_mode="topk_logits",
         distillation_topk=job.top_tokens,
@@ -120,6 +127,7 @@ def self_distill(
         peft_config=LoraConfig(
             r=job.lora_rank, lora_alpha=job.lora_alpha, target_modules=LAYERS, bias="none"
         ),
+        callbacks=[time_limit(job.max_minutes * 60)],
     )
     trainer.teacher_context_builder = Rendered(trainer)
     trainable = [name for name, weight in trainer.model.named_parameters() if weight.requires_grad]
@@ -134,6 +142,7 @@ def self_distill(
     return {
         "alignment": checks,
         "steps": trainer.state.global_step,
+        "planned_steps": trainer.state.max_steps,
         "losses": {e["step"]: e["loss"] for e in history if "loss" in e},
         "trained_layers": len(trainable) // 2,
         "peak_memory_gb": round(torch.cuda.max_memory_allocated() / 1e9, 1),

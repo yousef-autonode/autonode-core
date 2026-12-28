@@ -23,7 +23,7 @@ from autonode_core.training.rollouts import (
     outcome_reward,
     require_fresh,
 )
-from autonode_core.training.sft import LAYERS, TrainingJob, renderer
+from autonode_core.training.sft import LAYERS, TrainingJob, renderer, time_limit
 from autonode_core.workflows import TaskSpec
 
 
@@ -38,6 +38,7 @@ class ReinforcementJob(TrainingJob):
     max_reply_tokens: int = Field(default=200, ge=1)
     max_attempt_tokens: int = Field(default=3000, ge=1)
     max_turns: int = Field(default=10, ge=1)
+    max_minutes: float = Field(default=110, gt=0)
 
 
 def reinforce(
@@ -150,6 +151,7 @@ def reinforce(
             r=job.lora_rank, lora_alpha=job.lora_alpha, target_modules=LAYERS, bias="none"
         ),
         rollout_func=roll_out,
+        callbacks=[time_limit(job.max_minutes * 60)],
     )
     trainable = [name for name, weight in trainer.model.named_parameters() if weight.requires_grad]
     if not trainable or any("lora_" not in name for name in trainable):
@@ -168,6 +170,7 @@ def reinforce(
     return {
         "stopped": stopped,
         "steps": trainer.state.global_step,
+        "planned_steps": trainer.state.max_steps,
         "watch": watch.history,
         "losses": {e["step"]: e["loss"] for e in history if "loss" in e},
         "trl": [{k: v for k, v in e.items() if "sampling" in k or "clip" in k} for e in history],

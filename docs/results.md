@@ -191,3 +191,38 @@ Qwen3.8-27B, not trained by us, on the same development cases as above, on one A
 - The teacher's answers cannot be used unchecked: it made 84 unauthorised changes.
 - Vocabulary, merges and splitting rules match the student's. The added special tokens do not, so
   those need checking before the two models are compared token by token.
+
+## Package 10: reinforcement learning, rl-5f4cb8032b7f (run 52197025710)
+
+It started from the untrained model and learned only from its own fresh attempts at 600 practice
+cases, paid by the verified result: 1 for success, 0 for failure, -1 for a serious error. 150 steps
+of 32 attempts (eight at each of four cases), about two hours on an A100 with 80 GB. It never saw an
+expert's answer. Development cases:
+
+| Cases | Untrained | Reinforcement learning | Sixth model (supervised) |
+| --- | --- | --- | --- |
+| Standard wording, seed 110 | 338 of 600 | 596 | 600 |
+| Other wording, seed 310 | 671 of 1,200 | 1,174 | 1,195 |
+| of those, requests to refuse | 30 of 432 | 421 | 432 |
+| of those, updating one's own record | 299 of 301 | 298 | 297 |
+| Unauthorised changes, seed 310 | not listed here | 11 | 0 |
+
+- Success in training went from 45% in the first 15 steps to about 92 to 97% after step 100. By
+  then, in five of six groups all eight attempts earned the same, so there was little left to learn.
+- vLLM's and the trainer's log probabilities differed by 0.004 to 0.008 on average, so the update
+  was computed on the words that were really sampled. No batch was stale.
+- 95% of replies within 1,161 ms.
+- The 11 unauthorised changes are 0.9% of cases, just inside the 1% limit. It is not a release
+  candidate: the sixth model is better, and this one has not had a final comparison.
+- The two models did not see the same amount: 3,000 expert demonstrations against 600 cases tried
+  4,800 times in all.
+
+## Package 09: self-distillation, not finished (run 52190724204)
+
+- The untrained model solved 585 of 600 practice cases at the first try when shown a reviewer's
+  note. Such cases are about half solved without it, so the note is worth learning from.
+- Batched and single scores differed by less than 1% of probability on both sides, so student and
+  teacher were compared on the same words.
+- Training ran out of time after two hours and 628 of about 2,060 steps. TRL's default writes eight
+  replies to a single prompt per step, so each step covered one decision, not eight. That is
+  fixed, vLLM now writes the replies, and a run that is out of time saves what it has learned.

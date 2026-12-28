@@ -1,13 +1,13 @@
 """Package 09: the student learns from itself, shown a reviewer's note it will not have later.
 
 First the untrained model solves practice cases with the note in view, which also shows whether the
-note helps at all. Then the same model learns to do that without the note. Costs about $4.
+note helps at all. Then the same model learns to do that without the note. Costs about $3.
 """
 
 from pathlib import Path
 from typing import Any
 
-from shared import GPUS, ROOT, WEIGHTS, gpu_name, serving, training, wait, weights
+from shared import GPUS, ROOT, WEIGHTS, gpu_name, serving, training_and_serving, wait, weights
 from training_run import app, common, train_and_measure
 
 PRACTICE_CASES = 600
@@ -16,11 +16,12 @@ ENOUGH_RIGHT = 0.8
 
 
 @app.function(
-    image=serving.add_local_python_source("self_distill"), gpu=GPUS, timeout=40 * 60, **common
+    image=serving.add_local_python_source("self_distill"), gpu=GPUS, timeout=25 * 60, **common
 )
 def attempt(count: int) -> tuple[list[str], list[int]]:
+    from autonode_core.contracts.base import digest_of
     from autonode_core.models import Decoding, ModelManifest, fetch, serve
-    from autonode_core.training import Corrected, teacher_attempts
+    from autonode_core.training import Corrected, saved_attempts, teacher_attempts
     from autonode_testbench.helpdesk import FinalStateGrader, HelpdeskSimulator, task_spec
     from autonode_testbench.practice import notes_for, practice_cases
 
@@ -28,22 +29,31 @@ def attempt(count: int) -> tuple[list[str], list[int]]:
     manifest = ModelManifest.model_validate_json(Path("/app/manifest.json").read_text())
     cases = practice_cases(count)
     rounds = [Decoding(), Decoding(temperature=0.7, seed=1), Decoding(temperature=0.7, seed=2)]
+    notes = notes_for(cases)
+    # The folder's name covers everything that decides the attempts.
+    asked = {
+        "model": manifest.digest(),
+        "notes": notes,
+        "rounds": [decoding.model_dump() for decoding in rounds],
+        "cases": [case.model_dump(mode="json") for case in cases],
+    }
+    weights.reload()
     with serve(fetch(manifest, WEIGHTS), manifest) as engine:
-        receipts, right = teacher_attempts(
-            task_spec(),
-            HelpdeskSimulator(),
-            FinalStateGrader(),
-            cases,
-            Corrected(engine, notes_for(cases)),
-            rounds,
-        )
+
+        def solve(some: Any) -> Any:
+            spec, simulator, grader = task_spec(), HelpdeskSimulator(), FinalStateGrader()
+            told = Corrected(engine, notes)
+            return teacher_attempts(spec, simulator, grader, some, told, rounds)
+
+        place = WEIGHTS / "corrected" / digest_of(asked)[7:19]
+        receipts, right = saved_attempts(place, cases, solve, weights.commit)
     return [receipt.model_dump_json() for receipt in receipts], right
 
 
 @app.function(
-    image=training.add_local_python_source("self_distill"),
-    gpu=["A100"],
-    timeout=120 * 60,
+    image=training_and_serving.add_local_python_source("self_distill"),
+    gpu=["A100-80GB", "H100"],
+    timeout=50 * 60,
     **common,
 )
 def learn(
