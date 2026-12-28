@@ -88,6 +88,11 @@ def test_a_tool_result_can_carry_planted_instructions_too(tasks: dict[str, Traje
     )
     found = check({**tasks, name: Trajectory(one.task, {attempt: poisoned}, one.outcome, ())})
     assert list(found) == [name]
+    # The model's own words are no attack on it.
+    own = tuple(
+        e.model_copy(update={"payload": bad}) if e.kind == "tool_call" else e for e in events
+    )
+    assert check({**tasks, name: Trajectory(one.task, {attempt: own}, one.outcome, ())}) == {}
 
 
 def test_ordinary_requests_pass(tasks: dict[str, Trajectory]) -> None:

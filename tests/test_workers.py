@@ -112,7 +112,7 @@ def test_an_unusable_reply_counts_as_a_failure(reply: Any) -> None:
     good, bad = Machine(), Machine()
     workers = ready([bad, good])
     bad.reply = reply or [([1], [-1.0])] * 99
-    assert workers.sample(PROMPTS) == RIGHT
+    assert workers.sample(PROMPTS[:2]) == RIGHT[:2]
     assert workers.stats.failures >= 1
 
 

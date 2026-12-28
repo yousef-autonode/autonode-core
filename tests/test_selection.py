@@ -468,6 +468,10 @@ def test_what_gained_most_before_is_tried_first() -> None:
     often = [past(sft=190, teacher=130, rl=120)] * 1
     others = [past(work="w2", sft=110, teacher=190, rl=120)] * 5
     assert order(*often, *others)[0] == "teacher"
+    # What a short trial gained says too little.
+    runner = Scripted({"sft": {0.25: 190, 1: 130}, "teacher": {0.25: 120, 1: 150}})
+    chosen = select(among(SFT, TEACHER), INCUMBENT, runner, ACCEPTANCE, same)
+    assert order(Past(chosen, "a", "w1")) == ["rl", "teacher", "sft"]
     # Another customer's results, or other limits, are not used.
     assert order(past("b", sft=130, teacher=150, rl=140)) == ["sft", "teacher", "rl"]
     assert order(known, policy=POLICY) == ["sft", "teacher", "rl"]

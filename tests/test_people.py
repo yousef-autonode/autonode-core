@@ -155,6 +155,8 @@ def test_agreement_is_measured_against_chance() -> None:
     assert agreement([split] * 10) == pytest.approx(1 - 19 * 20 / 200)
     # One answer says nothing about agreement, and neither do people who always say yes.
     assert agreement([yes, no, [True]]) == agreement([yes, no])
+    # Three reviewers, one of them of another opinion.
+    assert agreement([yes, no, [True, True, False]]) == pytest.approx(1 - 6 * 2 / 24)
     assert agreement([yes] * 10) is None and agreement([]) is None
 
 

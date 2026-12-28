@@ -1,6 +1,7 @@
 """A candidate that answers copies of live requests, and a rollout that widens in steps."""
 
 import threading
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -96,6 +97,19 @@ def test_what_keeps_a_candidate_from_a_rollout() -> None:
     engine = Engine()
     with pytest.raises(ContractError, match="same_bundle"):
         Shadow(engine, engine, SPEC)
+
+
+def test_a_few_slow_replies_are_enough_to_notice_and_not_all_differences_are_kept() -> None:
+    class Uneven(Engine):
+        def generate(self, *about: Any) -> Generation:
+            reply = super().generate(*about)
+            return replace(reply, latency_ms=3000 if len(self.requests) % 10 == 0 else 100)
+
+    shadow = Shadow(Engine(), Uneven(hasty_agent), SPEC, waiting=1000, keep_differences=1)
+    handle(shadow)
+    report = shadow.finish()
+    assert "replies take 3000 ms" in report.obstacles(POLICY)
+    assert len(report.differences) == 1 < report.compared - report.same_action
 
 
 def test_after_the_end_only_the_incumbent_is_asked() -> None:

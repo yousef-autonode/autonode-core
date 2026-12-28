@@ -1,4 +1,4 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import pytest
@@ -90,6 +90,18 @@ def test_a_repair_that_only_fits_the_tuning_cases_is_not_accepted() -> None:
     found = fix({"": 100, "GOOD": 160}, {"": 100, "GOOD": 104}, "GOOD")
     assert found.repair is not None and not found.accepted
     assert "gain not proven" in found.reasons[0]
+
+    # Solving more with serious errors is no better in the first place.
+    def careless(spec: TaskSpec) -> Tried:
+        tried = Workflow("t", {"": 100, "GOOD": 160})(spec)
+        if spec == SPEC:
+            return tried
+        wrong = {"errors": ("unauthorised_change",)}
+        return replace(tried, scores=[s.model_copy(update=wrong) for s in tried.scores])
+
+    proof = Workflow("p", {"": 100, "GOOD": 160})
+    found = repair(SPEC, [Repair(name="good", advice="GOOD")], careless, proof, ACCEPTANCE)
+    assert found.repair is None and not proof.ran
     found = fix({"": 100, "GOOD": 160}, {"": 100, "GOOD": 160}, "GOOD", errors={"GOOD": 5})
     assert not found.accepted and "critical" in found.reasons[0]
 
@@ -105,6 +117,11 @@ def test_proof_on_the_tuning_cases_is_refused() -> None:
     work = Workflow("t", {"": 100, "GOOD": 160})
     with pytest.raises(ContractError, match="not_independent"):
         repair(SPEC, [Repair(name="good", advice="GOOD")], work, work, ACCEPTANCE)
+
+
+def test_two_repairs_with_one_name_are_refused() -> None:
+    with pytest.raises(ContractError, match="repeated_repair"):
+        fix({"": 100, "GOOD": 160}, {"": 100}, "GOOD", "GOOD")
 
 
 def test_each_round_builds_on_what_still_fails() -> None:
@@ -146,13 +163,16 @@ class Author:
 
 def test_a_model_writes_advice_without_seeing_the_answers(policy: AccessPolicy) -> None:
     author = Author(
-        ("<think>GOOD?</think> Look first. ", "stop"), ("cut", "length"), ("x" * 3000, "stop")
+        ("<think>GOOD?</think> Look first. ", "stop"),
+        ("cut", "length"),
+        ("x" * 3000, "stop"),
+        ("<think>still going", "stop"),
     )
     requests = {f"c{i}": {"message": f"please {i}"} for i in range(5)}
-    writer = Writer(author, policy, FIELDS, requests, examples=2, options=3)
+    writer = Writer(author, policy, FIELDS, requests, examples=2, options=4)
     found = writer(SPEC, [receipt(name) for name in requests])
     assert found == [Repair(name="written_1", advice="Look first.")]
-    assert "please 0" in author.prompts[0] and "please 3" in author.prompts[0]
+    assert "please 0" in author.prompts[0] and "please 4" in author.prompts[0]
     assert "please 1" in author.prompts[1]
     assert not any("answer" in p.split("handled")[0] or "secret" in p for p in author.prompts)
 
@@ -208,6 +228,10 @@ def test_tuning_stays_within_its_compute() -> None:
     found = tune(START, RATE, Bench(), TUNING.model_copy(update={"total_compute": 210}))
     assert sum(s.compute for s in found.tried) <= 210
     assert found.tried[-1].stopped == "no compute left"
+    # What a crashed trial used counts too, and nothing starts that can't be paid for.
+    bench = Bench(crash=True)
+    found = tune(START, RATE, bench, TUNING.model_copy(update={"total_compute": 50}))
+    assert [s.compute for s in found.tried] == [10, 10, 10]
 
 
 def test_without_a_finished_trial_the_recipe_stays_as_it_was() -> None:
