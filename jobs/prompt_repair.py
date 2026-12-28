@@ -24,7 +24,7 @@ TUNING_CASES = 200
 )
 def search() -> dict[str, Any]:
     from autonode_core.cli import load_definition
-    from autonode_core.evaluation import CaseScore, grade_all
+    from autonode_core.evaluation import CaseScore, compare, grade_all, judge
     from autonode_core.models import Decoding, ModelManifest, fetch, run_cases, serve
     from autonode_core.policy import AcceptancePolicy, AccessPolicy
     from autonode_core.selection import Repair, Tried, Writer, repair
@@ -74,6 +74,8 @@ def search() -> dict[str, Any]:
                     "ms": round(tried.latency_ms),
                     "receipts": [receipt.model_dump_json() for receipt in tried.receipts],
                 }
+                numbers = {k: v for k, v in evidence[f"{name}, {which}"].items() if k != "receipts"}
+                print(f"proof, {name}, {which}: {numbers}", flush=True)
                 return tried
 
             return run
@@ -91,22 +93,18 @@ def search() -> dict[str, Any]:
         found = repair(
             spec, by_hand, tuning, proof("standard"), acceptance, suggest=writer, rounds=3
         )
-        results = {"standard": found}
+        summary: dict[str, Any] = {
+            "chosen": found.repair.model_dump() if found.repair else None,
+            "tuning": found.tuning,
+            "standard": {"accepted": found.accepted, "reasons": found.reasons},
+        }
         if found.repair is not None:
             # The choice is made. This only proves the same one on other wording.
-            chosen = [found.repair]
-            results["reworded"] = repair(
-                spec, chosen, tuning, proof("reworded"), acceptance, family_of=together
-            )
-    summary = {
-        name: {
-            "chosen": result.repair.model_dump() if result.repair else None,
-            "accepted": result.accepted,
-            "reasons": result.reasons,
-            "tuning": result.tuning,
-        }
-        for name, result in results.items()
-    }
+            run = proof("reworded")
+            before, after = run(spec), run(found.repair.apply(spec))
+            gained = compare(before.scores, after.scores, acceptance.confidence, family_of=together)
+            verdict = judge(acceptance, gained, after.latency_ms)
+            summary["reworded"] = {"accepted": verdict.accepted, "reasons": verdict.reasons}
     numbers = {k: {n: x for n, x in v.items() if n != "receipts"} for k, v in evidence.items()}
     return {"summary": {**summary, "proof": numbers}, "evidence": evidence}
 

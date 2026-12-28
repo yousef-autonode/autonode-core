@@ -153,11 +153,12 @@ def test_a_repair_can_describe_a_tool_better_and_changes_nothing_else() -> None:
 
 class Author:
     def __init__(self, *replies: tuple[str, str]) -> None:
-        self.replies, self.prompts = list(replies), list[str]()
+        self.replies, self.prompts = list(replies), dict[int, str]()
 
     def generate(self, messages: Any, tools: Any, decoding: Decoding) -> Generation:
-        self.prompts.append(messages[0]["content"])
-        text, reason = self.replies[len(self.prompts) - 1]
+        # It is asked for all options at once, in no fixed order.
+        self.prompts[decoding.seed] = messages[0]["content"]
+        text, reason = self.replies[decoding.seed]
         return Generation(text, (), reason, 1, 1, 1)
 
 
@@ -174,7 +175,9 @@ def test_a_model_writes_advice_without_seeing_the_answers(policy: AccessPolicy) 
     assert found == [Repair(name="written_1", advice="Look first.")]
     assert "please 0" in author.prompts[0] and "please 4" in author.prompts[0]
     assert "please 1" in author.prompts[1]
-    assert not any("answer" in p.split("handled")[0] or "secret" in p for p in author.prompts)
+    assert not any(
+        "answer" in p.split("handled")[0] or "secret" in p for p in author.prompts.values()
+    )
 
 
 def test_a_model_that_may_not_see_the_requests_is_never_asked(policy: AccessPolicy) -> None:

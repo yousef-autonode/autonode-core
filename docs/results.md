@@ -329,3 +329,17 @@ each test). Automatic release and rollback were allowed for this test only.
   good model would have been withdrawn too. Now more than 5 of the last 100 must be too slow.
 - Nothing was promoted, because so little practice does not make a good model. That needs the full
   run.
+
+## Package 11: better instructions instead of training (run 52258027316, unfinished)
+
+The run hit its 80-minute limit before the proof was saved, so nothing is proven yet. On the 200
+cases used for choosing, the untrained model solved:
+
+| Instructions | Solved |
+| --- | --- |
+| As they are | 101 |
+| With advice written by hand | 167 and 170, in two runs |
+| With the best advice the model wrote itself | 156 |
+
+- The model wrote its advice one option at a time, which took most of the run. It now writes them all
+  at once, and the job prints each result as soon as it has it.

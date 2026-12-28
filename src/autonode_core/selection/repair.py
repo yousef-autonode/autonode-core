@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 from pydantic import Field, JsonValue
@@ -10,7 +11,7 @@ from autonode_core.contracts.base import Contract, Name
 from autonode_core.environments import Receipt
 from autonode_core.errors import ContractError
 from autonode_core.evaluation import CaseScore, Comparison, compare, judge
-from autonode_core.models import Decoding, Engine
+from autonode_core.models import Decoding, Engine, Generation
 from autonode_core.policy import AcceptancePolicy, AccessPolicy, Use
 from autonode_core.workflows import TaskSpec
 
@@ -142,13 +143,18 @@ class Writer:
         self._made = 0
 
     def __call__(self, spec: TaskSpec, failed: list[Receipt]) -> list[Repair]:
-        found = []
-        for option in range(self._options):
+        def ask(option: int) -> Generation:
             # Different failures each time, so the options differ.
             shown = failed[option :: self._options][: self._examples] or failed[: self._examples]
             decoding = Decoding(temperature=0.8, seed=option, max_tokens=8192, thinking=True)
             prompt = [{"role": "user", "content": _question(spec, shown, self._requests)}]
-            reply = self._engine.generate(prompt, [], decoding)
+            return self._engine.generate(prompt, [], decoding)
+
+        # Each answer can take minutes.
+        with ThreadPoolExecutor(self._options) as pool:
+            replies = list(pool.map(ask, range(self._options)))
+        found = []
+        for reply in replies:
             # Some models open their reasoning in the prompt, so only its end is in the reply.
             advice = reply.text.rsplit("</think>", 1)[-1].strip()
             # An unfinished or endless answer is not advice.
