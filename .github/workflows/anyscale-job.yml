@@ -1,0 +1,37 @@
+# Pushing a branch named ray/<job> runs jobs/<job>.py on Anyscale, which spends credits.
+name: anyscale-job
+on:
+  push:
+    branches: ["ray/*"]
+permissions:
+  contents: read
+concurrency: anyscale-job-${{ github.ref_name }}
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    env:
+      ANYSCALE_CLI_TOKEN: ${{ secrets.ANYSCALE_CLI_TOKEN }}
+      BRANCH: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install anyscale==0.26.125
+      - name: Run the job
+        run: |
+          job="${BRANCH#ray/}"
+          [[ "$job" =~ ^[a-z_]+$ && -f "jobs/$job.py" ]] || { echo "::error::no such job"; exit 1; }
+          # A job that was cut off carries on if jobs/carry_on.txt holds the number of its run.
+          run="$GITHUB_RUN_ID"
+          if [[ -f jobs/carry_on.txt ]]; then read -r run < jobs/carry_on.txt; fi
+          [[ "$run" =~ ^[0-9]+$ ]] || { echo "::error::not a run number"; exit 1; }
+          anyscale job submit --wait --name "$job-$run" --config-file cluster/job.yaml \
+            -- python -m jobs.on_ray "$job" "$run"
+      # The machines would go on without this one.
+      - name: Stop the machines
+        if: cancelled()
+        run: |
+          job="${BRANCH#ray/}"
+          anyscale job terminate --name "$job-$GITHUB_RUN_ID"

@@ -1,0 +1,22 @@
+# The workflow adds the name and what to run.
+containerfile: cluster/Containerfile
+working_dir: .
+excludes: [.git, output, "**/__pycache__"]
+max_retries: 0
+timeout_s: 18000
+compute_config:
+  head_node:
+    required_resources: {CPU: 4, memory: 16Gi}
+  worker_nodes:
+    - name: a10g
+      required_resources: {CPU: 8, memory: 32Gi, GPU: 1}
+      required_labels: {ray.io/accelerator-type: A10G}
+      min_nodes: 0
+      max_nodes: 3
+      market_type: ON_DEMAND
+    - name: a100
+      required_resources: {CPU: 12, memory: 85Gi, GPU: 1}
+      required_labels: {ray.io/accelerator-type: A100}
+      min_nodes: 0
+      max_nodes: 1
+      market_type: ON_DEMAND

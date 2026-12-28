@@ -11,7 +11,7 @@ MANIFEST = "models/qwen3.5-4b.json"
 WEIGHTS = Path("/weights")
 # Whichever is free. Both have 24 GB.
 GPUS = ["A10", "L4"]
-START_LIMIT_SECONDS = 8 * 60
+START_LIMIT_SECONDS = 20 * 60
 
 weights = modal.Volume.from_name("autonode-weights", create_if_missing=True)
 
