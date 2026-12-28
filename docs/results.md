@@ -330,16 +330,19 @@ each test). Automatic release and rollback were allowed for this test only.
 - Nothing was promoted, because so little practice does not make a good model. That needs the full
   run.
 
-## Package 11: better instructions instead of training (run 52258027316, unfinished)
+## Package 11: better instructions instead of training (run 52283891139)
 
-The run hit its 80-minute limit before the proof was saved, so nothing is proven yet. On the 200
-cases used for choosing, the untrained model solved:
+Several sets of advice were tried on 200 cases (101 solved with none). The hand-written advice did
+best with 167; the best the model wrote itself solved 163. The best one was then tested on fresh cases:
 
-| Instructions | Solved |
-| --- | --- |
-| As they are | 101 |
-| With advice written by hand | 167 and 170, in two runs |
-| With the best advice the model wrote itself | 156 |
+| Fresh cases | As it was | With the best advice | Serious errors | p95 |
+| --- | --- | --- | --- | --- |
+| Standard, 600 | 336 | 541 | 214, then 21 | 1,373, then 2,482 ms |
+| Other wording, 1,200 | 670 | 994 | 395, then 147 | 1,348, then 2,405 ms |
 
-- The model wrote its advice one option at a time, which took most of the run. It now writes them all
-  at once, and the job prints each result as soon as it has it.
+- **Not accepted.** Serious errors stay above the 1% limit (3.5% and 12.2%), closing after a timeout
+  got worse by 18 points, and replies are slower than 2 s.
+- Better instructions close most of the gap on standard cases, but this job still needs training.
+- An earlier run (52258027316) hit its 80-minute limit before the proof. The model now writes all its
+  options at once.
+
