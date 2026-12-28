@@ -131,7 +131,8 @@ def train(
         warmup_steps=job.warmup_steps,
         lr_scheduler_type="cosine",
         seed=job.seed,
-        bf16=True,
+        # Mixed precision needs a card made for it. Elsewhere everything runs as loaded.
+        bf16=torch.cuda.is_available(),
         gradient_checkpointing=True,
         max_length=None,
         packing=False,

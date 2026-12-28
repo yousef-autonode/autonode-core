@@ -14,9 +14,9 @@ from autonode_core.data import Row, RowStore, SplitPlan, build_datasets
 from autonode_core.environments import run_attempt
 from autonode_core.errors import ContractError
 from autonode_core.models import Decoding, Generation, ModelAgent, ModelManifest, file_digest
+from autonode_core.models.agent import template_messages
 from autonode_core.store import Session
 from autonode_core.training import IGNORED, demonstration, encode, segments
-from autonode_core.training.demonstrations import template_messages
 from autonode_testbench.helpdesk import (
     HelpdeskSimulator,
     careful_agent,

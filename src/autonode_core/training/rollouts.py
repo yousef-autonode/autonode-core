@@ -12,9 +12,9 @@ from typing import Any
 from autonode_core.environments import AttemptStatus, Case, Limits, Receipt, Simulator, run_attempt
 from autonode_core.errors import ContractError
 from autonode_core.evaluation import CaseScore, Grader
-from autonode_core.models.agent import ModelAgent
+from autonode_core.models.agent import ModelAgent, template_messages
 from autonode_core.models.engine import Decoding, Generation, Message
-from autonode_core.training.demonstrations import Render, Tokenize, template_messages
+from autonode_core.training.demonstrations import Render, Tokenize
 from autonode_core.workflows import TaskSpec
 
 # Prompts as tokens, to each reply's tokens and the log probability of every one of them.

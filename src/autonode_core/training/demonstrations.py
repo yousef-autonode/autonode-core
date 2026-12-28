@@ -1,6 +1,5 @@
 """Turns dataset rows into token sequences that train only what the model itself should write."""
 
-import json
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
@@ -14,6 +13,7 @@ from autonode_core.models.agent import (
     call_message,
     opening_messages,
     result_message,
+    template_messages,
     tool_definitions,
 )
 from autonode_core.models.engine import Message
@@ -69,21 +69,6 @@ def demonstration(spec: TaskSpec, row: Row) -> Demonstration:
         raise ContractError("not_a_demonstration", f"{row.row_id} has no final reply")
     messages.append({"role": "assistant", "content": said})
     return Demonstration(messages, tool_definitions(task))
-
-
-def template_messages(messages: Sequence[Message]) -> list[Message]:
-    """Chat templates take tool arguments as an object. Servers convert them the same way."""
-    converted = []
-    for message in messages:
-        if "tool_calls" in message:
-            calls = []
-            for call in message["tool_calls"]:
-                function = call["function"]
-                arguments = json.loads(function["arguments"])
-                calls.append({**call, "function": {**function, "arguments": arguments}})
-            message = {**message, "tool_calls": calls}
-        converted.append(message)
-    return converted
 
 
 def segments(demo: Demonstration, render: Render, end_of_turn: str) -> list[tuple[str, bool]]:

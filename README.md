@@ -47,6 +47,13 @@ autonode dry-run valid/*.json --policy access_policy.json --identity capture --s
 All but the examples are in `src/autonode_core`, which contains no workflow logic. The simulated
 helpdesk used to test them is separate, in `src/autonode_testbench`.
 
+## Without a GPU
+
+`pip install -e ".[local]"` adds what is needed to train and run a model on one computer. The same
+`TrainingJob`, `train` and `export` are used as on the GPU workers, and `LocalEngine` takes the place
+of the server. `tests/test_local_path.py` goes through all of it with a tiny model, in about a
+minute. A real model needs far more memory and time.
+
 ## GPU jobs
 
 Files in `jobs/` run on Modal, started from GitHub Actions. Pushing a branch named `run/<job>` runs

@@ -7,8 +7,8 @@ from test_training import RENDER, row_of
 from autonode_core.environments import run_attempt
 from autonode_core.errors import ContractError
 from autonode_core.models import Decoding, Generation, ModelAgent
+from autonode_core.models.agent import template_messages
 from autonode_core.training import Corrected, SelfDistillationJob, decisions, demonstration
-from autonode_core.training.demonstrations import template_messages
 from autonode_testbench.helpdesk import correction, expert
 from autonode_testbench.practice import notes_for
 

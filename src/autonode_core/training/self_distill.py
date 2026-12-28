@@ -13,8 +13,9 @@ from typing import Any
 from pydantic import Field
 
 from autonode_core.errors import ContractError
+from autonode_core.models.agent import template_messages
 from autonode_core.models.manifest import ModelManifest
-from autonode_core.training.demonstrations import Demonstration, Render, template_messages
+from autonode_core.training.demonstrations import Demonstration, Render
 from autonode_core.training.sft import LAYERS, TrainingJob, time_limit
 from autonode_core.training.teacher import instruct
 

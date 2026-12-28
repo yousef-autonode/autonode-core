@@ -12,6 +12,15 @@ dependencies = ["pydantic>=2.11,<3"]
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.9", "mypy>=1.14", "jinja2>=3.1", "psycopg[binary]>=3.2,<4", "optuna>=4,<5"]
 postgres = ["psycopg[binary]>=3.2,<4"]
+# Training and answering on one computer, without a server. The versions are the GPU jobs' own.
+local = [
+    "torch==2.14.0",
+    "transformers==5.25.1",
+    "trl==1.20.0",
+    "peft==0.22.0",
+    "accelerate==1.16.0",
+    "datasets==5.2.0",
+]
 tuning = ["optuna>=4,<5"]
 
 [project.scripts]
@@ -37,5 +46,5 @@ plugins = ["pydantic.mypy"]
 
 # Installed only on the GPU workers.
 [[tool.mypy.overrides]]
-module = ["torch.*", "transformers.*", "trl.*", "peft.*", "datasets.*", "huggingface_hub.*", "safetensors.*", "vllm.*"]
+module = ["torch.*", "transformers.*", "trl.*", "peft.*", "datasets.*", "huggingface_hub.*", "safetensors.*", "vllm.*", "tokenizers.*"]
 ignore_missing_imports = true

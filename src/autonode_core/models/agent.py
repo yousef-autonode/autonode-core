@@ -1,7 +1,7 @@
 """Turns a model into an agent: shows it the public task and reads its next action."""
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from pydantic import JsonValue
@@ -71,6 +71,21 @@ def call_message(
 def result_message(call_id: str, result: ToolResult) -> Message:
     content = json.dumps(result.model_dump(mode="json", exclude_none=True), ensure_ascii=False)
     return {"role": "tool", "tool_call_id": call_id, "content": content}
+
+
+def template_messages(messages: Sequence[Message]) -> list[Message]:
+    """Chat templates take tool arguments as an object. Servers convert them the same way."""
+    converted = []
+    for message in messages:
+        if "tool_calls" in message:
+            calls = []
+            for call in message["tool_calls"]:
+                function = call["function"]
+                arguments = json.loads(function["arguments"])
+                calls.append({**call, "function": {**function, "arguments": arguments}})
+            message = {**message, "tool_calls": calls}
+        converted.append(message)
+    return converted
 
 
 def tool_definitions(task: dict[str, Any]) -> list[dict[str, Any]]:
