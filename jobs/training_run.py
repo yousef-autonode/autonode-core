@@ -33,14 +33,24 @@ common: dict[str, Any] = {
 }
 
 
+def pinned(digest: str) -> Any:
+    """The base model a job names, from the ones in this repository."""
+    from autonode_core.models import ModelManifest
+
+    known = [
+        ModelManifest.model_validate_json(p.read_text()) for p in Path("/app/models").iterdir()
+    ]
+    return next(manifest for manifest in known if manifest.digest() == digest)
+
+
 @app.function(image=training, gpu=TRAINING_GPUS, timeout=100 * 60, **common)
 def fit(name: str, job_json: str, demos: list[dict[str, Any]]) -> tuple[dict[str, Any], str]:
-    from autonode_core.models import ModelManifest, fetch
+    from autonode_core.models import fetch
     from autonode_core.training import Demonstration, TrainingJob, encode_all, export, train
 
     print(f"started on {gpu_name()}", flush=True)
-    manifest = ModelManifest.model_validate_json(Path("/app/manifest.json").read_text())
     job = TrainingJob.model_validate_json(job_json)
+    manifest = pinned(job.base)
     folder = fetch(manifest, WEIGHTS)
     examples = encode_all(folder, [Demonstration(**demo) for demo in demos], job.max_tokens)
     work = WEIGHTS / "candidates" / name
@@ -88,11 +98,12 @@ def train_and_measure(
     more: tuple[Any, ...] = (),
     bench: str = "helpdesk",
     older: dict[str, str] | None = None,
-) -> None:
+) -> dict[str, dict[str, Any]]:
     """Train on the examples, keep a record of the trial, then measure the saved model.
 
     learn is the worker that trains: plain supervised training unless another is given. older names
     other kinds of work that the model already did, each with the candidate to compare it with.
+    Returns the results on every set of cases.
     """
     from autonode_core.contracts import Trial, TrialStatus
     from autonode_core.models import ModelManifest
@@ -153,6 +164,7 @@ def train_and_measure(
         for line in result["receipts"]
     ]
     save_output(summary, receipts, results)
+    return results
 
 
 def _kept(skill: str, then: dict[str, Any], now: dict[str, Any]) -> dict[str, bool]:

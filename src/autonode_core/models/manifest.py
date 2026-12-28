@@ -2,7 +2,7 @@
 
 import hashlib
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 from pydantic import Field, StringConstraints
 
@@ -27,8 +27,21 @@ class ModelManifest(Contract):
     # The model this one was trained from. Its source and revision are the original's.
     derived_from: Digest | None = None
 
+    @property
+    def reads_images(self) -> bool:
+        """Such a model has an image encoder beside its text layers. It is never used or changed."""
+        return self.architecture.endswith("ForConditionalGeneration")
+
     def verify_files(self, folder: Path) -> None:
         _verify(self.files, folder)
+
+
+def load_weights(manifest: ModelManifest, folder: Path) -> Any:
+    """The model for training, or for answering inside this process."""
+    from transformers import AutoModelForCausalLM, AutoModelForImageTextToText
+
+    kind = AutoModelForImageTextToText if manifest.reads_images else AutoModelForCausalLM
+    return kind.from_pretrained(folder, dtype=manifest.precision)
 
 
 def fetch(manifest: ModelManifest, root: Path) -> Path:

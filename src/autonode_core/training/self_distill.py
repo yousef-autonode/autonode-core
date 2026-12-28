@@ -14,9 +14,9 @@ from pydantic import Field
 
 from autonode_core.errors import ContractError
 from autonode_core.models.agent import template_messages
-from autonode_core.models.manifest import ModelManifest
+from autonode_core.models.manifest import ModelManifest, load_weights
 from autonode_core.training.demonstrations import Demonstration, Render
-from autonode_core.training.sft import LAYERS, TrainingJob, time_limit
+from autonode_core.training.sft import TrainingJob, adapter_config, time_limit
 from autonode_core.training.teacher import instruct
 
 # Two ways of running the same model differ by rounding. More than this is a real misalignment.
@@ -68,8 +68,7 @@ def self_distill(
 ) -> dict[str, Any]:
     import torch
     from datasets import Dataset
-    from peft import LoraConfig
-    from transformers import AutoModelForImageTextToText, AutoTokenizer
+    from transformers import AutoTokenizer
     from trl.experimental.sdft import SDFTConfig, SDFTTrainer
     from trl.experimental.sdft.sdft_trainer import DemonstrationTeacherContextBuilder
 
@@ -119,15 +118,13 @@ def self_distill(
     if longest + job.max_reply_tokens > job.max_tokens:
         raise ContractError("too_long", f"{longest} prompt tokens, limit {job.max_tokens}")
     trainer = SDFTTrainer(
-        model=AutoModelForImageTextToText.from_pretrained(folder, dtype=manifest.precision),
+        model=load_weights(manifest, folder),
         args=config,
         processing_class=tokenizer,
         train_dataset=Dataset.from_list(
             [{"prompt": p.student, "privileged_context": p.teacher} for p in points]
         ),
-        peft_config=LoraConfig(
-            r=job.lora_rank, lora_alpha=job.lora_alpha, target_modules=LAYERS, bias="none"
-        ),
+        peft_config=adapter_config(job, manifest),
         callbacks=[time_limit(job.max_minutes * 60)],
     )
     trainer.teacher_context_builder = Rendered(trainer)

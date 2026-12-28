@@ -4,7 +4,7 @@ import dataclasses
 from pathlib import Path
 from typing import Any
 
-from shared import ROOT, WEIGHTS, gpu_name, training_and_serving, weights
+from shared import MANIFEST, ROOT, WEIGHTS, gpu_name, training_and_serving, weights
 from training_run import app, common, train_and_measure
 
 DEMONSTRATED_CASES = 3000
@@ -82,7 +82,7 @@ def run_reinforce(bench: str) -> None:
         )
 
 
-def run_sft(bench: str) -> None:
+def run_sft(bench: str, base_model: str = MANIFEST) -> dict[str, dict[str, Any]]:
     from autonode_core.cli import load_definition
     from autonode_core.contracts import Method
     from autonode_core.models import ModelManifest
@@ -95,7 +95,7 @@ def run_sft(bench: str) -> None:
     output = ROOT / "output"
     output.mkdir(exist_ok=True)
     policy = load_definition(AccessPolicy, ROOT / f"examples/{bench}/access_policy.json")
-    base = load_definition(ModelManifest, ROOT / "models/qwen3.5-4b.json")
+    base = load_definition(ModelManifest, ROOT / base_model)
     chosen = BENCHES[bench]
     cases = chosen.practice(DEMONSTRATED_CASES)
     with Ledger(output / "ledger.sqlite") as ledger:
@@ -105,4 +105,6 @@ def run_sft(bench: str) -> None:
         job = TrainingJob(base=base.digest(), dataset_id=practice.dataset.record_id, epochs=1)
         # Named after the settings and the data, so two different runs never share a folder.
         name = f"sft-{job.digest()[7:19]}"
-        train_and_measure(name, job, practice, ledger, policy, Method.SFT, PROVENANCE, bench=bench)
+        return train_and_measure(
+            name, job, practice, ledger, policy, Method.SFT, PROVENANCE, bench=bench
+        )

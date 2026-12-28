@@ -10,9 +10,9 @@ from typing import Any
 from pydantic import Field
 
 from autonode_core.errors import ContractError
-from autonode_core.models.manifest import ModelManifest
+from autonode_core.models.manifest import ModelManifest, load_weights
 from autonode_core.training.self_distill import MAX_DRIFT, Decision
-from autonode_core.training.sft import LAYERS, TrainingJob, time_limit
+from autonode_core.training.sft import TrainingJob, adapter_config, time_limit
 
 
 class TokenDistillationJob(TrainingJob):
@@ -56,8 +56,7 @@ def distill_tokens(
 ) -> dict[str, Any]:
     import torch
     from datasets import Dataset
-    from peft import LoraConfig
-    from transformers import AutoModelForImageTextToText, AutoTokenizer
+    from transformers import AutoTokenizer
     from trl import DistillationConfig, DistillationTrainer
 
     (manifest, folder), (teacher_manifest, teacher_folder) = student, teacher
@@ -104,7 +103,7 @@ def distill_tokens(
     )
 
     def load(place: Path, about: ModelManifest) -> Any:
-        model = AutoModelForImageTextToText.from_pretrained(place, dtype=about.precision)
+        model = load_weights(about, place)
         return model.to("cuda") if cuda else model
 
     tokenizer.padding_side = "left"
@@ -114,9 +113,7 @@ def distill_tokens(
         args=config,
         processing_class=tokenizer,
         train_dataset=Dataset.from_list([{"prompt": prompt} for prompt in prompts]),
-        peft_config=LoraConfig(
-            r=job.lora_rank, lora_alpha=job.lora_alpha, target_modules=LAYERS, bias="none"
-        ),
+        peft_config=adapter_config(job, manifest),
         callbacks=[time_limit(job.max_minutes * 60)],
     )
     trainable = [name for name, weight in trainer.model.named_parameters() if weight.requires_grad]

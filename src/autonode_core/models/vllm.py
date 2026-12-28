@@ -61,7 +61,8 @@ def serve(
     url = f"http://127.0.0.1:{PORT}"
     command = ["vllm", "serve", str(folder), "--served-model-name", "model", "--port", str(PORT)]
     command += ["--dtype", manifest.precision, "--max-model-len", str(max_length)]
-    command += ["--language-model-only"]
+    if manifest.reads_images:
+        command += ["--language-model-only"]
     command += ["--enable-auto-tool-choice", "--tool-call-parser", TOOL_PARSER, *options]
     if adapters:
         for adapter, place in adapters.values():

@@ -10,7 +10,7 @@ from pydantic import Field
 
 from autonode_core.contracts.base import Contract, Digest, Identifier
 from autonode_core.errors import ContractError
-from autonode_core.models.manifest import ModelManifest, file_digest
+from autonode_core.models.manifest import ModelManifest, file_digest, load_weights
 from autonode_core.models.vllm import DRAFT_HEAD
 from autonode_core.training.demonstrations import (
     Demonstration,
@@ -20,11 +20,20 @@ from autonode_core.training.demonstrations import (
     segments,
 )
 
-# Text layers only. The image encoder is never used or changed.
-LAYERS = (
-    r".*language_model.*\.(q_proj|k_proj|v_proj|o_proj|in_proj_qkv|in_proj_z|out_proj"
-    r"|gate_proj|up_proj|down_proj)"
+# The names of the layers that adapters change, in the models tried so far.
+_LAYERS = (
+    r"(q_proj|k_proj|v_proj|o_proj|in_proj_qkv|in_proj_z|out_proj|gate_proj|up_proj|down_proj)"
 )
+
+
+def adapter_config(job: "TrainingJob", manifest: ModelManifest) -> Any:
+    from peft import LoraConfig
+
+    # Text layers only. The image encoder has layers of the same names.
+    where = r".*language_model.*\." if manifest.reads_images else r".*\."
+    return LoraConfig(
+        r=job.lora_rank, lora_alpha=job.lora_alpha, target_modules=where + _LAYERS, bias="none"
+    )
 
 
 class TrainingJob(Contract):
@@ -109,8 +118,7 @@ def train(
     """
     import torch
     from datasets import Dataset
-    from peft import LoraConfig
-    from transformers import AutoModelForImageTextToText, AutoTokenizer, TrainerCallback
+    from transformers import AutoTokenizer, TrainerCallback
     from transformers.trainer_utils import get_last_checkpoint
     from trl import SFTConfig, SFTTrainer
 
@@ -122,7 +130,7 @@ def train(
             if state.global_step == stop_after:
                 control.should_save = control.should_training_stop = True
 
-    model = AutoModelForImageTextToText.from_pretrained(folder, dtype=manifest.precision)
+    model = load_weights(manifest, folder)
     config = SFTConfig(
         output_dir=str(output),
         num_train_epochs=job.epochs,
@@ -148,9 +156,7 @@ def train(
         args=config,
         processing_class=AutoTokenizer.from_pretrained(folder),
         train_dataset=Dataset.from_list([vars(example) for example in examples]),
-        peft_config=LoraConfig(
-            r=job.lora_rank, lora_alpha=job.lora_alpha, target_modules=LAYERS, bias="none"
-        ),
+        peft_config=adapter_config(job, manifest),
         callbacks=[StopEarly(), time_limit(job.max_minutes * 60)],
     )
     trainable = [name for name, weight in trainer.model.named_parameters() if weight.requires_grad]
@@ -184,9 +190,8 @@ def train(
 def export(manifest: ModelManifest, folder: Path, adapter: Path, target: Path) -> ModelManifest:
     """Fold the adapter into the base weights, giving a model that stands on its own."""
     from peft import PeftModel
-    from transformers import AutoModelForImageTextToText
 
-    base = AutoModelForImageTextToText.from_pretrained(folder, dtype=manifest.precision)
+    base = load_weights(manifest, folder)
     merged = PeftModel.from_pretrained(base, adapter).merge_and_unload()
     shutil.rmtree(target, ignore_errors=True)
     merged.save_pretrained(target)

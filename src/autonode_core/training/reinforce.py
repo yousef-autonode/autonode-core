@@ -16,7 +16,7 @@ from autonode_core.environments import Case, Limits, Simulator
 from autonode_core.errors import ContractError
 from autonode_core.evaluation import CaseScore, Grader
 from autonode_core.models.agent import opening_messages
-from autonode_core.models.manifest import ModelManifest
+from autonode_core.models.manifest import ModelManifest, load_weights
 from autonode_core.models.vllm import tool_call_parser
 from autonode_core.training.rollouts import (
     Codec,
@@ -26,7 +26,7 @@ from autonode_core.training.rollouts import (
     outcome_reward,
     require_fresh,
 )
-from autonode_core.training.sft import LAYERS, TrainingJob, renderer, time_limit
+from autonode_core.training.sft import TrainingJob, adapter_config, renderer, time_limit
 from autonode_core.training.workers import Worker, Workers, require_parity
 from autonode_core.workflows import TaskSpec
 
@@ -68,8 +68,7 @@ def reinforce(
     """
     import torch
     from datasets import Dataset
-    from peft import LoraConfig
-    from transformers import AutoModelForImageTextToText, AutoTokenizer, TrainerCallback
+    from transformers import AutoTokenizer, TrainerCallback
     from transformers.trainer_utils import get_last_checkpoint
     from trl import GRPOConfig, GRPOTrainer
 
@@ -160,7 +159,7 @@ def reinforce(
         done = int(checkpoint.rsplit("-", 1)[1])
         watch.history = json.loads(notes.read_text())[:done]
     trainer = GRPOTrainer(
-        model=AutoModelForImageTextToText.from_pretrained(folder, dtype=manifest.precision),
+        model=load_weights(manifest, folder),
         reward_funcs=given_reward,
         args=GRPOConfig(
             output_dir=str(output),
@@ -191,9 +190,7 @@ def reinforce(
         train_dataset=Dataset.from_list(
             [{"prompt": opening_messages(task, case.inputs)} for case in cases]
         ),
-        peft_config=LoraConfig(
-            r=job.lora_rank, lora_alpha=job.lora_alpha, target_modules=LAYERS, bias="none"
-        ),
+        peft_config=adapter_config(job, manifest),
         rollout_func=roll_out,
         callbacks=[StopEarly(), time_limit(job.max_minutes * 60)],
     )

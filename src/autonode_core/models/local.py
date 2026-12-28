@@ -13,7 +13,7 @@ from typing import Any
 
 from autonode_core.models.agent import template_messages
 from autonode_core.models.engine import Decoding, EngineError, Generation, Message
-from autonode_core.models.manifest import ModelManifest
+from autonode_core.models.manifest import ModelManifest, load_weights
 
 _CALL = re.compile(r"<tool_call>\s*<function=([^>\s]+)>(.*?)</function>\s*</tool_call>", re.DOTALL)
 _ARGUMENT = re.compile(r"<parameter=([^>\s]+)>\n?(.*?)\n?</parameter>", re.DOTALL)
@@ -31,12 +31,11 @@ class LocalEngine:
     """Answers one request at a time."""
 
     def __init__(self, folder: Path, manifest: ModelManifest) -> None:
-        from transformers import AutoModelForImageTextToText, AutoTokenizer
+        from transformers import AutoTokenizer
 
         manifest.verify_files(folder)
         self._tokenizer = AutoTokenizer.from_pretrained(folder)
-        model = AutoModelForImageTextToText.from_pretrained(folder, dtype=manifest.precision)
-        self._model = model.to(device()).eval()
+        self._model = load_weights(manifest, folder).to(device()).eval()
         self._stop = list(manifest.stop_token_ids)
         self._limit = manifest.context_limit
         self._turn = threading.Lock()
