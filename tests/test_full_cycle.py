@@ -15,7 +15,7 @@ from test_release import Engine as Loaded
 
 from autonode_core.cli import load_definition, main
 from autonode_core.continual import Ending
-from autonode_core.contracts import Evaluation, Release, Selection, Split, Trial
+from autonode_core.contracts import Evaluation, Outcome, Release, Selection, Split, Trial
 from autonode_core.environments import Case, ToolCall
 from autonode_core.errors import PolicyViolation
 from autonode_core.models import Engine, ModelManifest
@@ -166,6 +166,14 @@ def make(tmp_path: Path, policy: AccessPolicy, gpu: Laptop) -> Callable[..., Hel
 
 def steps(desk: Helpdesk) -> Steps:
     return Steps(desk, TRIALS, HOLDOUTS)
+
+
+def test_work_begun_before_a_crash_is_not_done_twice(make: Callable[..., Helpdesk]) -> None:
+    desk = make()
+    desk.live([701])
+    before = desk.session("reader").all(Outcome)
+    desk.live([701, 702])
+    assert len(desk.session("reader").all(Outcome)) == 2 * len(before)
 
 
 def test_a_cycle_promotes_then_finds_nothing_to_do(

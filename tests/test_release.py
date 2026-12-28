@@ -230,7 +230,22 @@ def test_slow_replies_restore_the_incumbent(releaser: Session, evaluation_id: st
     run = make(releaser, evaluation_id, latency_ms=2500)
     run.rollout.start(approved_by="yousef")
     run.work(40)
-    assert run.rollout.receipt is not None and "2500 ms" in run.rollout.receipt.reason
+    assert run.rollout.receipt is not None
+    assert run.rollout.receipt.reason == "6 of 6 replies took more than 2000 ms"
+
+
+def test_a_few_slow_replies_change_nothing(releaser: Session, evaluation_id: str) -> None:
+    run = make(releaser, evaluation_id)
+    run.rollout.start(approved_by="yousef")
+
+    class Uneven(Engine):
+        def generate(self, *about: Any) -> Generation:
+            self.latency_ms = 9000 if len(self.requests) % 25 == 0 else 100
+            return super().generate(*about)
+
+    run.rollout._engines[run.rollout.candidate] = Uneven()
+    run.work(100)
+    assert run.rollout.check() is ReleaseDecision.PROMOTE
 
 
 def test_a_broken_candidate_fails_over_without_losing_the_request(

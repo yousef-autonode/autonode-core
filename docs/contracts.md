@@ -66,8 +66,9 @@ Event version 1 exists only to prove this mechanism. No system ever produced it.
 - A rollout starts only with an accepted evaluation of that very model under the current pass
   marks, and only if the pass marks allow automatic rollback. The approved helpdesk marks do not
   allow it yet, so no rollout can start until a person approves that.
-- One critical error, slow replies, a broken engine, too little feedback in the time allowed, or a
-  restart of the process restores the incumbent. A withdrawn bundle cannot be rolled out again.
+- One critical error, more than 5% slow replies, a broken engine, too little feedback in the time
+  allowed, or a restart of the process restores the incumbent. A withdrawn bundle cannot be rolled
+  out again.
 - A few clean outcomes prove little. After n of them, up to about 3 in n cases may still go wrong
   (95% confidence), so 30 outcomes can miss an error in one case out of ten. Set `minimum_outcomes`
   with that in mind. Outcomes that arrive after a promotion can still undo it.

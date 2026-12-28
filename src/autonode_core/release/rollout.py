@@ -33,8 +33,8 @@ class RolloutPolicy(Contract):
     maximum_wait_seconds: float = Field(gt=0)
     # Any single one of these ends the rollout.
     critical_errors: tuple[Name, ...] = Field(min_length=1)
-    # The candidate's slowest twentieth over this many replies is held to the limit.
-    latency_replies: int = Field(default=20, ge=20)
+    # Of the candidate's latest replies, this many, at most 5% may exceed the limit.
+    latency_replies: int = Field(default=100, ge=40)
     maximum_latency_ms: float = Field(gt=0)
     maximum_recovery_seconds: float = Field(gt=0)
 
@@ -229,12 +229,13 @@ class Rollout:
         return reply
 
     def _check_latency(self) -> None:
+        limit = self._policy.maximum_latency_ms
         recent = self._seen.latencies_ms[-self._policy.latency_replies :]
-        if len(recent) < self._policy.latency_replies:
-            return
-        slow = sorted(recent)[min(int(0.95 * len(recent)), len(recent) - 1)]
-        if slow > self._policy.maximum_latency_ms:
-            self._roll_back(f"replies take {slow:.0f} ms")
+        slow = sum(latency > limit for latency in recent)
+        # Counted against the full number, so a very slow model goes back after a few replies while
+        # a single slow one changes nothing.
+        if slow > 0.05 * self._policy.latency_replies:
+            self._roll_back(f"{slow} of {len(recent)} replies took more than {limit:.0f} ms")
 
     def _roll_back(self, reason: str) -> None:
         if self.decision not in (ReleaseDecision.STAGE, ReleaseDecision.PROMOTE):

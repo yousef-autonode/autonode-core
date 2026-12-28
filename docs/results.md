@@ -311,3 +311,21 @@ that had only the package: no access to our storage, and no network.
 - The first run lost its results on the development cases. The repeat (run 52262797549) kept them:
   600 of 600 solved on the clean machine, as before packing, with a p95 reply time of 951 ms.
 - It was a rehearsal: nobody has approved handing this package to anyone.
+
+## Package 13: rehearsal of a full cycle on real GPUs (run 52256211136)
+
+One run of 75 minutes with nobody stepping in, on very little data (80 practice cases, 40 cases in
+each test). Automatic release and rollback were allowed for this test only.
+
+| Step | What happened |
+| --- | --- |
+| Live work | 36% of cases missed, against 5% expected, so a cycle started |
+| The process was killed while it trained | a new one found the running job and carried on; no job ran twice |
+| Three candidates trained | none met every requirement, so the model in use stayed |
+| A weaker model let through on purpose | released to half the work, then withdrawn; back in 0.2 seconds |
+| Stop from another process | the next cycle refused to start |
+
+- The withdrawal had a poor reason: 1 reply of the last 20 took 2,021 ms, against a limit of 2,000. A
+  good model would have been withdrawn too. Now more than 5 of the last 100 must be too slow.
+- Nothing was promoted, because so little practice does not make a good model. That needs the full
+  run.

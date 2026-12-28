@@ -124,7 +124,8 @@ class Scale:
     measured: int | None = None
     traffic: int = 100
     minimum_outcomes: int = 300
-    parallel: int = 8
+    # Half goes to each model. Replies were timed one by one, so a crowd would look like slowness.
+    parallel: int = 4
 
 
 class Platform(Protocol):
@@ -243,10 +244,15 @@ class Helpdesk:
         """One period of requests, recorded as they are handled and judged by the helpdesk."""
         cases = generate_cases(seed, self.scale.cases_per_period, development())
         reader, now = self.session("reader"), self.files.now()
+        # After a crash halfway, what was begun stays as it is and the rest is done.
+        begun = {task.record_id for task in reader.all(Task)}
 
         def one(case: Case) -> None:
+            name = f"task-{case.case_id.split('/')[0]}"
+            if name in begun:
+                return
             task = Task(
-                record_id=f"task-{case.case_id.split('/')[0]}",
+                record_id=name,
                 scope_id=self.spec.scope_id,
                 provenance=SOURCE,
                 task_family=self.spec.task_family,

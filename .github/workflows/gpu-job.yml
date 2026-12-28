@@ -5,6 +5,7 @@ on:
     branches: ["run/*"]
 permissions:
   contents: read
+  actions: read
 concurrency: gpu-job-${{ github.ref_name }}
 jobs:
   run:
@@ -20,6 +21,15 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install modal==1.7.1 -e .
+      # A job that was cut off carries on from its files if jobs/carry_on.txt holds its run number.
+      - name: Fetch the files of an earlier run
+        if: hashFiles('jobs/carry_on.txt') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          read -r number < jobs/carry_on.txt
+          [[ "$number" =~ ^[0-9]+$ ]] || { echo "::error::not a run number"; exit 1; }
+          gh run download "$number" --name output --dir output
       - name: Run the job
         run: |
           job="${BRANCH#run/}"

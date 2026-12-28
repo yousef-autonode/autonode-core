@@ -137,7 +137,9 @@ def releaser(ledger: Any, policy: Any) -> Session:
 
 def rollout_in_steps(releaser: Session, evaluation_id: str) -> tuple[Rollout, list[float]]:
     now = [0.0]
-    policy = ROLLOUT.model_copy(update={"share": 0.1, "then": (0.5,), "minimum_outcomes": 20})
+    policy = ROLLOUT.model_copy(
+        update={"latency_replies": 40, "share": 0.1, "then": (0.5,), "minimum_outcomes": 20}
+    )
     pair = (bundle(), Engine()), (bundle(evaluation_id), Engine())
     made = Rollout(releaser, *pair, APPROVED, policy, lambda _: None, clock=lambda: now[0])
     made.start(approved_by="yousef")

@@ -166,7 +166,10 @@ class Modal:
 
 def run(small: bool) -> None:
     """Notice a problem, train, survive a crash, release. Then find nothing to do. Then let a poor
-    model through the test on purpose, and see it withdrawn."""
+    model through the test on purpose, and see it withdrawn.
+
+    If output/ holds the files of a run that was cut off, this one carries on from there.
+    """
     import json
     import subprocess
     import sys
@@ -206,7 +209,11 @@ def run(small: bool) -> None:
         "holdout-2": ("holdout-2-standard",),
     }
     platform = Modal(f"{datetime.now(UTC):%Y%m%d%H%M%S}")
-    report: dict[str, Any] = {"small": small, "marks": marks.digest()}
+    path = output / "summary.json"
+    report: dict[str, Any] = json.loads(path.read_text()) if path.exists() else {}
+    if report:
+        print("carrying on after", list(report), flush=True)
+    report |= {"small": small, "marks": marks.digest()}
 
     def desk(workflow: str) -> Any:
         files = Files(output)
@@ -222,41 +229,50 @@ def run(small: bool) -> None:
         return {"ending": cycle.ending, "reason": cycle.reason}
 
     main_desk = desk("helpdesk")
-    main_desk.live([701, 702])
-    found = main_desk.look()
-    note("noticed", [trigger.reason for trigger in found.triggers] or found.ignored)
-    frozen = main_desk.freeze(found.triggers[0].reason if found.triggers else "a planned check")
-    platform.die_at = "train/"
-    try:
-        first = main_desk.run(frozen, Steps(main_desk, trials, holdouts), ("holdout-1",))
-    except Death:
-        main_desk.close()
-        main_desk = desk("helpdesk")
-        left = main_desk.journal.unfinished("helpdesk")
-        assert left is not None
-        note("restarted_during", left.cycle_id)
-        first = main_desk.run(left.frozen, Steps(main_desk, trials, holdouts), ("holdout-1",))
-    note("first_cycle", told(first))
-    note("in_use_after_first", main_desk.in_use() != main_desk.original)
-    note("jobs", platform.times_run())
+    if "noticed" not in report:
+        main_desk.live([701, 702])
+        found = main_desk.look()
+        note("trigger", found.triggers[0].reason if found.triggers else "a planned check")
+        note("noticed", [trigger.reason for trigger in found.triggers] or found.ignored)
+    if "first_cycle" not in report:
+        begun = main_desk.journal.unfinished("helpdesk")
+        frozen = begun.frozen if begun else main_desk.freeze(report["trigger"])
+        if "restarted_during" not in report:
+            platform.die_at = "train/"
+        try:
+            first = main_desk.run(frozen, Steps(main_desk, trials, holdouts), ("holdout-1",))
+        except Death:
+            main_desk.close()
+            main_desk = desk("helpdesk")
+            left = main_desk.journal.unfinished("helpdesk")
+            assert left is not None
+            note("restarted_during", left.cycle_id)
+            first = main_desk.run(left.frozen, Steps(main_desk, trials, holdouts), ("holdout-1",))
+        note("first_cycle", told(first))
+        note("in_use_after_first", main_desk.in_use() != main_desk.original)
+        note("jobs", platform.times_run())
 
     # In the small run nothing is good enough to promote, so there is no second model to check.
-    if main_desk.in_use() != main_desk.original:
-        main_desk.live([703, 704])
-        note("noticed_later", [trigger.reason for trigger in main_desk.look().triggers])
-        second = main_desk.run(
-            main_desk.freeze("a planned check"), Steps(main_desk, trials, holdouts), ("holdout-2",)
-        )
+    if main_desk.in_use() != main_desk.original and "second_cycle" not in report:
+        if "noticed_later" not in report:
+            main_desk.live([703, 704])
+            note("noticed_later", [trigger.reason for trigger in main_desk.look().triggers])
+        begun = main_desk.journal.unfinished("helpdesk")
+        frozen = begun.frozen if begun else main_desk.freeze("a planned check")
+        second = main_desk.run(frozen, Steps(main_desk, trials, holdouts), ("holdout-2",))
         note("second_cycle", told(second))
 
     # This model passes on the standard words and makes serious errors in about 1% of others.
     poor = "distill-d3cadccccd30"
     drill_desk = desk("helpdesk_drill")
-    drill_desk.live([705, 706])
     manifest = ModelManifest.model_validate_json(manifest_of.remote(poor))
     drill_desk.know(poor, manifest)
     steps = ReadyMade(drill_desk, trials, holdouts, manifest.digest())
-    note("drill", told(drill_desk.run(drill_desk.freeze("a drill"), steps, ("holdout-2",))))
+    if "drill" not in report:
+        drill_desk.live([705, 706])
+        begun = drill_desk.journal.unfinished("helpdesk_drill")
+        frozen = begun.frozen if begun else drill_desk.freeze("a drill")
+        note("drill", told(drill_desk.run(frozen, steps, ("holdout-2",))))
     path = output / "rollback.json"
     note("rollback", json.loads(path.read_text()) if path.exists() else None)
 
