@@ -162,7 +162,9 @@ def _package(args: argparse.Namespace) -> int:
 
 
 def _affected(args: argparse.Namespace) -> int:
-    if not args.ledger.is_file():
+    shared = args.ledger.startswith(("postgresql://", "postgres://"))
+    # Opening a file that does not exist would create an empty ledger, with nothing affected.
+    if not shared and not Path(args.ledger).is_file():
         raise ContractError("unreadable_file", f"{args.ledger}: no such ledger")
     policy = load_definition(AccessPolicy, args.policy)
     with Ledger(args.ledger) as ledger:
@@ -216,7 +218,7 @@ def _parser() -> argparse.ArgumentParser:
     package.set_defaults(run=_package)
 
     affected = commands.add_parser("affected", help="list everything built on one task's data")
-    affected.add_argument("ledger", type=Path)
+    affected.add_argument("ledger", help="file, or postgresql:// address without a password")
     affected.add_argument("task")
     affected.add_argument("--policy", type=Path, required=True)
     affected.add_argument("--identity", required=True, help="name of an evaluator")

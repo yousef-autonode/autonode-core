@@ -1,14 +1,16 @@
 import json
+import os
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 import pytest
 
 from autonode_core.cli import load_definition
 from autonode_core.contracts import Event, Outcome, Provenance, Task, parse_record
 from autonode_core.policy import AccessPolicy, Identity
-from autonode_core.store import Ledger, Session
+from autonode_core.store import Ledger, Session, prepare_postgres
 from autonode_core.workflows import TaskSpec
 
 EXAMPLES = Path(__file__).parent.parent / "examples" / "helpdesk"
@@ -30,9 +32,34 @@ def spec() -> TaskSpec:
     return load_definition(TaskSpec, EXAMPLES / "task_spec.json")
 
 
-@pytest.fixture
-def ledger() -> Iterator[Ledger]:
-    with Ledger() as opened:
+# The address of a throwaway PostgreSQL server, as its administrator. Without it, the ledger is
+# tested with SQLite only. CI always sets it.
+POSTGRES = os.environ.get("AUTONODE_TEST_POSTGRES")
+SCOPES = ["demo_customer", "other"]
+
+
+def fresh_postgres(scope_ids: list[str], login: str = "autonode_app") -> str:
+    """An empty ledger on the test server, and the address for a login that may use it."""
+    import psycopg
+
+    assert POSTGRES is not None
+    with psycopg.connect(POSTGRES, autocommit=True) as admin:
+        admin.execute("DROP TABLE IF EXISTS records, autonode_logins")
+        if not admin.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (login,)).fetchone():
+            admin.execute(f"CREATE ROLE {login} LOGIN PASSWORD 'test'")
+    prepare_postgres(POSTGRES, login, scope_ids)
+    return as_login(login)
+
+
+def as_login(login: str) -> str:
+    parts = urlsplit(POSTGRES or "")
+    return urlunsplit(parts._replace(netloc=f"{login}:test@{parts.hostname}:{parts.port}"))
+
+
+@pytest.fixture(params=["sqlite", "postgres"] if POSTGRES else ["sqlite"])
+def ledger(request: pytest.FixtureRequest) -> Iterator[Ledger]:
+    place = ":memory:" if request.param == "sqlite" else fresh_postgres(SCOPES)
+    with Ledger(place) as opened:
         yield opened
 
 

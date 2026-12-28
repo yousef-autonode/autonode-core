@@ -1,12 +1,10 @@
 """An append-only store that applies the access policy on every read and write.
 
-This SQLite version serves development and tests. The PostgreSQL version planned for shared
-deployments must pass the same tests and add row-level security.
+It lives in a SQLite file for one machine, or in PostgreSQL for a shared deployment. Both pass the
+same tests. In PostgreSQL the server also checks which customer a login may see.
 """
 
 import json
-import sqlite3
-import threading
 from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
@@ -24,30 +22,9 @@ from autonode_core.contracts.records import (
 )
 from autonode_core.errors import ConflictError, ContractError, PolicyViolation
 from autonode_core.policy.access import AccessPolicy, Identity
+from autonode_core.store.database import Database, open_database
 
 R = TypeVar("R", bound=Record)
-
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS records (
-    position INTEGER PRIMARY KEY AUTOINCREMENT,
-    scope_id TEXT NOT NULL,
-    record_type TEXT NOT NULL,
-    record_id TEXT NOT NULL,
-    retry_key TEXT NOT NULL,
-    content_digest TEXT NOT NULL,
-    task_id TEXT,
-    supersedes TEXT,
-    body TEXT NOT NULL,
-    UNIQUE (scope_id, record_id),
-    UNIQUE (scope_id, record_type, retry_key),
-    UNIQUE (scope_id, supersedes)
-);
-CREATE INDEX IF NOT EXISTS records_by_task ON records (scope_id, record_type, task_id, position);
-CREATE TRIGGER IF NOT EXISTS records_no_update BEFORE UPDATE ON records
-BEGIN SELECT RAISE(ABORT, 'records are append-only'); END;
-CREATE TRIGGER IF NOT EXISTS records_no_delete BEFORE DELETE ON records
-BEGIN SELECT RAISE(ABORT, 'records are append-only'); END;
-"""
 
 
 @dataclass(frozen=True)
@@ -59,14 +36,12 @@ class Stored:
 
 class Ledger:
     def __init__(self, path: str | Path = ":memory:") -> None:
-        self._db = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
-        # The connection is shared, so only one thread may use it at a time.
-        self._lock = threading.RLock()
-        self._db.executescript(_SCHEMA)
+        """path is a file, or the postgresql:// address of a server set up by prepare_postgres."""
+        self._db = open_database(path)
 
     def session(self, policy: AccessPolicy, identity: Identity) -> "Session":
         policy.require_identity(identity)
-        return Session(self._db, self._lock, policy, identity)
+        return Session(self._db, policy, identity)
 
     def close(self) -> None:
         self._db.close()
@@ -88,12 +63,11 @@ class Session:
 
     def __init__(
         self,
-        db: sqlite3.Connection,
-        lock: threading.RLock,
+        db: Database,
         policy: AccessPolicy,
         identity: Identity,
     ) -> None:
-        self._db, self._lock = db, lock
+        self._db = db
         self._policy = policy
         self._identity = identity
         self._scope = policy.scope_id
@@ -101,28 +75,23 @@ class Session:
     def append(self, record: Record, *, dry_run: bool = False) -> Stored:
         """Store a record once. A retry returns the record already stored."""
         self._policy.require_write(self._identity, record)
-        with self._lock:
-            self._db.execute("BEGIN IMMEDIATE")
-            try:
-                stored = self._append(record)
-            except BaseException:
-                self._db.execute("ROLLBACK")
-                raise
-            self._db.execute("ROLLBACK" if dry_run else "COMMIT")
-            return stored
+        with self._db.writing(self._scope, keep=not dry_run):
+            stored = self._append(record)
+        return stored
 
     def _append(self, record: Record) -> Stored:
         existing = self._db.execute(
             "SELECT position, content_digest, body FROM records"
             " WHERE scope_id = ? AND record_type = ? AND retry_key = ?",
             (self._scope, record.record_type, record.retry_key()),
-        ).fetchone()
-        if existing is not None:
-            if existing[1] != record.content_digest():
+        )
+        if existing:
+            position, content_digest, body = existing[0]
+            if content_digest != record.content_digest():
                 raise ConflictError(
                     "retry_conflict", f"this {record.record_type} was already stored differently"
                 )
-            return Stored(_load(existing[2]), existing[0], duplicate=True)
+            return Stored(_load(body), position, duplicate=True)
 
         for record_type, record_id in record.references():
             if self._find(record_id, record_type) is None:
@@ -134,9 +103,10 @@ class Session:
             self._check_evaluation(record)
 
         try:
-            cursor = self._db.execute(
+            rows = self._db.execute(
                 "INSERT INTO records (scope_id, record_type, record_id, retry_key,"
-                " content_digest, task_id, supersedes, body) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                " content_digest, task_id, supersedes, body) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+                " RETURNING position",
                 (
                     self._scope,
                     record.record_type,
@@ -148,10 +118,9 @@ class Session:
                     record.model_dump_json(),
                 ),
             )
-        except sqlite3.IntegrityError:
+        except ConflictError:
             raise ConflictError("duplicate_record_id", record.record_id) from None
-        assert cursor.lastrowid is not None
-        return Stored(record, cursor.lastrowid)
+        return Stored(record, rows[0][0])
 
     def _check_supersedes(self, record: Record) -> None:
         if record.supersedes is None:
@@ -167,8 +136,8 @@ class Session:
         already = self._db.execute(
             "SELECT 1 FROM records WHERE scope_id = ? AND supersedes = ?",
             (self._scope, record.supersedes),
-        ).fetchone()
-        if already is not None:
+        )
+        if already:
             raise ConflictError("already_superseded", record.supersedes)
 
     def _check_snapshot(self, snapshot: Snapshot) -> None:
@@ -209,12 +178,11 @@ class Session:
 
     def all(self, cls: type[R], task_id: str | None = None) -> list[R]:
         """Records of one type that this identity may read, oldest first."""
-        with self._lock:
-            rows = self._db.execute(
-                "SELECT body FROM records WHERE scope_id = ? AND record_type = ?"
-                " AND (? IS NULL OR task_id = ?) ORDER BY position",
-                (self._scope, cls.model_fields["record_type"].default, task_id, task_id),
-            ).fetchall()
+        rows = self._db.execute(
+            "SELECT body FROM records WHERE scope_id = ? AND record_type = ?"
+            " AND (CAST(? AS TEXT) IS NULL OR task_id = ?) ORDER BY position",
+            (self._scope, cls.model_fields["record_type"].default, task_id, task_id),
+        )
         records = [_load(row[0]) for row in rows]
         return [
             r for r in records if isinstance(r, cls) and self._policy.can_read(self._identity, r)
@@ -253,28 +221,28 @@ class Session:
         return snapshot
 
     def _last_position(self) -> int:
-        row = self._db.execute(
+        rows = self._db.execute(
             "SELECT COALESCE(MAX(position), 0) FROM records WHERE scope_id = ?", (self._scope,)
-        ).fetchone()
-        return int(row[0])
+        )
+        return int(rows[0][0])
 
     def _outcome_at(self, task_id: str, cutoff: int) -> Stored | None:
         # Ledger position, not created_at: a backdated correction must not enter an old cutoff.
-        row = self._db.execute(
+        rows = self._db.execute(
             "SELECT position, body FROM records WHERE scope_id = ? AND record_type = 'outcome'"
             " AND task_id = ? AND position <= ? ORDER BY position DESC LIMIT 1",
             (self._scope, task_id, cutoff),
-        ).fetchone()
-        return None if row is None else Stored(_load(row[1]), row[0])
+        )
+        return Stored(_load(rows[0][1]), rows[0][0]) if rows else None
 
     def _find(self, record_id: str, record_type: str | None = None) -> Stored | None:
-        row = self._db.execute(
+        rows = self._db.execute(
             "SELECT position, body, record_type FROM records WHERE scope_id = ? AND record_id = ?",
             (self._scope, record_id),
-        ).fetchone()
-        if row is None or (record_type is not None and row[2] != record_type):
+        )
+        if not rows or (record_type is not None and rows[0][2] != record_type):
             return None
-        return Stored(_load(row[1]), row[0])
+        return Stored(_load(rows[0][1]), rows[0][0])
 
 
 def _load(body: str) -> Record:

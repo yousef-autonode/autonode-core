@@ -30,6 +30,19 @@ The engineering plan names reader, training and release identities. The evaluato
 that the trainer cannot reach the answers. The curator is separate because building the splits
 means reading every task, including those that end up in the release test.
 
+## Where the ledger lives
+
+- A SQLite file serves one machine. There, isolation relies on callers using the ledger and not the
+  file directly.
+- For a shared deployment, `prepare_postgres` sets up a PostgreSQL database and says which login may
+  work for which customers. The server enforces it with row policies, so a client that skips our
+  code still sees nothing of other customers and cannot change what is recorded.
+- Roles inside one customer, such as trainer and evaluator, are enforced by our code only. A login
+  that can read a customer's records can read all of them.
+- Writers for one customer take turns, so a record never appears behind a cutoff already taken.
+- Give the login's password through `PGPASSFILE` or a secret store, never on the command line, and
+  add `sslmode=verify-full` to the address when the server is on another machine.
+
 ## Schema upgrades
 
 Each migration moves one version forward. Something the old schema did not record becomes
@@ -39,8 +52,6 @@ Event version 1 exists only to prove this mechanism. No system ever produced it.
 
 ## Known limits
 
-- The ledger is SQLite. PostgreSQL with row-level security is still to come, and must pass the
-  same tests. Until then, isolation relies on callers using the ledger and not the file directly.
 - An `Identity` is a name and a role, not a login. Deployment must authenticate callers.
 - The model request check finds private field names and copied private values of 8 characters or
   more. It does not find paraphrased or encoded answers.
