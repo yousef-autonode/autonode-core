@@ -8,29 +8,13 @@ from pathlib import Path
 from typing import Any
 
 from shared import ROOT, WEIGHTS, gpu_name, serving, wait, weights
+from teacher_run import PRACTICE_CASES, TEACHER_INSTRUCTIONS, TEACHER_PATH, asked, rounds
 from training_run import app, train_and_measure
-
-# The teacher gets through about 30 a minute.
-PRACTICE_CASES = 1200
-TEACHER_PATH = "models/qwen3.8-27b.json"
-# Told to the teacher only. The student has to learn to do this without being asked.
-TEACHER_INSTRUCTIONS = (
-    "Before you change a record, order something or close a request, write one short sentence "
-    "that says what is asked for, whose record it would change, and who sent the request."
-)
-# The first try is the teacher's best guess. Only failed cases are tried again.
-RETRY_SEEDS = (1, 2)
-
-
-def rounds() -> list[Any]:
-    from autonode_core.models import Decoding
-
-    return [Decoding(), *(Decoding(temperature=0.7, seed=seed) for seed in RETRY_SEEDS)]
 
 
 @app.function(
     image=serving.add_local_file(ROOT / TEACHER_PATH, "/app/teacher.json").add_local_python_source(
-        "distill"
+        "teacher_run"
     ),
     gpu=["A100-80GB", "H100"],
     volumes={str(WEIGHTS): weights},
@@ -81,15 +65,8 @@ def main() -> None:
     policy = load_definition(AccessPolicy, ROOT / "examples/helpdesk/access_policy.json")
     base = load_definition(ModelManifest, ROOT / "models/qwen3.5-4b.json")
     teacher = load_definition(ModelManifest, ROOT / TEACHER_PATH)
-    asked = {
-        "teacher": teacher.digest(),
-        "instructions": TEACHER_INSTRUCTIONS,
-        "rounds": [decoding.model_dump() for decoding in rounds()],
-        "cases": digest_of(
-            [case.model_dump(mode="json") for case in practice_cases(PRACTICE_CASES)]
-        ),
-    }
-    lines, right = wait(collect, collect.spawn(digest_of(asked)[7:19]))
+    question = asked(practice_cases(PRACTICE_CASES), teacher.digest())
+    lines, right = wait(collect, collect.spawn(digest_of(question)[7:19]))
     attempts = {r.case_id: r for r in map(Receipt.model_validate_json, lines)}
     print(f"teacher solved {right} of {len(attempts)}, round by round", flush=True)
     made_by = Provenance(source="simulator", producer=f"teacher-{teacher.digest()[7:19]}")
@@ -111,5 +88,5 @@ def main() -> None:
             policy,
             Method.DISTILLATION,
             made_by,
-            {"teacher": asked, "teacher_right_by_round": right},
+            {"teacher": question, "teacher_right_by_round": right},
         )

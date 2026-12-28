@@ -23,6 +23,11 @@ from autonode_core.training.self_distill import (
 )
 from autonode_core.training.sft import TrainingJob, encode_all, export, renderer, train
 from autonode_core.training.teacher import Corrected, Instructed, saved_attempts, teacher_attempts
+from autonode_core.training.token_distill import (
+    TokenDistillationJob,
+    distill_tokens,
+    vocabulary_problems,
+)
 
 __all__ = [
     "IGNORED",
@@ -36,10 +41,12 @@ __all__ = [
     "RewardWatch",
     "Rollout",
     "SelfDistillationJob",
+    "TokenDistillationJob",
     "TrainingJob",
     "collect",
     "decisions",
     "demonstration",
+    "distill_tokens",
     "encode",
     "encode_all",
     "export",
@@ -52,4 +59,5 @@ __all__ = [
     "self_distill",
     "teacher_attempts",
     "train",
+    "vocabulary_problems",
 ]

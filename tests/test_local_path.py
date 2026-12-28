@@ -5,10 +5,21 @@ from pathlib import Path
 
 import pytest
 
+from autonode_core.errors import ContractError
 from autonode_core.evaluation import grade_all
 from autonode_core.models import Decoding, run_cases
 from autonode_core.models.local import read_calls
-from autonode_core.training import TrainingJob, encode_all, export, train
+from autonode_core.training import (
+    TokenDistillationJob,
+    TrainingJob,
+    decisions,
+    distill_tokens,
+    encode_all,
+    export,
+    renderer,
+    train,
+    vocabulary_problems,
+)
 from autonode_testbench.helpdesk import HELPDESK, generate_cases
 from autonode_testbench.practice import make_demonstrations
 
@@ -64,15 +75,46 @@ def test_a_small_model_learns_and_works_without_a_gpu(ledger, policy, tmp_path: 
     metrics = train(job, manifest, base, examples, tmp_path / "run")
     assert metrics["resumed_from"] is not None
     trained = export(manifest, base, tmp_path / "run/adapter", tmp_path / "new")
-    print(metrics["losses"], metrics["seconds"])
 
     def solved(folder: Path, which) -> int:  # type: ignore[no-untyped-def]
         engine = LocalEngine(folder, which)
         decoding = Decoding(max_tokens=300)
         run = run_cases(HELPDESK.spec(), HELPDESK.simulator(), cases, engine, decoding, parallel=1)
-        for r in run.receipts:
-            print(r.status, [s.action for s in r.steps], r.final_message and r.final_message[:80])
         return sum(s.success for s in grade_all(HELPDESK.grader(), run.receipts))
 
     assert solved(base, manifest) == 0
     assert solved(tmp_path / "new", trained) == len(cases)
+
+    # The trained model now teaches an untrained one, word by word.
+    from transformers import AutoTokenizer
+
+    render = renderer(AutoTokenizer.from_pretrained(base))
+    points = [point for demo in demos for point in decisions(demo, None, render)]
+    lesson = TokenDistillationJob(
+        base=manifest.digest(),
+        teacher=trained.digest(),
+        dataset_id="local",
+        epochs=40,
+        batch_size=len(points),
+        learning_rate=5e-3,
+        max_reply_tokens=40,
+        beta=0,
+        warmup_steps=2,
+    )
+    pair = (manifest, base), (trained, tmp_path / "new")
+    learned = distill_tokens(lesson, *pair, points, tmp_path / "taught")
+    losses = list(learned["losses"].values())
+    print(losses)
+    assert sum(losses[-5:]) < 0.5 * sum(losses[:5])
+    with pytest.raises(ContractError, match="wrong_base"):
+        distill_tokens(lesson, pair[1], pair[0], points, tmp_path / "taught")
+
+
+def test_models_with_other_words_cannot_be_compared_word_by_word() -> None:
+    ours = {"a": 0, "b": 1, "<call>": 2}
+    assert vocabulary_problems(ours, ours, [([0, 1], [0, 1])]) == []
+    # A number that differs but is never used does no harm.
+    assert vocabulary_problems(ours, {**ours, "<call>": 3, "<x>": 2}, [([0], [0])]) == []
+    found = vocabulary_problems(ours, {"a": 0, "b": 1, "<x>": 2}, [([0, 2], [0, 2])])
+    assert found == ["1 numbers stand for different words, such as 2"]
+    assert "split" in vocabulary_problems(ours, ours, [([0], [1, 0])])[0]
