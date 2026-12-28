@@ -207,7 +207,8 @@ def test_a_unit_keeps_its_bundle_and_the_share_is_respected(
 def test_one_critical_error_restores_the_incumbent(releaser: Session, evaluation_id: str) -> None:
     run = make(releaser, evaluation_id, agent=hasty_agent)
     run.rollout.start(approved_by="yousef")
-    run.work(100)
+    # Which cases the candidate gets differs per run, and only a few of them tempt it to err.
+    run.work(400)
     assert run.rollout.decision is ReleaseDecision.ROLLBACK
     receipt = run.rollout.receipt
     assert receipt is not None and "repeated_change" in receipt.reason
