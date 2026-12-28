@@ -130,7 +130,7 @@ def rollout_in_steps(releaser: Session, evaluation_id: str) -> tuple[Rollout, li
     return made, now
 
 
-def work_on(rollout: Rollout, seed: int, count: int = 300) -> tuple[set[str], set[str]]:
+def work_on(rollout: Rollout, seed: int, count: int = 800) -> tuple[set[str], set[str]]:
     """The units each bundle got."""
     mine: tuple[set[str], set[str]] = (set(), set())
     for number in range(count):
@@ -145,7 +145,7 @@ def work_on(rollout: Rollout, seed: int, count: int = 300) -> tuple[set[str], se
 def test_a_rollout_widens_only_after_new_outcomes(releaser: Session, evaluation_id: str) -> None:
     rollout, now = rollout_in_steps(releaser, evaluation_id)
     _, few = work_on(rollout, 1)
-    assert 15 < len(few) < 60
+    assert 45 < len(few) < 120
     now[0] = 3000
     assert rollout.check() is ReleaseDecision.STAGE
     # Those already with the candidate stay there. Old outcomes do not count for the new share.
@@ -153,7 +153,7 @@ def test_a_rollout_widens_only_after_new_outcomes(releaser: Session, evaluation_
     now[0] = 6000
     assert rollout.check() is ReleaseDecision.STAGE
     _, more = work_on(rollout, 2)
-    assert 110 < len(more) < 190
+    assert 320 < len(more) < 480
     assert rollout.check() is ReleaseDecision.PROMOTE
     assert [r.reason for r in releaser.all(Release)][:2] == ["10% of the work", "50% of the work"]
 
