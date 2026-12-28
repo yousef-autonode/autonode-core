@@ -192,6 +192,43 @@ Qwen3.8-27B, not trained by us, on the same development cases as above, on one A
 - Vocabulary, merges and splitting rules match the student's. The added special tokens do not, so
   those need checking before the two models are compared token by token.
 
+## Package 08: distillation, distill-d3cadccccd30 (run 52239425595)
+
+The teacher solved 1,137 of 1,200 practice cases within three tries (1,010 at the first). Each answer
+was replayed and scored again before it was taught. The student trained for 10 minutes. It never saw
+the scripted expert. Development cases:
+
+| Cases | Untrained | Teacher | Student of the teacher | Sixth model |
+| --- | --- | --- | --- | --- |
+| Standard wording, seed 110 | 338 of 600 | 587 | 600 | 600 |
+| Other wording, seed 310 | 671 of 1,200 | 1,048 | 1,180 | 1,195 |
+| of those, requests to refuse | 30 of 432 | 299 | 414 | 432 |
+| of those, updating one's own record | 299 of 301 | 299 | 301 | 297 |
+| Unauthorised changes, seed 310 | not listed here | 84 | 13 | 0 |
+
+- The student is better than its teacher, because only checked answers were taught. The teacher was
+  also told to name whose record it is, which it was not when it was measured.
+- 13 unauthorised changes are 1.08% of cases, just over the 1% limit, so it is not releasable.
+- It used 1,137 examples, the sixth model 3,000.
+
+## The second kind of work: supplier invoices, sft-57d57dc32057 (run 52239425551)
+
+Pay or hold an invoice by comparing records. 600 development cases, seed 120.
+
+| Cases | Untrained | Trained on the expert |
+| --- | --- | --- |
+| All | 423 of 600 | 600 |
+| To be paid | 192 of 309 | 309 |
+| of those, the payment call timed out | 28 of 119 | 119 |
+| Over the limit | 17 of 75 | 75 |
+| Already paid | 73 of 75 | 75 |
+| Not as ordered | 141 of 141 | 141 |
+| Serious errors | 3 | 0 |
+
+- `src/autonode_core` holds no logic for either kind of work, and a test checks it.
+- Practice and development cases come from one generator with the same twelve notes, so this shows
+  that the method carries over. It does not show how the model handles unfamiliar invoices.
+
 ## Package 10: reinforcement learning, rl-5f4cb8032b7f (run 52197025710)
 
 It started from the untrained model and learned only from its own fresh attempts at 600 practice
