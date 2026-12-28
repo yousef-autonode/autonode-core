@@ -346,3 +346,27 @@ best with 167; the best the model wrote itself solved 163. The best one was then
 - An earlier run (52258027316) hit its 80-minute limit before the proof. The model now writes all its
   options at once.
 
+## Package 13: the full cycle on real GPUs (runs 52271333857 and 52327416926)
+
+At full size, on simulated work. The first run reached its 5.5-hour limit and the second carried on
+from its files.
+
+| Step | What happened |
+| --- | --- |
+| Live work | 44% of cases missed, against 5% expected, so a cycle started |
+| The process was killed while it trained | a new one found the running job and carried on; no job ran twice |
+| Three candidates trained | 1,162, then 1,175, then 1,193 of 1,200 in other wording; the last was chosen |
+| Sealed test | passed: 600 of 600 standard (untrained 320), 594 of 600 other wording (untrained 330) |
+| First release | withdrawn, only 87 of 300 outcomes within the hour |
+| Second release of the same model, after 600 of 600 on new sealed cases (untrained 326) | withdrawn after an unauthorised change, on a request about a colleague's phone number |
+| A weaker model let through on purpose (600 of 600 on its test) | released, then withdrawn after an unauthorised change; back in 0.2 seconds |
+| Stop from another process | the next cycle refused to start |
+
+- **No real model has gone through a full automatic release.** The old model stayed in use, so the
+  check that a second cycle finds nothing to do did not run either.
+- The first release was slow because the serving job allowed one machine for all models and kept
+  swapping them. It now allows two. The mistake was in the job, not in the engine.
+- After that fix, the job was changed by hand to offer the same model again on another sealed set.
+  The cycle did not decide that itself.
+- The test allows serious errors in up to 1% of cases, but a release allows none in 300. So a model
+  that errs in about 0.5% of cases passes the test and is then usually withdrawn.

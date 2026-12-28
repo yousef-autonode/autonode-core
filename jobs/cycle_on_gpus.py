@@ -174,74 +174,104 @@ class Modal:
         return {key: claims.get(f"ran/{self._run}/{key}", 0) for key in dict.fromkeys(self.keys)}
 
 
-def run(small: bool) -> None:
-    """Notice a problem, train, survive a crash, release. Then find nothing to do. Then let a poor
-    model through the test on purpose, and see it withdrawn.
+class Test:
+    """The helpdesk under the rules of the one test that Yousef allowed, and what it found so far.
 
     If output/ holds the files of a run that was cut off, this one carries on from there.
     """
+
+    def __init__(self, small: bool, folder: str = "") -> None:
+        import json
+        from datetime import UTC, datetime
+
+        from autonode_core.cli import load_definition
+        from autonode_core.contracts import Split
+        from autonode_core.models import ModelManifest
+        from autonode_core.policy import AcceptancePolicy, AccessPolicy, Automation
+        from autonode_core.selection import TrialPolicy
+        from autonode_testbench.full_cycle import Scale
+
+        self.output = ROOT / "output" / folder
+        self.output.mkdir(parents=True, exist_ok=True)
+        self.access = load_definition(AccessPolicy, ROOT / "examples/helpdesk/access_policy.json")
+        # Yousef allowed automatic release and rollback on 2026-12-28, for this one test on
+        # simulated work. The approved policy file itself still allows neither.
+        self.marks = load_definition(
+            AcceptancePolicy, ROOT / "examples/helpdesk/acceptance_policy.json"
+        ).model_copy(
+            update={
+                "allowed_automation": frozenset({Automation.PROMOTE, Automation.ROLLBACK}),
+                "automatic_release_evidence": frozenset({Split.RELEASE}),
+                **({"minimum_cases": 40} if small else {}),
+            }
+        )
+        self.base = load_definition(ModelManifest, ROOT / "models/qwen3.5-4b.json")
+        self.scale = (
+            Scale(cases_per_period=50, practice=80, traffic=40, minimum_outcomes=40, measured=40)
+            if small
+            else Scale()
+        )
+        self.trials = TrialPolicy(
+            efforts=(0.3, 1), compute_per_trial=2700, total_compute=9000, keep=1
+        )
+        self.holdouts = {
+            "holdout-1": ("holdout-1-standard", "holdout-1-reworded"),
+            "holdout-2": ("holdout-2-standard",),
+            "holdout-3": ("holdout-3-standard",),
+        }
+        self.platform = Modal(f"{datetime.now(UTC):%Y%m%d%H%M%S}")
+        self.summary = self.output / "summary.json"
+        found = self.summary.exists()
+        self.report: dict[str, Any] = json.loads(self.summary.read_text()) if found else {}
+        if self.report:
+            print("carrying on after", list(self.report), flush=True)
+        self.report |= {"small": small, "marks": self.marks.digest()}
+
+    def desk(self, workflow: str) -> Any:
+        from autonode_testbench.full_cycle import Files, Helpdesk
+
+        return Helpdesk(
+            Files(self.output),
+            self.platform,
+            self.access,
+            self.marks,
+            self.base,
+            {"vllm": "0.35.0"},
+            workflow,
+            self.scale,
+        )
+
+    def note(self, name: str, value: Any) -> None:
+        import json
+
+        self.report[name] = value
+        print(name, value, flush=True)
+        self.summary.write_text(json.dumps(self.report, indent=2, default=str))
+
+
+def told(cycle: Any) -> dict[str, Any]:
+    return {"ending": cycle.ending, "reason": cycle.reason}
+
+
+def run(small: bool) -> None:
+    """Notice a problem, train, survive a crash, release. Then find nothing to do. Then let a poor
+    model through the test on purpose, and see it withdrawn."""
     import json
     import subprocess
     import sys
-    from datetime import UTC, datetime
 
-    from autonode_core.cli import load_definition
     from autonode_core.continual import Selected
-    from autonode_core.contracts import Release, Split
+    from autonode_core.contracts import Release
     from autonode_core.errors import PolicyViolation
     from autonode_core.models import ModelManifest
-    from autonode_core.policy import AcceptancePolicy, AccessPolicy, Automation
-    from autonode_core.selection import TrialPolicy
-    from autonode_testbench.full_cycle import Files, Helpdesk, ReadyMade, Scale, Steps
+    from autonode_testbench.full_cycle import ReadyMade, Steps
 
-    output = ROOT / "output"
-    output.mkdir(exist_ok=True)
-    access = load_definition(AccessPolicy, ROOT / "examples/helpdesk/access_policy.json")
-    # Yousef allowed automatic release and rollback on 2026-12-28, for this one test on simulated
-    # work. The approved policy file itself still allows neither.
-    marks = load_definition(
-        AcceptancePolicy, ROOT / "examples/helpdesk/acceptance_policy.json"
-    ).model_copy(
-        update={
-            "allowed_automation": frozenset({Automation.PROMOTE, Automation.ROLLBACK}),
-            "automatic_release_evidence": frozenset({Split.RELEASE}),
-            **({"minimum_cases": 40} if small else {}),
-        }
-    )
-    base = load_definition(ModelManifest, ROOT / "models/qwen3.5-4b.json")
-    scale = (
-        Scale(cases_per_period=50, practice=80, traffic=40, minimum_outcomes=40, measured=40)
-        if small
-        else Scale()
-    )
-    trials = TrialPolicy(efforts=(0.3, 1), compute_per_trial=2700, total_compute=9000, keep=1)
-    holdouts = {
-        "holdout-1": ("holdout-1-standard", "holdout-1-reworded"),
-        "holdout-2": ("holdout-2-standard",),
-        "holdout-3": ("holdout-3-standard",),
-    }
-    platform = Modal(f"{datetime.now(UTC):%Y%m%d%H%M%S}")
-    path = output / "summary.json"
-    report: dict[str, Any] = json.loads(path.read_text()) if path.exists() else {}
-    if report:
-        print("carrying on after", list(report), flush=True)
-    report |= {"small": small, "marks": marks.digest()}
-
-    def desk(workflow: str) -> Any:
-        files = Files(output)
-        environment = {"vllm": "0.35.0"}
-        return Helpdesk(files, platform, access, marks, base, environment, workflow, scale)
-
-    def note(name: str, value: Any) -> None:
-        report[name] = value
-        print(name, value, flush=True)
-        (output / "summary.json").write_text(json.dumps(report, indent=2, default=str))
-
-    def told(cycle: Any) -> dict[str, Any]:
-        return {"ending": cycle.ending, "reason": cycle.reason}
+    test = Test(small)
+    output, platform, report = test.output, test.platform, test.report
+    desk, note, trials, holdouts = test.desk, test.note, test.trials, test.holdouts
 
     main_desk = desk("helpdesk")
-    if (output / "summary.json").exists():
+    if test.summary.exists():
         print("to do again:", main_desk.book.forget(platform.lost), flush=True)
     if "noticed" not in report:
         main_desk.live([701, 702])
@@ -321,3 +351,43 @@ def run(small: bool) -> None:
     for name, one in (("helpdesk", main_desk), ("drill", drill_desk)):
         releases = one.session("releaser").all(Release)
         note(f"releases_{name}", [(r.decision, r.mode, r.reason) for r in releases])
+
+
+def release_best(name: str, small: bool = False) -> None:
+    """Take a model that made no serious error so far through one cycle, and then find nothing to
+    do. The untrained model's results on the sealed cases come from the earlier run in output/.
+    """
+    import shutil
+
+    from autonode_core.contracts import Release
+    from autonode_core.models import ModelManifest
+    from autonode_testbench.full_cycle import ReadyMade, Steps
+
+    earlier = ROOT / "output" / "jobs.sqlite"
+    test = Test(small, "best")
+    if earlier.exists() and not (test.output / "jobs.sqlite").exists():
+        shutil.copy(earlier, test.output)
+    desk = test.desk("helpdesk")
+    print("to do again:", desk.book.forget(test.platform.lost), flush=True)
+    manifest = ModelManifest.model_validate_json(manifest_of.remote(name))
+    desk.know(name, manifest)
+
+    def cycle(name: str, seeds: list[int], steps: Any, holdout: str) -> None:
+        if name in test.report:
+            return
+        begun = desk.journal.unfinished("helpdesk")
+        if begun is None:
+            desk.live(seeds)
+            test.note(f"{name}_noticed", [found.reason for found in desk.look().triggers])
+        frozen = begun.frozen if begun else desk.freeze("a planned check")
+        test.note(name, told(desk.run(frozen, steps, (holdout,))))
+        test.note(f"in_use_after_{name}", desk.in_use() != desk.original)
+
+    why = "the best model so far"
+    best = ReadyMade(desk, test.trials, test.holdouts, manifest.digest(), why)
+    cycle("release", [711, 712], best, "holdout-3")
+    if desk.in_use() != desk.original:
+        steps = Steps(desk, test.trials, test.holdouts)
+        cycle("check", [713, 714], steps, "holdout-2")
+    releases = desk.session("releaser").all(Release)
+    test.note("releases", [(r.decision, r.mode, r.reason) for r in releases])
