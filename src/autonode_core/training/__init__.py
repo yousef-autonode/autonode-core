@@ -6,6 +6,15 @@ from autonode_core.training.demonstrations import (
     encode,
     segments,
 )
+from autonode_core.training.reinforce import ReinforcementJob, reinforce
+from autonode_core.training.rollouts import (
+    Codec,
+    RewardWatch,
+    Rollout,
+    collect,
+    outcome_reward,
+    require_fresh,
+)
 from autonode_core.training.self_distill import (
     Decision,
     SelfDistillationJob,
@@ -17,19 +26,27 @@ from autonode_core.training.teacher import Corrected, Instructed, teacher_attemp
 
 __all__ = [
     "IGNORED",
+    "Codec",
     "Corrected",
     "Decision",
     "Demonstration",
     "Encoded",
     "Instructed",
+    "ReinforcementJob",
+    "RewardWatch",
+    "Rollout",
     "SelfDistillationJob",
     "TrainingJob",
+    "collect",
     "decisions",
     "demonstration",
     "encode",
     "encode_all",
     "export",
+    "outcome_reward",
+    "reinforce",
     "renderer",
+    "require_fresh",
     "segments",
     "self_distill",
     "teacher_attempts",

@@ -1,0 +1,257 @@
+"""Fresh attempts for reinforcement learning, kept as the exact tokens the model saw and wrote.
+
+They run through the same runner, agent and grader as every other attempt.
+"""
+
+import threading
+from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from typing import Any
+
+from autonode_core.environments import AttemptStatus, Case, Limits, Receipt, Simulator, run_attempt
+from autonode_core.errors import ContractError
+from autonode_core.evaluation import CaseScore, Grader
+from autonode_core.models.agent import ModelAgent
+from autonode_core.models.engine import Decoding, Generation, Message
+from autonode_core.training.demonstrations import Render, Tokenize, template_messages
+from autonode_core.workflows import TaskSpec
+
+# Prompts as tokens, to each reply's tokens and the log probability of every one of them.
+Sample = Callable[[list[list[int]]], list[tuple[list[int], list[float]]]]
+# What the model wrote, to the text and tool calls the server would have reported.
+Parse = Callable[[str, list[dict[str, Any]]], tuple[str, list[tuple[str, str]]]]
+
+
+@dataclass(frozen=True)
+class Codec:
+    """The model's text format, exactly as it is when serving."""
+
+    render: Render
+    tokenize: Tokenize
+    decode: Callable[[list[int]], str]
+    parse: Parse
+    end_of_turn: str
+
+
+@dataclass(frozen=True)
+class Rollout:
+    receipt: Receipt
+    score: CaseScore
+    # Training steps done by the model that acted.
+    policy_step: int
+    prompt_ids: list[int]
+    completion_ids: list[int]
+    # One per completion token. Zero where the environment wrote the token.
+    logprobs: list[float]
+    # 1 where the model wrote the token, 0 where the environment did.
+    written: list[int]
+    # Turns where the server would have shown the model's own words in another layout.
+    rewritten_turns: int
+
+
+class Together:
+    """Lets attempts on separate threads share one call to the model.
+
+    serve() runs where it is called and makes every call there, because a model on a GPU may not
+    be used from several threads. It waits until all attempts still running have asked.
+    """
+
+    def __init__(self, sample: Sample, running: int) -> None:
+        self._sample, self._running = sample, running
+        self._changed = threading.Condition()
+        self._asked: list[tuple[list[int], list[Any]]] = []
+
+    def ask(self, prompt: list[int]) -> tuple[list[int], list[float]]:
+        answer: list[Any] = []
+        with self._changed:
+            self._asked.append((prompt, answer))
+            self._changed.notify_all()
+            while not answer:
+                self._changed.wait()
+        if isinstance(answer[0], BaseException):
+            raise answer[0]
+        ids, logprobs = answer[0]
+        return ids, logprobs
+
+    def leave(self) -> None:
+        with self._changed:
+            self._running -= 1
+            self._changed.notify_all()
+
+    def serve(self) -> None:
+        while True:
+            with self._changed:
+                while len(self._asked) < self._running:
+                    self._changed.wait()
+                if not self._running:
+                    return
+                asked, self._asked = self._asked, []
+            try:
+                replies: Sequence[Any] = self._sample([prompt for prompt, _ in asked])
+                if len(replies) != len(asked):
+                    raise ContractError("missing_replies", f"{len(replies)} of {len(asked)}")
+            except Exception as failure:
+                replies = [failure] * len(asked)
+            with self._changed:
+                for (_, answer), reply in zip(asked, replies, strict=True):
+                    answer.append(reply)
+                self._changed.notify_all()
+
+
+@dataclass
+class _TokenEngine:
+    """The model's side of one attempt. It keeps one unbroken run of tokens."""
+
+    codec: Codec
+    together: Together
+    prompt_ids: list[int] = field(default_factory=list)
+    completion_ids: list[int] = field(default_factory=list)
+    logprobs: list[float] = field(default_factory=list)
+    written: list[int] = field(default_factory=list)
+    rewritten_turns: int = 0
+
+    def generate(
+        self, messages: list[Message], tools: list[dict[str, Any]], decoding: Decoding
+    ) -> Generation:
+        shown = self.codec.render(template_messages(messages), tools, True)
+        if not self.prompt_ids:
+            self.prompt_ids = self.codec.tokenize(shown)
+        else:
+            so_far = self.codec.decode(self.prompt_ids + self.completion_ids)
+            if not shown.startswith(so_far):
+                self.rewritten_turns += 1
+            # Only the environment's words are new. The model's own tokens stay as it wrote them.
+            # The text ends with the model's turn, then the tool result's turn.
+            end = self.codec.end_of_turn
+            result_end = shown.rfind(end)
+            added = self.codec.tokenize(shown[shown.rfind(end, 0, result_end) + len(end) :])
+            self._extend(added, [0.0] * len(added), 0)
+        ids, logprobs = self.together.ask(self.prompt_ids + self.completion_ids)
+        if len(ids) != len(logprobs) or not ids:
+            raise ContractError("bad_reply", "every token needs a log probability")
+        self._extend(ids, logprobs, 1)
+        raw = self.codec.decode(ids)
+        finished = raw.endswith(self.codec.end_of_turn)
+        text, calls = self.codec.parse(raw.removesuffix(self.codec.end_of_turn), tools)
+        # A reply cut off by the limit cannot be continued as the same conversation.
+        calls = calls if finished else []
+        reason = "tool_calls" if calls else "stop" if finished else "length"
+        return Generation(text, tuple(calls), reason, len(self.prompt_ids), len(ids), 0.0)
+
+    def _extend(self, ids: list[int], logprobs: list[float], by_model: int) -> None:
+        self.completion_ids += ids
+        self.logprobs += logprobs
+        self.written += [by_model] * len(ids)
+
+
+def collect(
+    spec: TaskSpec,
+    simulator: Simulator,
+    grader: Grader,
+    cases: Sequence[Case],
+    sample: Sample,
+    codec: Codec,
+    policy_step: int,
+    limits: Limits | None = None,
+) -> list[Rollout]:
+    """One attempt per entry in cases. List a case several times to compare attempts at it."""
+    together = Together(sample, len(cases))
+
+    def attempt(case: Case) -> Rollout:
+        engine = _TokenEngine(codec, together)
+        try:
+            result = run_attempt(spec, simulator, case, ModelAgent(engine, Decoding()), limits)
+        finally:
+            together.leave()
+        if result.status is AttemptStatus.AGENT_ERROR:
+            raise ContractError("attempt_failed", f"{case.case_id}: {result.error}")
+        return Rollout(
+            receipt=result.receipt,
+            score=grader.grade(result.receipt),
+            policy_step=policy_step,
+            prompt_ids=engine.prompt_ids,
+            completion_ids=engine.completion_ids,
+            logprobs=engine.logprobs,
+            written=engine.written,
+            rewritten_turns=engine.rewritten_turns,
+        )
+
+    if not cases:
+        return []
+    with ThreadPoolExecutor(len(cases)) as pool:
+        pending = [pool.submit(attempt, case) for case in cases]
+        together.serve()
+        return [future.result() for future in pending]
+
+
+def require_fresh(rollouts: Sequence[Rollout], current_step: int, max_lag: int = 0) -> None:
+    """Refuse to learn from attempts made by an older model than allowed, or by a later one."""
+    for rollout in rollouts:
+        lag = current_step - rollout.policy_step
+        if not 0 <= lag <= max_lag:
+            raise ContractError(
+                "stale_batch", f"made at step {rollout.policy_step}, training is at {current_step}"
+            )
+
+
+def outcome_reward(score: CaseScore) -> float:
+    """Pays only for a verified result. A serious error costs more than doing nothing."""
+    if score.errors:
+        return -1.0
+    return 1.0 if score.success else 0.0
+
+
+@dataclass
+class RewardWatch:
+    """Stops training when verified results get worse, whatever the reward says."""
+
+    window: int = 10
+    max_drop: float = 0.1
+    history: list[dict[str, float]] = field(default_factory=list)
+
+    def add(self, rollouts: Sequence[Rollout], rewards: Sequence[float]) -> dict[str, float]:
+        count = len(rollouts)
+        by_case: dict[str, set[float]] = {}
+        for rollout, reward in zip(rollouts, rewards, strict=True):
+            by_case.setdefault(rollout.receipt.case_id, set()).add(reward)
+        latest = {
+            "reward": sum(rewards) / count,
+            "success": sum(r.score.success and not r.score.errors for r in rollouts) / count,
+            "serious_errors": sum(bool(r.score.errors) for r in rollouts) / count,
+            "invalid": sum(r.score.invalid for r in rollouts) / count,
+            # A case where every attempt earned the same teaches nothing.
+            "groups_without_signal": sum(len(v) == 1 for v in by_case.values()) / len(by_case),
+            "reply_tokens": sum(sum(r.written) for r in rollouts) / count,
+            "rewritten_turns": sum(r.rewritten_turns for r in rollouts) / count,
+        }
+        self.history.append(latest)
+        self._check()
+        return latest
+
+    def _check(self) -> None:
+        if len(self.history) < 2 * self.window:
+            return
+        first, last = (
+            self._mean(self.history[: self.window]),
+            self._mean(self.history[-self.window :]),
+        )
+        change = {name: last[name] - first[name] for name in first}
+        worse = [
+            name
+            for name, drop in (
+                ("success", -change["success"]),
+                ("invalid", change["invalid"]),
+                ("serious_errors", change["serious_errors"]),
+            )
+            if drop > self.max_drop
+        ]
+        if worse:
+            how = ", ".join(f"{name} {first[name]:.2f} to {last[name]:.2f}" for name in worse)
+            raise ContractError(
+                "reward_not_trusted",
+                f"reward went from {first['reward']:.2f} to {last['reward']:.2f} but {how}",
+            )
+
+    def _mean(self, steps: list[dict[str, float]]) -> dict[str, float]:
+        return {name: sum(step[name] for step in steps) / len(steps) for name in steps[0]}

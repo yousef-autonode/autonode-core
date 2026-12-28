@@ -4,9 +4,10 @@ import json
 import subprocess
 import time
 import urllib.request
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 from autonode_core.models.engine import ChatServer, EngineError
 from autonode_core.models.manifest import AdapterManifest, ModelManifest, require_compatible
@@ -17,6 +18,25 @@ START_SECONDS = 900
 # trial this more than halved the reply time and changed no answer.
 DRAFT_HEAD = "draft-head.safetensors"
 DRAFT_TOKENS = 3
+TOOL_PARSER = "qwen3_coder"
+
+
+def tool_call_parser(
+    tokenizer: Any,
+) -> Callable[[str, list[dict[str, Any]]], tuple[str, list[tuple[str, str]]]]:
+    """Reads the model's text with the very parser the server uses."""
+    from vllm.entrypoints.openai.chat_completion.protocol import ChatCompletionRequest
+    from vllm.tool_parsers import ToolParserManager
+
+    parser = ToolParserManager.get_tool_parser(TOOL_PARSER)
+
+    def parse(text: str, tools: list[dict[str, Any]]) -> tuple[str, list[tuple[str, str]]]:
+        request = ChatCompletionRequest(model="m", messages=[], tools=tools)
+        found = parser(tokenizer, request.tools).extract_tool_calls(text, request)
+        calls = [(c.function.name, c.function.arguments) for c in found.tool_calls]
+        return found.content or "", calls
+
+    return parse
 
 
 @contextmanager
@@ -33,7 +53,7 @@ def serve(
     command = ["vllm", "serve", str(folder), "--served-model-name", "model", "--port", str(PORT)]
     command += ["--dtype", manifest.precision, "--max-model-len", str(max_length)]
     command += ["--language-model-only"]
-    command += ["--enable-auto-tool-choice", "--tool-call-parser", "qwen3_coder", *options]
+    command += ["--enable-auto-tool-choice", "--tool-call-parser", TOOL_PARSER, *options]
     if adapters:
         for adapter, place in adapters.values():
             require_compatible(manifest, adapter)

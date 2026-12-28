@@ -27,17 +27,18 @@ def with_engine(image: modal.Image) -> modal.Image:
 
 python = modal.Image.debian_slim(python_version="3.12")
 serving = with_engine(python.pip_install("vllm==0.35.0", "pydantic>=2.11,<3"))
-training = with_engine(
-    python.pip_install(
-        "torch==2.14.0",
-        "transformers==5.25.1",
-        "trl==1.20.0",
-        "peft==0.22.0",
-        "accelerate==1.16.0",
-        "datasets==5.2.0",
-        "pydantic>=2.11,<3",
-    )
+TRAINING_PACKAGES = (
+    "torch==2.14.0",
+    "transformers==5.25.1",
+    "trl==1.20.0",
+    "peft==0.22.0",
+    "accelerate==1.16.0",
+    "datasets==5.2.0",
+    "pydantic>=2.11,<3",
 )
+training = with_engine(python.pip_install(*TRAINING_PACKAGES))
+# Reinforcement learning also has to write new attempts while it trains.
+training_and_serving = with_engine(python.pip_install(*TRAINING_PACKAGES, "vllm==0.35.0"))
 
 
 TRAINING_GPUS = ["A100", "A10"]
