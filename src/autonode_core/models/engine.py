@@ -5,7 +5,7 @@ import json
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -58,7 +58,10 @@ class ChatServer:
         model: str,
         stop_token_ids: tuple[int, ...] = (),
         timeout_seconds: float = 120,
+        headers: Callable[[], Mapping[str, str]] = dict,
     ) -> None:
+        """headers is asked before every request, for example for an attempt's model_headers."""
+        self._headers = headers
         self._base = base_url.rstrip("/")
         self._model = model
         self._stop = list(stop_token_ids)
@@ -66,7 +69,7 @@ class ChatServer:
 
     def for_model(self, name: str) -> "ChatServer":
         """The same server answering as another model it has loaded, such as an adapter."""
-        return ChatServer(self._base, name, tuple(self._stop), self._timeout)
+        return ChatServer(self._base, name, tuple(self._stop), self._timeout, self._headers)
 
     def _body(
         self, messages: list[Message], tools: list[dict[str, Any]], decoding: Decoding
@@ -93,7 +96,9 @@ class ChatServer:
 
     def _open(self, path: str, body: dict[str, Any]) -> http.client.HTTPResponse:
         request = urllib.request.Request(
-            self._base + path, json.dumps(body).encode(), {"Content-Type": "application/json"}
+            self._base + path,
+            json.dumps(body).encode(),
+            {"Content-Type": "application/json", **self._headers()},
         )
         response = urllib.request.urlopen(request, timeout=self._timeout)
         return cast(http.client.HTTPResponse, response)

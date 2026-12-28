@@ -47,15 +47,20 @@ def demonstration(spec: TaskSpec, row: Row) -> Demonstration:
     messages = opening_messages(task, cast(dict[str, JsonValue], row.fields["inputs"]))
     calls = 0
     said = ""  # text written before a tool call belongs to the same turn as the call
+    waiting = False
     for step in cast(list[dict[str, Any]], row.fields["steps"]):
         match step["kind"]:
             case "tool_call":
+                if waiting:
+                    raise ContractError("calls_at_once", f"{row.row_id} runs tools side by side")
+                waiting = True
                 calls += 1
                 messages.append(
                     call_message(f"call_{calls}", step["tool_name"], step["tool_args"], said)
                 )
                 said = ""
             case "tool_result":
+                waiting = False
                 result = ToolResult(status=step["status"], result=step.get("result"))
                 messages.append(result_message(f"call_{calls}", result))
             case "model_response":

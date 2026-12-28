@@ -9,7 +9,14 @@ from pydantic import JsonValue
 
 from autonode_core.capture.trajectory import Trajectory, reconstruct
 from autonode_core.contracts.base import Contract, Identifier, digest_of
-from autonode_core.contracts.records import DatasetVersion, Provenance, Record, Split
+from autonode_core.contracts.records import (
+    DatasetVersion,
+    Event,
+    EventKind,
+    Provenance,
+    Record,
+    Split,
+)
 from autonode_core.data.splits import SplitPlan, group_families
 from autonode_core.errors import ContractError, PolicyViolation
 from autonode_core.policy.access import Role, Use
@@ -111,6 +118,9 @@ def build_datasets(
         trajectory = reconstruct(session, task_id)
         if trajectory.problems:
             excluded[task_id] = trajectory.problems[0].split(": ")[-1]
+        elif any(e.kind is EventKind.HANDOFF for e in _last_try(trajectory)):
+            # Its steps are spread over conversations that no single model saw as one.
+            excluded[task_id] = "several conversations"
         else:
             kept[task_id] = trajectory
 
@@ -160,12 +170,16 @@ def build_datasets(
     return Built(datasets, excluded)
 
 
+def _last_try(trajectory: Trajectory) -> tuple[Event, ...]:
+    return max(trajectory.tries.values(), key=lambda events: events[-1].occurred_at)
+
+
 def _row(session: Session, trajectory: Trajectory, family: str) -> Row:
     """Holds only the fields the policy allows for training."""
     policy, identity = session.policy, session.identity
     outcome = trajectory.outcome
     assert outcome is not None
-    last_attempt = max(trajectory.attempts.values(), key=lambda events: events[-1].occurred_at)
+    last_attempt = _last_try(trajectory)
     steps: list[JsonValue] = []
     for event in last_attempt:
         allowed = policy.fields_for(identity, event, Use.TRAIN)

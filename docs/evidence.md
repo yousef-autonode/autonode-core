@@ -14,6 +14,16 @@
 - `record` only adds to a bounded queue in memory. `flush` writes, outside the live path.
 - If the store is down and the queue fills, events are dropped and counted. The gap keeps that
   attempt out of training.
+- For a live system there are three parts. `Observer` sits in the customer's application and
+  records tasks, tools, subagents and edited conversations. `Gateway` sits before the model server
+  and records each request and reply. `Collector` carries both to the ledger from a background
+  thread, through a file that survives an outage or a restart.
+- The observer reserves the event numbers for each model request and the gateway uses them, so a
+  request that never reached the gateway leaves a visible gap.
+- Only fields the access policy allows are recorded, credentials are cut out, and a model's hidden
+  reasoning is never copied. What was withheld, dropped or refused is counted.
+- `reconcile_outcomes` brings in results and later corrections and names the work that was missed.
+  `check_actions` compares recorded changes with the source system's own log.
 - An attempt with a missing event, no recorded end, an unanswered tool call, no outcome or a
   revocation is not used for training.
 
@@ -34,6 +44,12 @@
 
 ## Known limits
 
+- Live capture has run only against a small service of our own, not a customer's system. The plan
+  does not accept that as proof.
+- A task that used subagents or an edited conversation is recorded but not yet used for training.
+  Neither is one whose tools ran side by side.
+- The observer is a Python library. Token ids are not recorded for streamed replies.
+- Trace ids are passed on in OpenTelemetry's format, but existing traces are not read.
 - The recorder's queue is in memory. If the process stops before `flush`, those events are lost
   and the attempt is excluded.
 - Duplicate matching ignores case, punctuation and spacing. It does not find paraphrases.

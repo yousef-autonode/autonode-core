@@ -2,7 +2,6 @@
 
 import json
 import os
-import re
 import shutil
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -17,6 +16,7 @@ from autonode_core.contracts.records import DatasetVersion, Event, Outcome, Priv
 from autonode_core.errors import ContractError, PolicyViolation
 from autonode_core.models.manifest import file_digest
 from autonode_core.policy.access import AccessPolicy, FieldPath, Use
+from autonode_core.policy.secrets import SECRETS
 from autonode_core.release.bundle import Bundle, verify_bundle
 from autonode_core.workflows import TaskSpec
 
@@ -40,11 +40,6 @@ class Kind(StrEnum):
 # Without these nobody can check the release or run it again.
 REQUIRED = (Kind.ACCEPTANCE_POLICY, Kind.EVALUATION, Kind.RUNTIME_LOCK, Kind.REFERENCES)
 
-_SECRETS = re.compile(
-    r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\bAKIA[0-9A-Z]{16}\b|\bhf_[A-Za-z0-9]{30,}"
-    r"|\bgh[pousr]_[A-Za-z0-9]{30,}|\bgithub_pat_\w{30,}|\ba[ks]-[A-Za-z0-9]{20,}"
-    r"|\bsk-[A-Za-z0-9_-]{20,}|\bxox[abp]-[A-Za-z0-9-]{10,}"
-)
 # Customer records travel separately, if at all.
 _RECORDS = {
     cls.model_fields["record_type"].default
@@ -198,7 +193,7 @@ def _check(
     if denied:
         raise PolicyViolation("missing_permission", f"{document.path}: {', '.join(denied)}")
     # Never repeat what was found, only where.
-    if _SECRETS.search(document.text):
+    if SECRETS.search(document.text):
         raise PolicyViolation("credential_found", document.path)
     for value in _objects(document.text):
         if value.get("record_type") in _RECORDS:
