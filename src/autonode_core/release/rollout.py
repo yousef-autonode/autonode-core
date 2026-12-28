@@ -5,9 +5,10 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any
+from itertools import pairwise
+from typing import Annotated, Any, Self
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from autonode_core.contracts import Evaluation, Provenance, Release, ReleaseDecision, ReleaseMode
 from autonode_core.contracts.base import Contract, Digest, Identifier, Name
@@ -24,6 +25,8 @@ class RolloutPolicy(Contract):
 
     # The share of units, such as customers' cases, that the candidate handles.
     share: float = Field(gt=0, le=0.5)
+    # Larger shares to go through before the promotion. Each needs its own outcomes and time.
+    then: tuple[Annotated[float, Field(gt=0, lt=1)], ...] = ()
     # Units with a known outcome before the candidate may be promoted.
     minimum_outcomes: int = Field(ge=1)
     # Without enough outcomes by then, the incumbent stays.
@@ -34,6 +37,13 @@ class RolloutPolicy(Contract):
     latency_replies: int = Field(default=20, ge=20)
     maximum_latency_ms: float = Field(gt=0)
     maximum_recovery_seconds: float = Field(gt=0)
+
+    @model_validator(mode="after")
+    def _shares_rise(self) -> Self:
+        shares = (self.share, *self.then)
+        if any(after <= before for before, after in pairwise(shares)):
+            raise ValueError("each share must be larger than the one before")
+        return self
 
 
 class Served(Contract):
@@ -96,6 +106,9 @@ class Rollout:
         self._seen = _Seen()
         self._lock = threading.RLock()
         self._started: float | None = None
+        self._share, self._wider = policy.share, list(policy.then)
+        # Outcomes that were known when the current share began.
+        self._before = 0
         self._approved_by: str | None = None
         self.decision: ReleaseDecision | None = None
         self.receipt: RollbackReceipt | None = None
@@ -117,7 +130,7 @@ class Rollout:
             if reason is not None:
                 raise PolicyViolation("objection", reason)
             self._approved_by = approved_by
-            self._record(ReleaseDecision.STAGE, "limited share of the work")
+            self._record(ReleaseDecision.STAGE, f"{self._share:.0%} of the work")
             self._started = self._clock()
 
     def _require_accepted(self) -> None:
@@ -137,7 +150,8 @@ class Rollout:
             raise PolicyViolation("not_accepted", "the candidate did not meet the pass marks")
 
     def bundle_for(self, unit: str) -> str:
-        """The same unit always gets the same bundle, until a rollback."""
+        """The same unit gets the same bundle until the share grows or the rollout ends. Changing
+        halfway is safe, because every request carries the whole conversation."""
         # No lock: work for the incumbent must never wait for a rollback to finish.
         decision = self.decision
         if decision is ReleaseDecision.PROMOTE:
@@ -146,7 +160,7 @@ class Rollout:
             return self.incumbent
         drawn = hashlib.sha256(f"{self.candidate}/{unit}".encode()).digest()
         share = int.from_bytes(drawn[:8], "big") / 2**64
-        return self.candidate if share < self._policy.share else self.incumbent
+        return self.candidate if share < self._share else self.incumbent
 
     def engine_for(self, unit: str) -> Engine:
         return _Routed(self, unit)
@@ -171,10 +185,15 @@ class Rollout:
                 self._roll_back(reason)
                 return self.decision
             known, replies = len(self._seen.outcomes), len(self._seen.latencies_ms)
-            if known >= self._policy.minimum_outcomes and replies >= self._policy.latency_replies:
+            enough = known - self._before >= self._policy.minimum_outcomes
+            if enough and replies >= self._policy.latency_replies and self._wider:
+                self._share, self._before = self._wider.pop(0), known
+                self._started = self._clock()
+                self._record(ReleaseDecision.STAGE, f"{self._share:.0%} of the work")
+            elif enough and replies >= self._policy.latency_replies:
                 self._record(ReleaseDecision.PROMOTE, f"{known} outcomes without a critical error")
             elif self._clock() - self._started > self._policy.maximum_wait_seconds:
-                self._roll_back(f"only {known} outcomes in the time allowed")
+                self._roll_back(f"only {known - self._before} outcomes in the time allowed")
             return self.decision
 
     def generate(

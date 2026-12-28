@@ -1,6 +1,5 @@
 """Known questions with the tested model's answers, to show that a copy behaves the same."""
 
-import json
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -9,7 +8,7 @@ from pydantic import Field, JsonValue
 
 from autonode_core.contracts.base import Contract
 from autonode_core.errors import ContractError
-from autonode_core.models.engine import Decoding, Engine, Message
+from autonode_core.models.engine import Decoding, Engine, Message, meaning
 
 
 class Reference(Contract):
@@ -67,17 +66,6 @@ def check_references(engine: Engine, references: Sequence[Reference], decoding: 
     for known in references:
         reply = engine.generate(known.messages, known.tools, decoding)
         prompts += reply.prompt_tokens == known.prompt_tokens
-        calls += _meaning(reply.calls) == _meaning(known.calls)
+        calls += meaning(reply.calls) == meaning(known.calls)
         texts += reply.text == known.text
     return Parity(len(references), prompts, calls, texts)
-
-
-def _meaning(calls: tuple[tuple[str, str], ...]) -> list[tuple[str, Any]]:
-    """Spacing and the order of arguments do not matter. Broken JSON is compared as text."""
-    found = []
-    for name, arguments in calls:
-        try:
-            found.append((name, json.loads(arguments)))
-        except ValueError:
-            found.append((name, arguments))
-    return found

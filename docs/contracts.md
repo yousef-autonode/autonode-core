@@ -74,7 +74,11 @@ Event version 1 exists only to prove this mechanism. No system ever produced it.
 - Going back does not undo what the withdrawn model already did. The receipt lists the work it had
   started.
 - `in_use` reads the serving bundle from the ledger without changing anything.
-- Not built yet: shadow runs on live inputs, several expansion steps, and routing across machines.
+- `Shadow` lets a candidate answer copies of live requests before a rollout. Its answers are never
+  used and no tool runs. It reports speed, failures, invalid actions and how often the choice was the
+  same, and keeps the differences for a replay or a person to judge.
+- `RolloutPolicy.then` widens a rollout in steps. Each step needs its own outcomes.
+- Not built yet: routing across machines.
 
 ## Choosing a training method
 

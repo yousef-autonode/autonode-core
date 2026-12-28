@@ -7,13 +7,18 @@ from autonode_core.release.rollout import (
     in_use,
     recover,
 )
+from autonode_core.release.shadow import Difference, Shadow, ShadowPolicy, ShadowReport
 
 __all__ = [
     "Bundle",
+    "Difference",
     "RollbackReceipt",
     "Rollout",
     "RolloutPolicy",
     "Served",
+    "Shadow",
+    "ShadowPolicy",
+    "ShadowReport",
     "in_use",
     "recover",
     "verify_bundle",

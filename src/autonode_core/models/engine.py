@@ -43,6 +43,17 @@ class Generation:
     latency_ms: float
 
 
+def meaning(calls: tuple[tuple[str, str], ...]) -> list[tuple[str, Any]]:
+    """Spacing and the order of arguments do not matter. Broken JSON is compared as text."""
+    found = []
+    for name, arguments in calls:
+        try:
+            found.append((name, json.loads(arguments)))
+        except ValueError:
+            found.append((name, arguments))
+    return found
+
+
 class Engine(Protocol):
     def generate(
         self, messages: list[Message], tools: list[dict[str, Any]], decoding: Decoding
