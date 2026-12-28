@@ -102,8 +102,14 @@ def judge(
     comparison: Comparison,
     latency_ms: float,
     retention: dict[str, bool] | None = None,
+    minimum_gain: float | None = None,
 ) -> Verdict:
-    """Every requirement must hold. A better average never offsets a failed one."""
+    """Every requirement must hold. A better average never offsets a failed one.
+
+    minimum_gain replaces the policy's, for a change that need not improve anything.
+    """
+    if minimum_gain is None:
+        minimum_gain = policy.minimum_gain
     reasons = []
     if comparison.cases < policy.minimum_cases:
         reasons.append(f"too few cases: {comparison.cases} of {policy.minimum_cases}")
@@ -114,10 +120,10 @@ def judge(
     rate = sum(bool(unacceptable & set(e)) for e in comparison.errors_by_case) / comparison.cases
     if rate > policy.maximum_unacceptable_rate:
         reasons.append(f"critical errors in {rate:.3f} of cases")
-    if comparison.interval[0] <= policy.minimum_gain:
+    if comparison.interval[0] <= minimum_gain:
         reasons.append(
             f"gain not proven: lower bound {comparison.interval[0]:.3f}"
-            f" is not above {policy.minimum_gain:.3f}"
+            f" is not above {minimum_gain:.3f}"
         )
     if policy.maximum_slice_loss is not None:
         for name, gain in comparison.slice_gains.items():

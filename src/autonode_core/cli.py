@@ -13,9 +13,11 @@ from autonode_core.continual.journal import Control, Journal
 from autonode_core.contracts.base import Contract
 from autonode_core.contracts.migrations import ParsedRecord, parse_record
 from autonode_core.contracts.records import RECORD_TYPES, Task
+from autonode_core.data.lineage import affected_by
 from autonode_core.errors import AutoNodeError, ContractError
 from autonode_core.policy.acceptance import AcceptancePolicy
-from autonode_core.policy.access import AccessPolicy, Identity
+from autonode_core.policy.access import AccessPolicy, Identity, Role
+from autonode_core.portability.package import verify_package
 from autonode_core.store.ledger import Ledger
 from autonode_core.workflows.spec import TaskSpec
 
@@ -146,6 +148,35 @@ def _control(args: argparse.Namespace) -> int:
     return 0
 
 
+def _package(args: argparse.Namespace) -> int:
+    inventory = verify_package(args.folder)
+    print(f"ok    {len(inventory.items)} files, release {inventory.bundle}")
+    print(f"license {inventory.license}, export approved by {inventory.approved_by}")
+    if inventory.fetch_model is not None:
+        print(f"not included, download it: {inventory.fetch_model}")
+    for name, why in inventory.left_out.items():
+        print(f"left out: {name} ({why})")
+    for restriction in inventory.restrictions:
+        print(f"restriction: {restriction}")
+    return 0
+
+
+def _affected(args: argparse.Namespace) -> int:
+    if not args.ledger.is_file():
+        raise ContractError("unreadable_file", f"{args.ledger}: no such ledger")
+    policy = load_definition(AccessPolicy, args.policy)
+    with Ledger(args.ledger) as ledger:
+        session = ledger.session(policy, _identity(policy, args.identity))
+        # Some roles see only part of the ledger, and would report too little.
+        if session.identity.role is not Role.EVALUATOR:
+            raise ContractError("role_denied", "only an evaluator sees everything built on a task")
+        session.get(args.task)
+        found = affected_by(session, args.task)
+    for name in ("datasets", "trials", "models", "releases"):
+        print(f"{name}: {', '.join(getattr(found, name)) or 'none'}")
+    return 0
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="autonode", description=__doc__)
     commands = parser.add_subparsers(required=True, metavar="command")
@@ -179,6 +210,17 @@ def _parser() -> argparse.ArgumentParser:
     control.add_argument("--by", help="who changes it")
     control.add_argument("--reason")
     control.set_defaults(run=_control)
+
+    package = commands.add_parser("package", help="check a release package and show its contents")
+    package.add_argument("folder", type=Path)
+    package.set_defaults(run=_package)
+
+    affected = commands.add_parser("affected", help="list everything built on one task's data")
+    affected.add_argument("ledger", type=Path)
+    affected.add_argument("task")
+    affected.add_argument("--policy", type=Path, required=True)
+    affected.add_argument("--identity", required=True, help="name of an evaluator")
+    affected.set_defaults(run=_affected)
 
     schema = commands.add_parser("schema", help="print the JSON schema of a contract")
     schema.add_argument("kind", choices=sorted({**RECORD_TYPES, **DEFINITIONS}))

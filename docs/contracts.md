@@ -98,3 +98,22 @@ Event version 1 exists only to prove this mechanism. No system ever produced it.
   them every cycle pauses before the release. The tests use a copy that allows both.
 - Not built yet: the connection between the cycle and the GPU jobs, and building `Window` from the
   ledger. The full drill in `tests/test_continual.py` uses a scripted stand-in for training.
+
+## Handing a release to a customer
+
+- A package holds the release, its evidence, the runtime lock, reference answers and instructions.
+  It is built only from what a person's export terms allow, and copies weights only if the licence
+  is on their list. Otherwise it says which model to download.
+- Text files with credentials, customer records or private fields stop the build. The search knows
+  common credential formats and the private field names in the access policy. It does not
+  recognise a customer's data in free text, so whoever adds such a file must declare its fields.
+- `autonode package <folder>` checks that exactly the listed files are there, unchanged. The
+  inventory is not signed, so send its digest separately.
+- `restore` checks a package on the machine that will run it, without a network. Then
+  `check_references` compares the model's answers with those of the tested one. Prompt lengths must
+  match exactly.
+- A newer foundation model replaces a release only if it loses no more than the customer accepts
+  and meets every other requirement. If it does that untrained, it is used untrained.
+- `autonode affected` lists everything built on one task, for a deletion request.
+- Not proven yet: restoring a real model on a clean GPU machine, a disconnected installation, and
+  the comparison with a second foundation model. Those need GPU time.
