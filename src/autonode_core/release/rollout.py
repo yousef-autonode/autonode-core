@@ -79,6 +79,7 @@ class Rollout:
         policy: RolloutPolicy,
         log: Callable[[Served], None],
         clock: Callable[[], float] = time.monotonic,
+        objection: Callable[[], str | None] = lambda: None,
     ) -> None:
         for bundle, _ in (incumbent, candidate):
             if bundle.scope_id != acceptance.scope_id:
@@ -90,6 +91,8 @@ class Rollout:
         self._bundle = candidate[0]
         self._session, self._acceptance, self._policy = session, acceptance, policy
         self._log, self._clock = log, clock
+        # Asked before starting and before promoting. A reason, such as an emergency stop, ends it.
+        self._objection = objection
         self._seen = _Seen()
         self._lock = threading.RLock()
         self._started: float | None = None
@@ -110,6 +113,9 @@ class Rollout:
             past = [r for r in self._session.all(Release) if r.model == self.candidate]
             if any(r.decision is ReleaseDecision.ROLLBACK for r in past):
                 raise PolicyViolation("quarantined", "this bundle was withdrawn before")
+            reason = self._objection()
+            if reason is not None:
+                raise PolicyViolation("objection", reason)
             self._approved_by = approved_by
             self._record(ReleaseDecision.STAGE, "limited share of the work")
             self._started = self._clock()
@@ -159,6 +165,10 @@ class Rollout:
         """Promote, go back or keep waiting. Call it regularly."""
         with self._lock:
             if self.decision is not ReleaseDecision.STAGE or self._started is None:
+                return self.decision
+            reason = self._objection()
+            if reason is not None:
+                self._roll_back(reason)
                 return self.decision
             known, replies = len(self._seen.outcomes), len(self._seen.latencies_ms)
             if known >= self._policy.minimum_outcomes and replies >= self._policy.latency_replies:
@@ -253,24 +263,29 @@ class _Routed:
         return self._rollout.generate(self._unit, messages, tools, decoding)
 
 
+def in_use(session: Session, original: str) -> str:
+    """The bundle that handles the work, or most of it during a rollout.
+
+    original is the bundle in use before any release was recorded.
+    """
+    serving = original
+    for release in session.all(Release):
+        match release.decision:
+            case ReleaseDecision.STAGE | ReleaseDecision.ROLLBACK:
+                serving = release.previous_model
+            case ReleaseDecision.PROMOTE:
+                serving = release.model
+    return serving
+
+
 def recover(session: Session, acceptance: AcceptancePolicy, original: str) -> str:
     """The bundle to serve after a restart, from the ledger alone.
 
     A rollout that was cut short is withdrawn: what it had seen so far went with the process.
     """
-    serving = original
-    staged: Release | None = None
-    for release in session.all(Release):
-        staged = None
-        match release.decision:
-            case ReleaseDecision.STAGE:
-                staged = release
-                serving = release.previous_model
-            case ReleaseDecision.PROMOTE:
-                serving = release.model
-            case ReleaseDecision.ROLLBACK:
-                serving = release.previous_model
-    if staged is not None:
+    releases = session.all(Release)
+    if releases and releases[-1].decision is ReleaseDecision.STAGE:
+        staged = releases[-1]
         reason = "the rollout was interrupted"
         session.append(
             _release(
@@ -283,7 +298,7 @@ def recover(session: Session, acceptance: AcceptancePolicy, original: str) -> st
                 staged.approved_by,
             )
         )
-    return serving
+    return in_use(session, original)
 
 
 def _release(

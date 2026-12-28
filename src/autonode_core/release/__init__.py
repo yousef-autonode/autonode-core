@@ -4,6 +4,7 @@ from autonode_core.release.rollout import (
     Rollout,
     RolloutPolicy,
     Served,
+    in_use,
     recover,
 )
 
@@ -13,6 +14,7 @@ __all__ = [
     "Rollout",
     "RolloutPolicy",
     "Served",
+    "in_use",
     "recover",
     "verify_bundle",
 ]

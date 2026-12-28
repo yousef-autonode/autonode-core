@@ -22,7 +22,7 @@
 | --- | --- | --- |
 | reader | tasks, events, outcomes, revocations | private evidence, training and release records |
 | curator | snapshots, datasets | private evidence, trials, evaluations, releases |
-| trainer | trials | tasks, events, outcomes, private evidence, release and retention data, releases |
+| trainer | trials, selections | tasks, events, outcomes, private evidence, release and retention data, releases |
 | evaluator | private evidence, evaluations | nothing |
 | releaser | releases | tasks, events, outcomes, private evidence, snapshots |
 
@@ -59,6 +59,7 @@ Event version 1 exists only to prove this mechanism. No system ever produced it.
   restart of the process restores the incumbent. A withdrawn bundle cannot be rolled out again.
 - Going back does not undo what the withdrawn model already did. The receipt lists the work it had
   started.
+- `in_use` reads the serving bundle from the ledger without changing anything.
 - Not built yet: shadow runs on live inputs, several expansion steps, and routing across machines.
 
 ## Choosing a training method
@@ -74,3 +75,26 @@ Event version 1 exists only to prove this mechanism. No system ever produced it.
 - Keeping the current model is a valid decision, and is recorded like any other.
 - Not built yet: searching settings within a method (the plan names Optuna), and learning from past
   choices. `assess` compares the selector with simpler rules, but that needs several workflows.
+
+## Automatic training cycles
+
+- A cycle starts only for a problem that lasts several periods and has no other explanation: missing
+  telemetry, an outage, a changed task definition, untrusted input or too few known outcomes.
+- Everything a cycle depends on is fixed when it starts. The same content is the same cycle, so a
+  repeated trigger does nothing. One cycle runs at a time for each workflow.
+- Each step's result is written to disk before the next one starts. After a crash the next process
+  carries on. A step gets a key, and called again with it must pick up the job it started. The
+  journal cannot enforce that for an outside service, so each connection to one must be tested.
+- A cycle ends in promote, retain, quarantine, pause or rollback. It pauses for a person when the
+  cause lies outside the model, grading is uncertain, a policy changed or the authority is missing.
+- `autonode control <journal> <workflow> --set stopped --by <name> --reason <why>` works from any
+  process. It ends the open cycle, withdraws a rollout in progress and prevents new cycles. It does
+  not undo a promotion that is already complete.
+- A cycle needs new known outcomes since the last one, and its own sealed cases. When those run out,
+  it pauses.
+- The journal and its lock are files on one machine. Several machines need Temporal, which the plan
+  names, or a shared database.
+- The approved helpdesk pass marks allow neither automatic promotion nor automatic rollback, so on
+  them every cycle pauses before the release. The tests use a copy that allows both.
+- Not built yet: the connection between the cycle and the GPU jobs, and building `Window` from the
+  ledger. The full drill in `tests/test_continual.py` uses a scripted stand-in for training.

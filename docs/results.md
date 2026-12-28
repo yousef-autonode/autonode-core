@@ -226,3 +226,19 @@ expert's answer. Development cases:
 - Training ran out of time after two hours and 628 of about 2,060 steps. TRL's default writes eight
   replies to a single prompt per step, so each step covered one decision, not eight. That is
   fixed, vLLM now writes the replies, and a run that is out of time saves what it has learned.
+
+## Package 11: the selector on real training results (run 52235953462)
+
+It chose between the models already trained, from their stored receipts on the 1,800 development
+cases, scored again. Cases that share a sentence were resampled together.
+
+| Situation | Chosen | Proven gain | Training time |
+| --- | --- | --- | --- |
+| Everything available | supervised (sixth model) | at least 34 points | 19 minutes |
+| No example answers | reinforcement learning | at least 33 points | about 2 hours |
+
+- Both models met every requirement. Their proven gains are 1.5 points apart, just more than the
+  1 point treated as a tie, so the gain decided and the training time did not.
+- The teacher and self-distillation were excluded, because neither had a finished result.
+- The sixth model came after five earlier rounds. Their time is not counted, which flatters it.
+- This is one workflow. Whether the selector chooses well on new ones is not known yet.

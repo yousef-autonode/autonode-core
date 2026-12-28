@@ -1,0 +1,229 @@
+"""One full training cycle without a person, inside limits that a person approved beforehand."""
+
+from collections.abc import Callable
+from typing import Protocol, TypeVar
+
+from pydantic import Field
+
+from autonode_core.continual.journal import Control, Cycle, Ending, Frozen, Journal, Pace
+from autonode_core.contracts import ReleaseDecision, Split
+from autonode_core.contracts.base import Contract, Digest, Identifier, Name
+from autonode_core.errors import PolicyViolation
+from autonode_core.policy.acceptance import AcceptancePolicy, Automation
+from autonode_core.selection.diagnose import NextStep
+
+R = TypeVar("R", bound=Contract)
+
+
+class AutonomyPolicy(Contract):
+    """What a person allows cycles to do on their own."""
+
+    workflow: Name
+    pace: Pace
+    maximum_compute: float = Field(gt=0)
+    maximum_attempts: int = Field(default=3, ge=1)
+    # Sealed case sets, each opened for one cycle.
+    holdouts: tuple[Identifier, ...]
+    approved_by: Identifier
+
+
+class Curated(Contract):
+    dataset_id: Identifier
+
+
+class Diagnosed(Contract):
+    next_step: NextStep
+    reason: str
+
+
+class Selected(Contract):
+    # None means that no candidate was worth testing.
+    candidate: Digest | None
+    compute: float = Field(ge=0)
+    reason: str
+
+
+class Tested(Contract):
+    # None means the graders disagree or could not decide.
+    accepted: bool | None
+    evaluation_id: Identifier
+    reason: str
+
+
+class Released(Contract):
+    decision: ReleaseDecision
+    reason: str
+
+
+# Gives a reason to stop, or None.
+Guard = Callable[[], str | None]
+
+
+class Work(Protocol):
+    """Does the steps. Called again with the same key after a crash, a step must pick up the job
+    it started under that key, not start a second one."""
+
+    def parent(self) -> str: ...
+
+    def policies(self) -> dict[str, str]: ...
+
+    def curate(self, key: str, frozen: Frozen) -> Curated: ...
+
+    def diagnose(self, key: str, data: Curated) -> Diagnosed: ...
+
+    def select(self, key: str, data: Curated, maximum_compute: float) -> Selected: ...
+
+    def test(self, key: str, candidate: str, holdout: str) -> Tested: ...
+
+    def release(self, key: str, candidate: str, tested: Tested, guard: Guard) -> Released: ...
+
+
+class _End(Exception):
+    def __init__(self, ending: Ending, reason: str) -> None:
+        super().__init__(reason)
+        self.ending, self.reason = ending, reason
+
+
+class _Held(Exception):
+    """Suspended or stopped. The journal already says what happens to the cycle."""
+
+
+def run_cycle(
+    journal: Journal,
+    frozen: Frozen,
+    work: Work,
+    policy: AutonomyPolicy,
+    acceptance: AcceptancePolicy,
+    wait: Callable[[int], None] = lambda attempt: None,
+) -> Cycle:
+    """Run this cycle to its end, or carry on where it was. An open cycle means it is suspended.
+
+    wait is called before another attempt at a failed step.
+    """
+    if frozen.workflow != policy.workflow:
+        raise PolicyViolation("wrong_workflow", f"the approval is for {policy.workflow}")
+    with journal.only_runner(frozen.workflow):
+        cycle = journal.open(frozen, policy.pace)
+        if cycle.ending is not None:
+            return cycle
+        try:
+            _Run(journal, frozen, work, policy, acceptance, wait).steps()
+        except PolicyViolation as refused:
+            return journal.end(frozen.cycle_id, Ending.PAUSE, f"not allowed: {refused}")
+        except _End as end:
+            return journal.end(frozen.cycle_id, end.ending, end.reason)
+        except _Held:
+            held = journal.find(frozen.cycle_id)
+            assert held is not None
+            return held
+        raise AssertionError("every path ends the cycle")
+
+
+class _Run:
+    def __init__(
+        self,
+        journal: Journal,
+        frozen: Frozen,
+        work: Work,
+        policy: AutonomyPolicy,
+        acceptance: AcceptancePolicy,
+        wait: Callable[[int], None],
+    ) -> None:
+        self._journal, self._frozen, self._work = journal, frozen, work
+        self._policy, self._acceptance, self._wait = policy, acceptance, wait
+        self._id = frozen.cycle_id
+
+    def steps(self) -> None:
+        work = self._work
+        data = self._step("curate", Curated, lambda key: work.curate(key, self._frozen))
+        found = self._step("diagnose", Diagnosed, lambda key: work.diagnose(key, data))
+        if found.next_step is NextStep.NOTHING:
+            raise _End(Ending.RETAIN, found.reason)
+        if found.next_step is not NextStep.TRAIN:
+            # Repairs outside the model are for people to make.
+            raise _End(Ending.PAUSE, f"{found.next_step}: {found.reason}")
+
+        limit = self._policy.maximum_compute
+        chosen = self._step("select", Selected, lambda key: work.select(key, data, limit))
+        if chosen.compute > limit:
+            raise _End(Ending.PAUSE, f"used {chosen.compute:g} of {limit:g} compute")
+        if chosen.candidate is None:
+            raise _End(Ending.RETAIN, chosen.reason)
+        candidate = chosen.candidate
+
+        holdout = self._journal.take_holdout(self._id, self._policy.holdouts)
+        if holdout is None:
+            raise _End(Ending.PAUSE, "every sealed case set has been used")
+        tested = self._step("test", Tested, lambda key: work.test(key, candidate, holdout))
+        if tested.accepted is None:
+            raise _End(Ending.PAUSE, f"grading is uncertain: {tested.reason}")
+        if not tested.accepted:
+            raise _End(Ending.QUARANTINE, tested.reason)
+
+        self._acceptance.require_automatic(Automation.ROLLBACK, frozenset())
+        self._acceptance.require_automatic(Automation.PROMOTE, frozenset({Split.RELEASE}))
+        released = self._step(
+            "release", Released, lambda key: work.release(key, candidate, tested, self._objection)
+        )
+        ending = {
+            ReleaseDecision.PROMOTE: Ending.PROMOTE,
+            ReleaseDecision.ROLLBACK: Ending.ROLLBACK,
+            ReleaseDecision.RETAIN: Ending.RETAIN,
+        }.get(released.decision, Ending.PAUSE)
+        raise _End(ending, released.reason)
+
+    def _objection(self) -> str | None:
+        """Asked by a rollout before it starts and before it promotes."""
+        state = self._journal.control(self._frozen.workflow)
+        if state is Control.STOPPED:
+            return "an emergency stop"
+        cycle = self._journal.find(self._id)
+        if cycle is None or cycle.ending is not None:
+            # Stopped and resumed since: this cycle must not come back to life.
+            return "the cycle was stopped"
+        if self._work.policies() != self._frozen.policies:
+            return "a policy changed"
+        if self._work.parent() != self._frozen.parent:
+            return "another release came first"
+        return None
+
+    def _step(
+        self,
+        name: str,
+        result_type: type[R],
+        do: Callable[[str], R],
+    ) -> R:
+        """Run a step once. What it returned is kept, and used again after a restart."""
+        saved = self._journal.result(self._id, name)
+        if saved is not None:
+            return result_type.model_validate_json(saved)
+        problem = "the process stopped"
+        tried = 0
+        while True:
+            self._require_running()
+            if tried:
+                self._wait(tried)
+                self._require_running()
+            try:
+                if not self._journal.attempt(self._id, name, self._policy.maximum_attempts):
+                    raise _End(Ending.PAUSE, f"{name} failed too often, last: {problem}")
+                result = do(f"{self._id}/{name}")
+            except PolicyViolation as refused:
+                raise _End(Ending.PAUSE, f"{name} is not allowed: {refused}") from refused
+            except _End:
+                raise
+            except Exception as error:
+                tried += 1
+                problem = f"{type(error).__name__}: {error}"
+                continue
+            self._journal.save(self._id, name, result.model_dump_json())
+            return result
+
+    def _require_running(self) -> None:
+        cycle = self._journal.find(self._id)
+        if cycle is None or cycle.ending is not None:
+            raise _Held
+        if self._journal.control(self._frozen.workflow) is not Control.RUNNING:
+            raise _Held
+        if self._work.policies() != self._frozen.policies:
+            raise _End(Ending.PAUSE, "a policy changed during the cycle")

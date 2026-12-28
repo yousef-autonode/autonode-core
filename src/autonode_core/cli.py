@@ -1,4 +1,4 @@
-"""Command line for checking definitions and records. Nothing here writes to a ledger."""
+"""Command line for checking definitions and records, and for stopping automatic training."""
 
 import argparse
 import json
@@ -9,6 +9,7 @@ from typing import Any, TypeVar
 
 from pydantic import ValidationError
 
+from autonode_core.continual.journal import Control, Journal
 from autonode_core.contracts.base import Contract
 from autonode_core.contracts.migrations import ParsedRecord, parse_record
 from autonode_core.contracts.records import RECORD_TYPES, Task
@@ -124,6 +125,27 @@ def _schema(args: argparse.Namespace) -> int:
     return 0
 
 
+def _control(args: argparse.Namespace) -> int:
+    # Opening a path that does not exist would create an empty journal, and stop nothing.
+    if not args.journal.is_file():
+        raise ContractError("unreadable_file", f"{args.journal}: no such journal")
+    journal = Journal(args.journal)
+    try:
+        if args.state is not None:
+            if not (args.by and args.reason):
+                raise ContractError("missing_name", "say who changes it with --by, and --reason")
+            journal.set_control(args.workflow, Control(args.state), args.by, args.reason)
+        print(f"{args.workflow}: {journal.control(args.workflow)}")
+        history = journal.history(args.workflow)
+        if not history:
+            print("  no cycle has this name yet, so check the spelling")
+        for cycle in history[-5:]:
+            print(f"  {cycle.cycle_id[7:19]}  {cycle.ending or 'open'}  {cycle.reason or ''}")
+    finally:
+        journal.close()
+    return 0
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="autonode", description=__doc__)
     commands = parser.add_subparsers(required=True, metavar="command")
@@ -147,6 +169,16 @@ def _parser() -> argparse.ArgumentParser:
     public_view = commands.add_parser("public-view", help="print what the model may see")
     public_view.add_argument("spec", type=Path)
     public_view.set_defaults(run=_public_view)
+
+    control = commands.add_parser(
+        "control", help="show, stop, suspend or resume automatic training of a workflow"
+    )
+    control.add_argument("journal", type=Path)
+    control.add_argument("workflow")
+    control.add_argument("--set", dest="state", choices=[state.value for state in Control])
+    control.add_argument("--by", help="who changes it")
+    control.add_argument("--reason")
+    control.set_defaults(run=_control)
 
     schema = commands.add_parser("schema", help="print the JSON schema of a contract")
     schema.add_argument("kind", choices=sorted({**RECORD_TYPES, **DEFINITIONS}))
