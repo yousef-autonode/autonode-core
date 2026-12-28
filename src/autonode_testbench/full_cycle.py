@@ -86,6 +86,7 @@ SETS = {
     "holdout-1-standard": CaseSet(510, lambda: STANDARD),
     "holdout-1-reworded": CaseSet(610, development),
     "holdout-2-standard": CaseSet(511, lambda: STANDARD),
+    "holdout-3-standard": CaseSet(512, lambda: STANDARD),
 }
 VALIDATION = ("validation-standard", "validation-reworded")
 
@@ -597,20 +598,23 @@ class Steps:
 
 
 class ReadyMade(Steps):
-    """Offers a model that exists already, to see what happens when a poor one gets through."""
+    """Offers a model that exists already, such as a poor one to see what happens if it gets
+    through."""
 
-    def __init__(self, desk: Helpdesk, trials: TrialPolicy, sets: Any, candidate: str) -> None:
+    def __init__(
+        self, desk: Helpdesk, trials: TrialPolicy, sets: Any, candidate: str, why: str = "a drill"
+    ) -> None:
         super().__init__(desk, trials, sets)
-        self._candidate = candidate
+        self._candidate, self._why = candidate, why
 
     def curate(self, key: str, frozen: Frozen) -> Curated:
         return Curated(dataset_id="none")
 
     def diagnose(self, key: str, data: Curated) -> Diagnosed:
-        return Diagnosed(next_step=NextStep.TRAIN, reason="a drill")
+        return Diagnosed(next_step=NextStep.TRAIN, reason=self._why)
 
     def select(self, key: str, data: Curated, maximum_compute: float) -> Selected:
-        return Selected(candidate=self._candidate, compute=0, reason="chosen for the drill")
+        return Selected(candidate=self._candidate, compute=0, reason=self._why)
 
 
 class _Trainer:

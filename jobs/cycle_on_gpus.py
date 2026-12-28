@@ -77,7 +77,8 @@ def measure_once(key: str, model: str, sets: tuple[str, ...], count: int | None)
     timeout=15 * 60,
     startup_timeout=20 * 60,
     scaledown_window=120,
-    max_containers=1,
+    # Shared by all models: with 1, two models beside each other are swapped all the time.
+    max_containers=2,
 )
 @modal.concurrent(max_inputs=32)
 class InUse:
@@ -142,6 +143,15 @@ class Modal:
         print("found again:", call_id, flush=True)
         return modal.FunctionCall.from_id(call_id)
 
+    def lost(self, call_id: str) -> bool:
+        """The jobs of a run that was cut off are cancelled with it."""
+        try:
+            modal.FunctionCall.from_id(call_id).get(timeout=60)
+        except Exception as error:
+            print(f"{call_id} has no result: {error!r}"[:300], flush=True)
+            return True
+        return False
+
     def wait(self, call: Any) -> Any:
         if self.die_at and self.keys and self.keys[-1].startswith(self.die_at):
             self.die_at = None
@@ -176,6 +186,7 @@ def run(small: bool) -> None:
     from datetime import UTC, datetime
 
     from autonode_core.cli import load_definition
+    from autonode_core.continual import Selected
     from autonode_core.contracts import Release, Split
     from autonode_core.errors import PolicyViolation
     from autonode_core.models import ModelManifest
@@ -207,6 +218,7 @@ def run(small: bool) -> None:
     holdouts = {
         "holdout-1": ("holdout-1-standard", "holdout-1-reworded"),
         "holdout-2": ("holdout-2-standard",),
+        "holdout-3": ("holdout-3-standard",),
     }
     platform = Modal(f"{datetime.now(UTC):%Y%m%d%H%M%S}")
     path = output / "summary.json"
@@ -229,6 +241,8 @@ def run(small: bool) -> None:
         return {"ending": cycle.ending, "reason": cycle.reason}
 
     main_desk = desk("helpdesk")
+    if (output / "summary.json").exists():
+        print("to do again:", main_desk.book.forget(platform.lost), flush=True)
     if "noticed" not in report:
         main_desk.live([701, 702])
         found = main_desk.look()
@@ -251,6 +265,24 @@ def run(small: bool) -> None:
         note("first_cycle", told(first))
         note("in_use_after_first", main_desk.in_use() != main_desk.original)
         note("jobs", platform.times_run())
+
+    # The model passed its test, but the release ran out of time because the platform kept swapping
+    # the two models. So it is offered again, on new work and other sealed cases.
+    if str(report["first_cycle"]["reason"]).endswith("outcomes in the time allowed"):
+        [cycle] = main_desk.journal.history("helpdesk")[:1]
+        chosen = Selected.model_validate_json(
+            main_desk.journal.result(cycle.cycle_id, "select") or ""
+        )
+        assert chosen.candidate is not None
+        why = "passed before, but its release ran out of time"
+        again = ReadyMade(main_desk, trials, holdouts, chosen.candidate, why)
+        if "offered_again" not in report:
+            begun = main_desk.journal.unfinished("helpdesk")
+            if begun is None:
+                main_desk.live([709, 710])
+            frozen = begun.frozen if begun else main_desk.freeze(why)
+            note("offered_again", told(main_desk.run(frozen, again, ("holdout-3",))))
+            note("in_use_after_again", main_desk.in_use() != main_desk.original)
 
     # In the small run nothing is good enough to promote, so there is no second model to check.
     if main_desk.in_use() != main_desk.original and "second_cycle" not in report:
@@ -280,7 +312,6 @@ def run(small: bool) -> None:
     command = [sys.executable, "-m", "autonode_core.cli", "control", str(output / "journal.sqlite")]
     command += ["helpdesk", "--set", "stopped", "--by", "drill", "--reason", "end of the test"]
     subprocess.run(command, check=True)
-    main_desk.live([707, 708])
     try:
         main_desk.run(main_desk.freeze("after the stop"), steps, ("holdout-2",))
         note("after_stop", "a cycle started")

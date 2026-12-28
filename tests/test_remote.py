@@ -108,6 +108,16 @@ def test_a_failed_job_is_tried_afresh(tmp_path: Path, platform: Platform) -> Non
     assert len(platform.started) == 2
 
 
+def test_a_job_that_ended_with_its_run_is_started_again(tmp_path: Path, platform: Platform) -> None:
+    book = JobBook(tmp_path / "book")
+    ask(book, platform)
+    assert book.forget(lambda call: call not in platform.done) == []
+    assert ask(book, platform) == "model-1" and platform.started == ["call-0"]
+    assert book.forget(lambda call: call == "call-0") == ["step"]
+    platform.claims.clear()
+    assert ask(book, platform) == "model-2"
+
+
 def test_a_worker_that_is_restarted_by_the_platform_carries_on(platform: Platform) -> None:
     platform.claims["step"] = "call-0"
     assert platform.wait(platform.Call("call-0")) == "model-1"

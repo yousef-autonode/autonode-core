@@ -57,6 +57,14 @@ class JobBook:
             self._db.execute("DELETE FROM calls WHERE key = ?", (key,))
             raise
 
+    def forget(self, lost: Callable[[str], bool]) -> list[str]:
+        """Drop the jobs that ended with the run that started them, so they are started again."""
+        gone = [
+            key for key, call in self._db.execute("SELECT * FROM calls").fetchall() if lost(call)
+        ]
+        self._db.executemany("DELETE FROM calls WHERE key = ?", [(key,) for key in gone])
+        return gone
+
     def close(self) -> None:
         self._db.close()
 
