@@ -4,6 +4,8 @@ TRL computes the update. The attempts, the text format, the grading and the stop
 this project's own, so training sees what serving would. Runs on a GPU worker.
 """
 
+import json
+import tempfile
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -19,11 +21,13 @@ from autonode_core.models.vllm import tool_call_parser
 from autonode_core.training.rollouts import (
     Codec,
     RewardWatch,
+    Rollout,
     collect,
     outcome_reward,
     require_fresh,
 )
 from autonode_core.training.sft import LAYERS, TrainingJob, renderer, time_limit
+from autonode_core.training.workers import Worker, Workers, require_parity
 from autonode_core.workflows import TaskSpec
 
 
@@ -39,6 +43,8 @@ class ReinforcementJob(TrainingJob):
     max_attempt_tokens: int = Field(default=3000, ge=1)
     max_turns: int = Field(default=10, ge=1)
     max_minutes: float = Field(default=110, gt=0)
+    # With separate workers, how many steps old the model that practises may be.
+    max_lag: int = Field(default=0, ge=0)
 
 
 def reinforce(
@@ -52,11 +58,19 @@ def reinforce(
     output: Path,
     reward: Callable[[CaseScore], float] = outcome_reward,
     watch: RewardWatch | None = None,
+    workers: Sequence[Worker] = (),
+    stop_after: int | None = None,
 ) -> dict[str, Any]:
+    """Continues from the newest checkpoint in output if there is one.
+
+    With workers, they make the attempts and this machine only trains. stop_after ends the run
+    early, as losing the machine would.
+    """
     import torch
     from datasets import Dataset
     from peft import LoraConfig
-    from transformers import AutoModelForImageTextToText, AutoTokenizer
+    from transformers import AutoModelForImageTextToText, AutoTokenizer, TrainerCallback
+    from transformers.trainer_utils import get_last_checkpoint
     from trl import GRPOConfig, GRPOTrainer
 
     if manifest.digest() != job.base:
@@ -80,6 +94,9 @@ def reinforce(
     if len(by_opening) != len(cases):
         raise ContractError("ambiguous_cases", "two cases open with the same message")
 
+    helpers = Workers(workers, job.max_lag) if workers else None
+    differences: list[float] = []
+
     def roll_out(prompts: list[Any], trainer: Any) -> dict[str, list[Any]]:
         def sample(asked: list[list[int]]) -> list[tuple[list[int], list[float]]]:
             generator = trainer.vllm_generation
@@ -94,14 +111,29 @@ def reinforce(
                 (list(i), [float(p[0]) for p in lp]) for i, lp in zip(ids, logprobs, strict=True)
             ]
 
+        def adapter() -> dict[str, bytes]:
+            with tempfile.TemporaryDirectory() as place:
+                trainer.save_model(place)
+                kept = ("adapter_config.json", "adapter_model.safetensors")
+                return {name: Path(place, name).read_bytes() for name in kept}
+
         chosen = [by_opening[prompt[1]["content"]] for prompt in prompts]
-        step = trainer.state.global_step
+        now = step = trainer.state.global_step
+        if helpers is not None:
+            step = helpers.keep_up(now, adapter)
+        ask = helpers.sample if helpers is not None else sample
         limits = Limits(max_steps=job.max_turns)
-        rollouts = collect(spec, simulator, grader, chosen, sample, codec, step, limits)
-        require_fresh(rollouts, trainer.state.global_step)
+        rollouts = collect(spec, simulator, grader, chosen, ask, codec, step, limits)
+        require_fresh(rollouts, now, job.max_lag)
+        if helpers is not None and step == now and not differences:
+            # Once is enough: the workers' model, template and precision never change.
+            theirs, ours = _both_scores(trainer, rollouts[: job.batch_size])
+            differences.append(require_parity(theirs, ours))
+            print(f"workers differ by {differences[0]:.4f} per token", flush=True)
         rewards = [reward(rollout.score) for rollout in rollouts]
         latest = watch.add(rollouts, rewards)
-        print(f"step {step}", {k: round(v, 3) for k, v in latest.items()}, flush=True)
+        notes.write_text(json.dumps(watch.history))
+        print(f"step {now}", {k: round(v, 3) for k, v in latest.items()}, flush=True)
         # An attempt over the limit is cut, and what was cut simply does not train.
         limit = job.max_attempt_tokens
         return {
@@ -115,6 +147,18 @@ def reinforce(
     def given_reward(verified_reward: list[float], **_: Any) -> list[float]:
         return verified_reward
 
+    class StopEarly(TrainerCallback):  # type: ignore[misc]
+        def on_step_end(self, args: Any, state: Any, control: Any, **_: Any) -> None:
+            if state.global_step == stop_after:
+                control.should_save = control.should_training_stop = True
+
+    output.mkdir(parents=True, exist_ok=True)
+    notes = output / "watch.json"
+    checkpoint = get_last_checkpoint(str(output))
+    if checkpoint is not None:
+        # One entry per step. Those after the checkpoint are done again.
+        done = int(checkpoint.rsplit("-", 1)[1])
+        watch.history = json.loads(notes.read_text())[:done]
     trainer = GRPOTrainer(
         model=AutoModelForImageTextToText.from_pretrained(folder, dtype=manifest.precision),
         reward_funcs=given_reward,
@@ -129,10 +173,10 @@ def reinforce(
             warmup_steps=job.warmup_steps,
             lr_scheduler_type="cosine",
             seed=job.seed,
-            bf16=True,
+            bf16=torch.cuda.is_available(),
             gradient_checkpointing=True,
             temperature=1.0,
-            use_vllm=True,
+            use_vllm=helpers is None,
             vllm_mode="colocate",
             vllm_gpu_memory_utilization=0.35,
             vllm_max_model_length=job.max_tokens + job.max_attempt_tokens,
@@ -151,7 +195,7 @@ def reinforce(
             r=job.lora_rank, lora_alpha=job.lora_alpha, target_modules=LAYERS, bias="none"
         ),
         rollout_func=roll_out,
-        callbacks=[time_limit(job.max_minutes * 60)],
+        callbacks=[StopEarly(), time_limit(job.max_minutes * 60)],
     )
     trainable = [name for name, weight in trainer.model.named_parameters() if weight.requires_grad]
     if not trainable or any("lora_" not in name for name in trainable):
@@ -159,7 +203,7 @@ def reinforce(
 
     stopped = None
     try:
-        trainer.train()
+        trainer.train(resume_from_checkpoint=checkpoint)
     except ContractError as problem:
         if problem.code != "reward_not_trusted":
             raise
@@ -171,9 +215,33 @@ def reinforce(
         "stopped": stopped,
         "steps": trainer.state.global_step,
         "planned_steps": trainer.state.max_steps,
+        "resumed_from": checkpoint,
         "watch": watch.history,
+        "workers": vars(helpers.stats) | {"difference": differences} if helpers else None,
         "losses": {e["step"]: e["loss"] for e in history if "loss" in e},
         "trl": [{k: v for k, v in e.items() if "sampling" in k or "clip" in k} for e in history],
         "trained_layers": len(trainable) // 2,
-        "peak_memory_gb": round(torch.cuda.max_memory_allocated() / 1e9, 1),
+        "peak_memory_gb": round(torch.cuda.max_memory_allocated() / 1e9, 1)
+        if torch.cuda.is_available()
+        else None,
     }
+
+
+def _both_scores(
+    trainer: Any, rollouts: Sequence[Rollout]
+) -> tuple[list[list[float]], list[list[float]]]:
+    """The log probabilities of what the model wrote, as the workers and as the trainer see them."""
+    import torch
+
+    model = trainer.accelerator.unwrap_model(trainer.model)
+    theirs, ours = [], []
+    with torch.no_grad(), trainer.accelerator.autocast():
+        for rollout in rollouts:
+            ids = torch.tensor([rollout.prompt_ids + rollout.completion_ids], device=model.device)
+            start = len(rollout.prompt_ids)
+            logits = model(input_ids=ids, use_cache=False).logits[0, start - 1 : -1].float()
+            scored = logits.log_softmax(-1).gather(1, ids[0, start:, None])[:, 0].tolist()
+            by_model = [i for i, wrote in enumerate(rollout.written) if wrote]
+            theirs.append([rollout.logprobs[i] for i in by_model])
+            ours.append([scored[i] for i in by_model])
+    return theirs, ours

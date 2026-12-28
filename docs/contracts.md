@@ -97,6 +97,17 @@ Event version 1 exists only to prove this mechanism. No system ever produced it.
   method the same `TuningPolicy`.
 - Not built yet: learning from past choices. `assess` compares the selector with simpler rules, but that needs several workflows.
 
+## Training on several machines
+
+- `reinforce(..., workers=...)` leaves the practice attempts to other machines. The trainer sends them
+  its adapter with the training step, and they answer only for a step they have loaded.
+- `max_lag` says how many steps old their model may be. Older or newer attempts are refused.
+- Before the first update, their log probabilities are compared with the trainer's own. A difference
+  means another model, template or precision, and stops the run.
+- A failed batch goes to another worker, a limited number of times. A worker that fails twice in a
+  row is no longer used. Workers keep no state, so training continues from its own checkpoint.
+- The update itself still runs on one machine.
+
 ## Automatic training cycles
 
 - A cycle starts only for a problem that lasts several periods and has no other explanation: missing

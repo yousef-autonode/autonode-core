@@ -1,21 +1,26 @@
 """From examples to a serving model on an ordinary computer, with the same code as on GPUs."""
 
 import json
+import tempfile
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from autonode_core.errors import ContractError
 from autonode_core.evaluation import grade_all
-from autonode_core.models import Decoding, run_cases
+from autonode_core.models import Decoding, ModelManifest, run_cases
 from autonode_core.models.local import read_calls
 from autonode_core.training import (
+    ReinforcementJob,
     TokenDistillationJob,
     TrainingJob,
     decisions,
     distill_tokens,
     encode_all,
     export,
+    reinforce,
     renderer,
     train,
     vocabulary_problems,
@@ -104,10 +109,100 @@ def test_a_small_model_learns_and_works_without_a_gpu(ledger, policy, tmp_path: 
     pair = (manifest, base), (trained, tmp_path / "new")
     learned = distill_tokens(lesson, *pair, points, tmp_path / "taught")
     losses = list(learned["losses"].values())
-    print(losses)
     assert sum(losses[-5:]) < 0.5 * sum(losses[:5])
     with pytest.raises(ContractError, match="wrong_base"):
         distill_tokens(lesson, pair[1], pair[0], points, tmp_path / "taught")
+
+    # It also practises, with the attempts made by two workers that only get its adapter.
+    practice = ReinforcementJob(
+        base=trained.digest(),
+        dataset_id="local",
+        steps=4,
+        attempts=4,
+        cases_per_step=1,
+        batch_size=4,
+        max_reply_tokens=160,
+        max_turns=5,
+        warmup_steps=0,
+        save_every=1000,
+        max_lag=1,
+    )
+    helpers = [InProcess(tmp_path / "new", trained) for _ in range(2)]
+
+    def practise(stop_after: int | None = None) -> dict[str, Any]:
+        about = HELPDESK.spec(), HELPDESK.simulator(), HELPDESK.grader(), cases
+        place = tmp_path / "practice"
+        return reinforce(
+            practice,
+            trained,
+            tmp_path / "new",
+            *about,
+            place,
+            workers=helpers,
+            stop_after=stop_after,
+        )
+
+    first = practise(stop_after=2)
+    assert first["steps"] == 2 and first["workers"]["published"] == 1
+    then = practise()
+    assert then["resumed_from"] is not None and then["steps"] == 4 and len(then["watch"]) == 4
+    assert then["workers"]["failures"] == 0 and then["workers"]["difference"][0] < 0.01
+    assert any(step["success"] for step in then["watch"])
+    assert all(helper.asked for helper in helpers)
+
+
+class InProcess:
+    """A worker without a machine of its own."""
+
+    def __init__(self, folder: Path, manifest: ModelManifest) -> None:
+        from transformers import AutoModelForImageTextToText
+
+        self.base = AutoModelForImageTextToText.from_pretrained(folder, dtype=manifest.precision)
+        self.stop = list(manifest.stop_token_ids)
+        self.model: Any = None
+        self.step, self.asked = -1, 0
+
+    def load(self, step: int, adapter: Mapping[str, bytes]) -> None:
+        from peft import PeftModel
+
+        with tempfile.TemporaryDirectory() as place:
+            for name, content in adapter.items():
+                Path(place, name).write_bytes(content)
+            if self.model is None:
+                self.model = PeftModel.from_pretrained(self.base, place, str(step))
+            else:
+                self.model.load_adapter(place, str(step))
+        self.model.set_adapter(str(step))
+        self.step = step
+
+    def sample(
+        self, step: int, prompts: list[list[int]], seed: int
+    ) -> list[tuple[list[int], list[float]]]:
+        import torch
+
+        assert step == self.step
+        self.asked += len(prompts)
+        replies = []
+        for prompt in prompts:
+            ids = torch.tensor([prompt])
+            with torch.inference_mode():
+                made = self.model.generate(
+                    input_ids=ids,
+                    attention_mask=torch.ones_like(ids),
+                    max_new_tokens=160,
+                    do_sample=True,
+                    top_k=0,
+                    eos_token_id=self.stop,
+                    pad_token_id=2,
+                    output_scores=True,
+                    return_dict_in_generate=True,
+                )
+            written = made.sequences[0, len(prompt) :].tolist()
+            scores = [
+                float(made.scores[i][0].log_softmax(-1)[token]) for i, token in enumerate(written)
+            ]
+            replies.append((written, [min(p, 0.0) for p in scores]))
+        return replies
 
 
 def test_models_with_other_words_cannot_be_compared_word_by_word() -> None:

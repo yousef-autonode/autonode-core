@@ -28,9 +28,19 @@ from autonode_core.training.token_distill import (
     distill_tokens,
     vocabulary_problems,
 )
+from autonode_core.training.workers import (
+    SERVER_ENVIRONMENT,
+    SERVER_OPTIONS,
+    VllmWorker,
+    Worker,
+    Workers,
+    require_parity,
+)
 
 __all__ = [
     "IGNORED",
+    "SERVER_ENVIRONMENT",
+    "SERVER_OPTIONS",
     "Codec",
     "Corrected",
     "Decision",
@@ -43,6 +53,9 @@ __all__ = [
     "SelfDistillationJob",
     "TokenDistillationJob",
     "TrainingJob",
+    "VllmWorker",
+    "Worker",
+    "Workers",
     "collect",
     "decisions",
     "demonstration",
@@ -54,6 +67,7 @@ __all__ = [
     "reinforce",
     "renderer",
     "require_fresh",
+    "require_parity",
     "saved_attempts",
     "segments",
     "self_distill",

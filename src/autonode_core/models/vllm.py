@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from autonode_core.models.engine import ChatServer, EngineError
+from autonode_core.models.local import read_calls
 from autonode_core.models.manifest import AdapterManifest, ModelManifest, require_compatible
 
 PORT = 8000
@@ -24,8 +25,11 @@ TOOL_PARSER = "qwen3_coder"
 def tool_call_parser(
     tokenizer: Any,
 ) -> Callable[[str, list[dict[str, Any]]], tuple[str, list[tuple[str, str]]]]:
-    """Reads the model's text with the very parser the server uses."""
-    from vllm.entrypoints.openai.chat_completion.protocol import ChatCompletionRequest
+    """Reads the model's text with the very parser the server uses, where vLLM is installed."""
+    try:
+        from vllm.entrypoints.openai.chat_completion.protocol import ChatCompletionRequest
+    except ImportError:
+        return _parse_locally
     from vllm.tool_parsers import ToolParserManager
 
     parser = ToolParserManager.get_tool_parser(TOOL_PARSER)
@@ -37,6 +41,11 @@ def tool_call_parser(
         return found.content or "", calls
 
     return parse
+
+
+def _parse_locally(text: str, tools: list[dict[str, Any]]) -> tuple[str, list[tuple[str, str]]]:
+    said, calls = read_calls(text, tools)
+    return said, list(calls)
 
 
 @contextmanager

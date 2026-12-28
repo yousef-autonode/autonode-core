@@ -105,6 +105,11 @@ class ChatServer:
                 raise ValueError("expected an object")
             return reply
 
+    def send(self, path: str, body: dict[str, Any]) -> None:
+        """For requests that only succeed or fail."""
+        with _errors_named(), self._open(path, body) as response:
+            response.read()
+
     def _open(self, path: str, body: dict[str, Any]) -> http.client.HTTPResponse:
         request = urllib.request.Request(
             self._base + path,
