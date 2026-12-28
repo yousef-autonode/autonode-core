@@ -1,7 +1,8 @@
 """Package 09: the student learns from itself, shown a reviewer's note it will not have later.
 
 First the untrained model solves practice cases with the note in view, which also shows whether the
-note helps at all. Then the same model learns to do that without the note. The jobs self_distill and self_distill_control start it.
+note helps at all. Then the same model learns to do that without the note. The
+jobs self_distill and self_distill_control start it.
 """
 
 from pathlib import Path
