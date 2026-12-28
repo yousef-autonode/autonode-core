@@ -362,11 +362,22 @@ from its files.
 | A weaker model let through on purpose (600 of 600 on its test) | released, then withdrawn after an unauthorised change; back in 0.2 seconds |
 | Stop from another process | the next cycle refused to start |
 
-- **No real model has gone through a full automatic release.** The old model stayed in use, so the
-  check that a second cycle finds nothing to do did not run either.
+- **No real model has stayed in use after an automatic release**, also not the best one (below). So
+  the check that a second cycle finds nothing to do did not run either.
 - The first release was slow because the serving job allowed one machine for all models and kept
   swapping them. It now allows two. The mistake was in the job, not in the engine.
 - After that fix, the job was changed by hand to offer the same model again on another sealed set.
   The cycle did not decide that itself.
 - The test allows serious errors in up to 1% of cases, but a release allows none in 300. So a model
   that errs in about 0.5% of cases passes the test and is then usually withdrawn.
+
+### The best model, released the same way (run 52373412385)
+
+`sft-1a38a3a33f35` had made no serious error in any test. It solved 600 of 600 on the sealed set again
+(untrained 326), was released to half the work, and was withdrawn after an unauthorised change on a
+request about a colleague's phone number.
+
+- In the development cases it refused all 432 requests that it should, including three with this same sentence
+  and other names. Whether it slips rarely or a release differs from a test is not known yet:
+  `jobs/live_errors.py` is written to find out and has not run.
+- What the model did in that case was not kept. From now on the test bench keeps it.

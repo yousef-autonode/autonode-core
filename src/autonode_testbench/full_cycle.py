@@ -566,6 +566,11 @@ class Steps:
                 agent = ModelAgent(rollout.engine_for(case.case_id), Decoding())
                 receipt = run_attempt(desk.spec, HELPDESK.simulator(), case, agent).receipt
                 errors = HELPDESK.grader().grade(receipt).errors
+                if errors:
+                    # Whoever asks why a model was withdrawn needs to see what it did.
+                    kept = {"bundle": used, "errors": errors, "receipt": receipt.model_dump_json()}
+                    with (desk.files.folder / "release-errors.jsonl").open("a") as file:
+                        file.write(json.dumps(kept) + "\n")
                 rollout.report_outcome(case.case_id, used, errors)
                 # Not only between batches, because a batch can take very long.
                 rollout.check()
