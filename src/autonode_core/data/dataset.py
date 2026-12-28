@@ -1,7 +1,7 @@
 """Turning stored tasks into separate, reproducible datasets."""
 
 from collections import Counter, defaultdict
-from collections.abc import Hashable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -106,11 +106,13 @@ def build_datasets(
     duplicate_on: Sequence[str],
     plan: SplitPlan,
     provenance: Provenance,
+    screen: Callable[[Mapping[str, Trajectory]], Mapping[str, str]] = lambda _: {},
 ) -> Built:
     """Exclude doubtful tasks, assign whole families to splits, then write one dataset per split.
 
     links names what ties tasks together, for example the person each one is about.
     duplicate_on names the inputs that make two tasks the same request.
+    screen says why any of the otherwise usable tasks are doubtful, as screening.screen does.
     """
     excluded: dict[str, str] = {}
     kept: dict[str, Trajectory] = {}
@@ -123,6 +125,10 @@ def build_datasets(
             excluded[task_id] = "several conversations"
         else:
             kept[task_id] = trajectory
+
+    for task_id, why in screen(kept).items():
+        excluded[task_id] = why
+        del kept[task_id]
 
     # Families come from every task, including excluded ones that may tie two others together.
     same = {t: _duplicate_key(session.get(t), duplicate_on) for t in task_ids}

@@ -33,6 +33,8 @@
   to one split, and so does anything derived from it.
 - If new data joins families in a way that would move one between splits, its tasks are excluded
   and counted as `family moved split`.
+- `screen` sets aside doubtful tasks: planted instructions, the same work judged both ways,
+  outdated outcomes, floods of one request and too much from one source.
 - When a task has several attempts, its row holds the most recent one.
 - `affected_by` lists every dataset, trial, model and release that depends on a task.
 
@@ -40,6 +42,8 @@
 
 - Scores come from stored receipts, so they can be repeated without running a model.
 - Both models are scored on the same cases. The interval resamples whole families.
+- `retained` checks older skills against a fixed reference model. Name each skill in the acceptance
+  policy's `retention_checks`, and a release without a passing check is refused.
 - Every threshold must hold. A new critical error blocks a release however large the gain.
 
 ## Known limits
@@ -53,7 +57,8 @@
 - The recorder's queue is in memory. If the process stops before `flush`, those events are lost
   and the attempt is excluded.
 - Duplicate matching ignores case, punctuation and spacing. It does not find paraphrases.
-- Task text is not screened for prompt injection.
+- `screen` finds planted instructions by known phrases in English and Arabic. A new phrasing gets
+  through, so a person should still look at samples.
 - Rows are JSONL files. The role check is in `RowStore`, not in the file system, so trainers must
   not be given the directory.
 - `affected_by` reports what to withdraw. It does not delete rows or stop a release.
