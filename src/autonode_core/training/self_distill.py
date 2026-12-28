@@ -28,7 +28,7 @@ class SelfDistillationJob(TrainingJob):
     # 0 follows the teacher's whole distribution, 1 only where the student already puts weight.
     alpha: float = Field(default=0.5, ge=0, le=1)
     top_tokens: int = Field(default=100, ge=1)
-    max_minutes: float = Field(default=35, gt=0)
+    max_minutes: float = Field(default=28, gt=0)
     # The control: a teacher that sees no more than the student has nothing to teach.
     corrections: bool = True
 

@@ -52,8 +52,8 @@ def attempt(count: int) -> tuple[list[str], list[int]]:
 
 @app.function(
     image=training_and_serving.add_local_python_source("self_distill"),
-    gpu=["A100-80GB", "H100"],
-    timeout=50 * 60,
+    gpu="A100-80GB",
+    timeout=45 * 60,
     **common,
 )
 def learn(
