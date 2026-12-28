@@ -1,6 +1,7 @@
 """Long work that will not finish is stopped after a few minutes, not when the time is up."""
 
 import ast
+import pickle
 import sys
 from collections.abc import Iterator
 from pathlib import Path
@@ -33,8 +34,8 @@ class Work:
 def test_hopeless_work_stops_after_the_trial() -> None:
     # The first self-distillation run: 628 of 2,063 steps in the time it had.
     work = Work()
-    work.now = 200  # loading
     work.progress.expect(2063)
+    work.now = 200  # loading
     with pytest.raises(WillNotFinish, match="needs about 382 minutes and may take 100"):
         work.do(2063, 11)
     assert 500 <= work.now < 520
@@ -73,6 +74,20 @@ def test_progress_without_a_plan_or_a_watcher_is_harmless() -> None:
     work.do(100, 100)
     progress.expect(5)
     progress.add()
+
+
+def test_slow_loading_is_not_taken_for_slow_work() -> None:
+    work = Work(limit=1200)
+    work.progress.expect(700)
+    work.now = 290
+    work.do(700, 1)
+    assert work.said == [pytest.approx(990)]
+
+
+def test_the_reason_survives_the_way_back_from_a_worker() -> None:
+    error = pickle.loads(pickle.dumps(WillNotFinish("will_not_finish", "too slow")))
+    assert isinstance(error, WillNotFinish) and error.code == "will_not_finish"
+    assert str(error) == "will_not_finish: too slow"
 
 
 def test_measuring_counts_what_it_planned() -> None:

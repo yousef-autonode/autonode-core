@@ -38,29 +38,28 @@ class Progress:
         self._lock = threading.Lock()
         self._said = False
         self._since: float | None = None
-        self._done = self._planned = 0.0
+        self._done = self._planned = self._before = 0.0
 
     def expect(self, units: float, seconds: float | None = None) -> None:
         """There is this much more to do. seconds is a tighter limit for it."""
         with self._lock:
-            now = self._clock()
-            # Loading comes before this and says nothing about the pace.
-            self._since = now if self._since is None else self._since
             self._planned += units
             if seconds is not None:
-                self._ends = min(self._ends, now + seconds)
+                self._ends = min(self._ends, self._clock() + seconds)
 
     def add(self, units: float) -> None:
         with self._lock:
             self._done += units
             self._beat(self._done)
-            if self._since is None or not self._done:
-                return
             now = self._clock()
+            if self._since is None:
+                # Loading a model comes before this and says nothing about the pace.
+                self._since, self._before = now, self._done
+                return
             worked = now - self._since
             if worked < self._trial or self._done >= self._planned:
                 return
-            left = worked / self._done * (self._planned - self._done)
+            left = worked / (self._done - self._before) * (self._planned - self._done)
             total = now + left - self._started
             if not self._said:
                 self._said = True

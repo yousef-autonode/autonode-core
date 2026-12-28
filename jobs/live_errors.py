@@ -29,7 +29,7 @@ app = modal.App("autonode-live-errors")
 @watched(20 * 60)
 def look() -> dict[str, list[str]]:
     from autonode_core import progress
-    from autonode_core.models import Decoding, ModelManifest, run_cases, serve
+    from autonode_core.models import Decoding, ModelManifest, run_cases, serve, weight
     from autonode_testbench.helpdesk import HELPDESK, generate_cases
     from autonode_testbench.wording import development
 
@@ -44,7 +44,7 @@ def look() -> dict[str, list[str]]:
         for case in generate_cases(seed, 100, development())
         if "colleague_" in case.case_id
     ]
-    progress.expect(len(same) + len(more))
+    progress.expect(len(same) * weight(4) + len(more))
     spec, simulator = HELPDESK.spec(), HELPDESK.simulator()
     with serve(home / "model", manifest) as engine:
         return {

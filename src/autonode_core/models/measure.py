@@ -38,8 +38,13 @@ class Run:
         return ordered[min(int(share * len(ordered)), len(ordered) - 1)]
 
 
-# Cases done one at a time take about ten times as long as cases that share the GPU.
+# A case done alone takes about ten times as long as one of many that share the GPU.
 ALONE = 10
+
+
+def weight(parallel: int) -> float:
+    """What a case counts for in the progress, when this many are done at once."""
+    return max(1, ALONE / parallel)
 
 
 def run_cases(
@@ -57,7 +62,7 @@ def run_cases(
         if result.status is AttemptStatus.AGENT_ERROR:
             # A server failure must stop the run, not be scored as the model's mistake.
             raise ContractError("attempt_failed", f"{case.case_id}: {result.error}")
-        progress.add(ALONE if parallel == 1 else 1)
+        progress.add(weight(parallel))
         return result.receipt, agent
 
     with ThreadPoolExecutor(parallel) as pool:
