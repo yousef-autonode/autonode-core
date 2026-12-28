@@ -44,6 +44,10 @@
 - Both models are scored on the same cases. The interval resamples whole families.
 - `retained` checks older skills against a fixed reference model. Name each skill in the acceptance
   policy's `retention_checks`, and a release without a passing check is refused.
+- `evaluation.people` handles work that a program cannot check. Reviewers get spreadsheets without
+  model names, each in another order. Disputes go to someone who did not review the item. A judge
+  model's answer counts only in categories where people agree and its errors were measured on their
+  labels. Only simulated reviewers have used it so far.
 - Every threshold must hold. A new critical error blocks a release however large the gain.
 
 ## Known limits
