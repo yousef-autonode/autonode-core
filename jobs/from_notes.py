@@ -9,28 +9,41 @@ from pathlib import Path
 from typing import Any
 
 from shared import GPUS, ROOT, WEIGHTS, gpu_name, serving, training_and_serving, wait, weights
-from training_run import app, common, train_and_measure
+from training_run import app, common, manifest_of, train_and_measure
 
 PRACTICE_CASES = 600
 # Below this the note does not help enough to be worth learning from.
 ENOUGH_RIGHT = 0.8
 
 
+def starting_model(start: str | None) -> tuple[Any, Path]:
+    from autonode_core.models import ModelManifest, fetch
+
+    if start is None:
+        manifest = ModelManifest.model_validate_json(Path("/app/manifest.json").read_text())
+        return manifest, fetch(manifest, WEIGHTS)
+    place = WEIGHTS / "candidates" / start
+    manifest = ModelManifest.model_validate_json((place / "manifest.json").read_text())
+    manifest.verify_files(place / "model")
+    return manifest, place / "model"
+
+
 @app.function(
     image=serving.add_local_python_source("from_notes"), gpu=GPUS, timeout=25 * 60, **common
 )
-def attempt(count: int) -> tuple[list[str], list[int]]:
+def attempt(count: int, bench: str, start: str | None) -> tuple[list[str], list[int]]:
     from autonode_core.contracts.base import digest_of
-    from autonode_core.models import Decoding, ModelManifest, fetch, serve
+    from autonode_core.models import Decoding, serve
     from autonode_core.training import Corrected, saved_attempts, teacher_attempts
-    from autonode_testbench.helpdesk import FinalStateGrader, HelpdeskSimulator, task_spec
-    from autonode_testbench.practice import notes_for, practice_cases
+    from autonode_testbench.benches import BENCHES
+    from autonode_testbench.practice import notes_for
 
     print(f"started on {gpu_name()}", flush=True)
-    manifest = ModelManifest.model_validate_json(Path("/app/manifest.json").read_text())
-    cases = practice_cases(count)
+    weights.reload()
+    manifest, folder = starting_model(start)
+    family, cases = BENCHES[bench].family, BENCHES[bench].practice(count)
     rounds = [Decoding(), Decoding(temperature=0.7, seed=1), Decoding(temperature=0.7, seed=2)]
-    notes = notes_for(cases)
+    notes = notes_for(cases, family)
     # The folder's name covers everything that decides the attempts.
     asked = {
         "model": manifest.digest(),
@@ -38,11 +51,10 @@ def attempt(count: int) -> tuple[list[str], list[int]]:
         "rounds": [decoding.model_dump() for decoding in rounds],
         "cases": [case.model_dump(mode="json") for case in cases],
     }
-    weights.reload()
-    with serve(fetch(manifest, WEIGHTS), manifest) as engine:
+    with serve(folder, manifest) as engine:
 
         def solve(some: Any) -> Any:
-            spec, simulator, grader = task_spec(), HelpdeskSimulator(), FinalStateGrader()
+            spec, simulator, grader = family.spec(), family.simulator(), family.grader()
             told = Corrected(engine, notes)
             return teacher_attempts(spec, simulator, grader, some, told, rounds)
 
@@ -58,11 +70,14 @@ def attempt(count: int) -> tuple[list[str], list[int]]:
     **common,
 )
 def learn(
-    name: str, job_json: str, demos: list[dict[str, Any]], notes: dict[str, str]
+    name: str,
+    job_json: str,
+    demos: list[dict[str, Any]],
+    notes: dict[str, str],
+    start: str | None = None,
 ) -> tuple[dict[str, Any], str]:
     from transformers import AutoTokenizer
 
-    from autonode_core.models import ModelManifest, fetch
     from autonode_core.training import (
         Demonstration,
         SelfDistillationJob,
@@ -73,9 +88,9 @@ def learn(
     )
 
     print(f"started on {gpu_name()}", flush=True)
-    manifest = ModelManifest.model_validate_json(Path("/app/manifest.json").read_text())
+    weights.reload()
+    manifest, folder = starting_model(start)
     job = SelfDistillationJob.model_validate_json(job_json)
-    folder = fetch(manifest, WEIGHTS)
     render = renderer(AutoTokenizer.from_pretrained(folder))
     points = []
     for demo in (Demonstration(**fields) for fields in demos):
@@ -90,9 +105,14 @@ def learn(
     return metrics, exported.model_dump_json()
 
 
-def run(corrections: bool) -> None:
+def run(
+    corrections: bool = True,
+    bench: str = "helpdesk",
+    start: str | None = None,
+    older: dict[str, str] | None = None,
+) -> None:
     """Without corrections it is the control: everything else is the same, so what is left is the
-    effect of the notes."""
+    effect of the notes. start names an earlier candidate to go on from, instead of the base."""
     from autonode_core.cli import load_definition
     from autonode_core.contracts import Method, Provenance
     from autonode_core.environments import Receipt
@@ -100,13 +120,18 @@ def run(corrections: bool) -> None:
     from autonode_core.policy import AccessPolicy
     from autonode_core.store import Ledger
     from autonode_core.training import SelfDistillationJob
-    from autonode_testbench.practice import make_demonstrations, notes_for, practice_cases
+    from autonode_testbench.benches import BENCHES
+    from autonode_testbench.practice import make_demonstrations, notes_for
 
     output = ROOT / "output"
     output.mkdir(exist_ok=True)
-    policy = load_definition(AccessPolicy, ROOT / "examples/helpdesk/access_policy.json")
+    policy = load_definition(AccessPolicy, ROOT / f"examples/{bench}/access_policy.json")
     base = load_definition(ModelManifest, ROOT / "models/qwen3.5-4b.json")
-    lines, right = wait(attempt, attempt.spawn(PRACTICE_CASES))
+    if start is not None:
+        base = ModelManifest.model_validate_json(manifest_of.remote(start))
+    chosen = BENCHES[bench]
+    cases = chosen.practice(PRACTICE_CASES)
+    lines, right = wait(attempt, attempt.spawn(PRACTICE_CASES, bench, start))
     attempts = {r.case_id: r for r in map(Receipt.model_validate_json, lines)}
     print(f"with the note, right by round: {right} of {len(attempts)}", flush=True)
     if right[0] < ENOUGH_RIGHT * len(attempts):
@@ -114,7 +139,7 @@ def run(corrections: bool) -> None:
     made_by = Provenance(source="simulator", producer=f"corrected-{base.digest()[7:19]}")
     with Ledger(output / "ledger.sqlite") as ledger:
         practice = make_demonstrations(
-            ledger, policy, output / "rows", PRACTICE_CASES, attempts, made_by
+            ledger, policy, output / "rows", 0, attempts, made_by, chosen.family, cases
         )
         job = SelfDistillationJob(
             base=base.digest(),
@@ -132,5 +157,7 @@ def run(corrections: bool) -> None:
             made_by,
             {"right_with_note_by_round": right},
             learn,
-            (notes_for(practice_cases(PRACTICE_CASES)),),
+            (notes_for(cases, chosen.family), start),
+            bench,
+            older,
         )

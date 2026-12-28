@@ -7,7 +7,7 @@ from typing import Any
 
 import modal
 from shared import ROOT, WEIGHTS, gpu_name, measure_all, serving, training, weights
-from training_run import TRAINING_GPUS, app, common, fit
+from training_run import TRAINING_GPUS, app, common, fit, manifest_of
 
 # Which call has which step, for calls that nobody noted down before a crash.
 claims = modal.Dict.from_name("autonode-claims", create_if_missing=True)
@@ -68,15 +68,6 @@ def measure_once(key: str, model: str, sets: tuple[str, ...], count: int | None)
         }
 
     return once(key, work)
-
-
-@app.function(
-    image=serving.add_local_python_source("cycle_on_gpus"),
-    volumes={str(WEIGHTS): weights},
-    timeout=300,
-)
-def manifest_of(model: str) -> str:
-    return (WEIGHTS / "candidates" / model / "manifest.json").read_text()
 
 
 @app.cls(

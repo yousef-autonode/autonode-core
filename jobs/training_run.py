@@ -13,12 +13,17 @@ from shared import (
     WEIGHTS,
     gpu_name,
     measure_all,
+    python,
     save_output,
     serving,
     training,
     wait,
     weights,
+    with_engine,
 )
+
+# The most an older skill may lose, as a share of its cases.
+MAXIMUM_LOSS = 0.02
 
 app = modal.App("autonode-training")
 common: dict[str, Any] = {
@@ -63,6 +68,13 @@ def evaluate(
     return measure_all(folder, manifest, BENCHES[bench].development, bench)
 
 
+@app.function(image=with_engine(python.pip_install("pydantic>=2.11,<3")), timeout=300, **common)
+def manifest_of(name: str) -> str:
+    """The manifest of a candidate that was trained earlier."""
+    weights.reload()
+    return (WEIGHTS / "candidates" / name / "manifest.json").read_text()
+
+
 def train_and_measure(
     name: str,
     job: Any,
@@ -75,10 +87,12 @@ def train_and_measure(
     learn: Any = None,
     more: tuple[Any, ...] = (),
     bench: str = "helpdesk",
+    older: dict[str, str] | None = None,
 ) -> None:
     """Train on the examples, keep a record of the trial, then measure the saved model.
 
-    learn is the worker that trains: plain supervised training unless another is given.
+    learn is the worker that trains: plain supervised training unless another is given. older names
+    other kinds of work that the model already did, each with the candidate to compare it with.
     """
     from autonode_core.contracts import Trial, TrialStatus
     from autonode_core.models import ModelManifest
@@ -115,13 +129,41 @@ def train_and_measure(
     metrics |= {"first_loss": losses[0], "last_losses": losses[-5:]}
     print("training", metrics, flush=True)
     results = wait(evaluate, evaluate.spawn(name, manifest_json, bench))
+    kept = {}
+    for skill, reference in (older or {}).items():
+        then = wait(evaluate, evaluate.spawn(reference, manifest_of.remote(reference), skill))
+        now = wait(evaluate, evaluate.spawn(name, manifest_json, skill))
+        kept |= _kept(skill, then, now)
+        results |= {f"{skill}_{key}": result for key, result in now.items()}
+        results |= {f"{skill}_{key}_before": result for key, result in then.items()}
+    print("older skills kept:", kept, flush=True)
     summary = {
         "candidate": name,
+        "older_skills_kept": kept,
         "manifest": candidate.digest(),
         "training": metrics,
         "rejected": dict(practice.rejected),
         **(about or {}),
         **{key: result["summary"] for key, result in results.items()},
     }
-    receipts = [line for result in results.values() for line in result["receipts"]]
+    receipts = [
+        line
+        for key, result in results.items()
+        if not key.endswith("_before")
+        for line in result["receipts"]
+    ]
     save_output(summary, receipts, results)
+
+
+def _kept(skill: str, then: dict[str, Any], now: dict[str, Any]) -> dict[str, bool]:
+    from autonode_core.environments import Receipt
+    from autonode_core.evaluation import grade_all, retained
+    from autonode_testbench.benches import BENCHES
+
+    grader = BENCHES[skill].family.grader()
+
+    def scores(result: dict[str, Any]) -> list[Any]:
+        return grade_all(grader, map(Receipt.model_validate_json, result["receipts"]))
+
+    pairs = {f"{skill}_{key}": (scores(then[key]), scores(now[key])) for key in now}
+    return retained(pairs, MAXIMUM_LOSS, 0.95)
