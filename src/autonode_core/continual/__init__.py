@@ -12,6 +12,7 @@ from autonode_core.continual.cycle import (
 from autonode_core.continual.journal import Control, Cycle, Ending, Frozen, Journal, Pace
 from autonode_core.continual.observe import ObservationPolicy, observe
 from autonode_core.continual.releasing import roll_out
+from autonode_core.continual.remote import JobBook, run_once
 from autonode_core.continual.triggers import Reading, Trigger, TriggerPolicy, Window, detect
 
 __all__ = [
@@ -23,6 +24,7 @@ __all__ = [
     "Ending",
     "Frozen",
     "Guard",
+    "JobBook",
     "Journal",
     "ObservationPolicy",
     "Pace",
@@ -38,4 +40,5 @@ __all__ = [
     "observe",
     "roll_out",
     "run_cycle",
+    "run_once",
 ]

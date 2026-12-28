@@ -1,0 +1,285 @@
+"""Real training, measuring and serving for the learning cycle in autonode_testbench.full_cycle."""
+
+import time
+from contextlib import AbstractContextManager
+from pathlib import Path
+from typing import Any
+
+import modal
+from shared import ROOT, WEIGHTS, gpu_name, measure_all, serving, training, weights
+from training_run import TRAINING_GPUS, app, common, fit
+
+# Which call has which step, for calls that nobody noted down before a crash.
+claims = modal.Dict.from_name("autonode-claims", create_if_missing=True)
+CARD = "A10"  # every earlier reply time was measured on it
+GIVE_UP_SECONDS = 100 * 60
+
+
+def once(key: str, work: Any) -> Any:
+    from autonode_core.continual import run_once
+
+    def do() -> Any:
+        claims.put(f"ran/{key}", claims.get(f"ran/{key}", 0) + 1)
+        return work()
+
+    def of(call_id: str) -> Any:
+        return modal.FunctionCall.from_id(call_id).get()
+
+    return run_once(claims, key, modal.current_function_call_id() or key, of, do)
+
+
+@app.function(
+    image=training.add_local_python_source("cycle_on_gpus"),
+    gpu=TRAINING_GPUS,
+    timeout=100 * 60,
+    **common,
+)
+def train_once(key: str, name: str, job_json: str, demos: list[dict[str, Any]]) -> Any:
+    return once(key, lambda: fit.local(name, job_json, demos))
+
+
+def _folder(model: str) -> tuple[Path, Any]:
+    from autonode_core.models import ModelManifest, fetch
+    from autonode_testbench.full_cycle import UNTRAINED
+
+    if model == UNTRAINED:
+        manifest = ModelManifest.model_validate_json(Path("/app/manifest.json").read_text())
+        return fetch(manifest, WEIGHTS), manifest
+    weights.reload()
+    home = WEIGHTS / "candidates" / model
+    manifest = ModelManifest.model_validate_json((home / "manifest.json").read_text())
+    manifest.verify_files(home / "model")
+    return home / "model", manifest
+
+
+@app.function(
+    image=serving.add_local_python_source("cycle_on_gpus"), gpu=CARD, timeout=60 * 60, **common
+)
+def measure_once(key: str, model: str, sets: tuple[str, ...], count: int | None) -> Any:
+    from autonode_testbench.full_cycle import chosen_sets
+
+    def work() -> Any:
+        print(f"started on {gpu_name()}", flush=True)
+        folder, manifest = _folder(model)
+        found = measure_all(folder, manifest, chosen_sets(sets, count))
+        return {
+            name: {"receipts": f["receipts"], "ms": f["summary"]["single_reply_ms_p95"]}
+            for name, f in found.items()
+        }
+
+    return once(key, work)
+
+
+@app.function(
+    image=serving.add_local_python_source("cycle_on_gpus"),
+    volumes={str(WEIGHTS): weights},
+    timeout=300,
+)
+def manifest_of(model: str) -> str:
+    return (WEIGHTS / "candidates" / model / "manifest.json").read_text()
+
+
+@app.cls(
+    image=serving.add_local_python_source("cycle_on_gpus"),
+    gpu=CARD,
+    volumes={str(WEIGHTS): weights},
+    timeout=15 * 60,
+    startup_timeout=20 * 60,
+    scaledown_window=120,
+    max_containers=1,
+)
+@modal.concurrent(max_inputs=32)
+class InUse:
+    """A model that handles live work, kept apart from training."""
+
+    model: str = modal.parameter()
+
+    @modal.enter()
+    def load(self) -> None:
+        from autonode_core.models import serve
+
+        print(f"serving {self.model} on {gpu_name()}", flush=True)
+        self._running: AbstractContextManager[Any] = serve(*_folder(self.model))
+        self._engine = self._running.__enter__()
+
+    @modal.method()
+    def generate(self, messages: Any, tools: Any, decoding_json: str) -> dict[str, Any]:
+        from autonode_core.models import Decoding
+
+        decoding = Decoding.model_validate_json(decoding_json)
+        return vars(self._engine.generate(messages, tools, decoding))
+
+    @modal.exit()
+    def unload(self) -> None:
+        self._running.__exit__(None, None, None)
+
+
+class _Remote:
+    def __init__(self, model: str) -> None:
+        self._served = InUse(model=model)
+
+    def generate(self, messages: Any, tools: Any, decoding: Any) -> Any:
+        from autonode_core.models import EngineError, Generation
+
+        try:
+            reply = self._served.generate.remote(messages, tools, decoding.model_dump_json())
+        except Exception as error:
+            raise EngineError("engine_unavailable", repr(error)[:300]) from error
+        return Generation(**reply)
+
+
+class Death(BaseException):
+    """This process dies. Nothing in it gets to react."""
+
+
+class Modal:
+    def __init__(self, run: str) -> None:
+        # Another run of this job must do its own work.
+        self._run = run
+        self.keys: list[str] = []
+        self.die_at: str | None = None
+
+    def train(self, key: str, name: str, job: Any, demos: list[dict[str, Any]]) -> Any:
+        self.keys.append(key)
+        return train_once.spawn(f"{self._run}/{key}", name, job.model_dump_json(), demos)
+
+    def measure(self, key: str, model: str, sets: tuple[str, ...], count: int | None) -> Any:
+        self.keys.append(key)
+        return measure_once.spawn(f"{self._run}/{key}", model, sets, count)
+
+    def attach(self, call_id: str) -> Any:
+        print("found again:", call_id, flush=True)
+        return modal.FunctionCall.from_id(call_id)
+
+    def wait(self, call: Any) -> Any:
+        if self.die_at and self.keys and self.keys[-1].startswith(self.die_at):
+            self.die_at = None
+            raise Death
+        started = time.monotonic()
+        while True:
+            try:
+                return call.get(timeout=60)
+            except TimeoutError:
+                waited = round(time.monotonic() - started)
+                print(f"{waited}s: waiting for {self.keys[-1]}", flush=True)
+                if waited > GIVE_UP_SECONDS:
+                    call.cancel()
+                    raise SystemExit("a job took too long, so it was cancelled") from None
+
+    def engine(self, model: str) -> Any:
+        return _Remote(model)
+
+    def times_run(self) -> dict[str, int]:
+        return {key: claims.get(f"ran/{self._run}/{key}", 0) for key in dict.fromkeys(self.keys)}
+
+
+def run(small: bool) -> None:
+    """Notice a problem, train, survive a crash, release. Then find nothing to do. Then let a poor
+    model through the test on purpose, and see it withdrawn."""
+    import json
+    import subprocess
+    import sys
+    from datetime import UTC, datetime
+
+    from autonode_core.cli import load_definition
+    from autonode_core.contracts import Release, Split
+    from autonode_core.errors import PolicyViolation
+    from autonode_core.models import ModelManifest
+    from autonode_core.policy import AcceptancePolicy, AccessPolicy, Automation
+    from autonode_core.selection import TrialPolicy
+    from autonode_testbench.full_cycle import Files, Helpdesk, ReadyMade, Scale, Steps
+
+    output = ROOT / "output"
+    output.mkdir(exist_ok=True)
+    access = load_definition(AccessPolicy, ROOT / "examples/helpdesk/access_policy.json")
+    # Yousef allowed automatic release and rollback on 2026-12-28, for this one test on simulated
+    # work. The approved policy file itself still allows neither.
+    marks = load_definition(
+        AcceptancePolicy, ROOT / "examples/helpdesk/acceptance_policy.json"
+    ).model_copy(
+        update={
+            "allowed_automation": frozenset({Automation.PROMOTE, Automation.ROLLBACK}),
+            "automatic_release_evidence": frozenset({Split.RELEASE}),
+            **({"minimum_cases": 40} if small else {}),
+        }
+    )
+    base = load_definition(ModelManifest, ROOT / "models/qwen3.5-4b.json")
+    scale = (
+        Scale(cases_per_period=50, practice=80, traffic=40, minimum_outcomes=40, measured=40)
+        if small
+        else Scale()
+    )
+    trials = TrialPolicy(efforts=(0.3, 1), compute_per_trial=2700, total_compute=9000, keep=1)
+    holdouts = {
+        "holdout-1": ("holdout-1-standard", "holdout-1-reworded"),
+        "holdout-2": ("holdout-2-standard",),
+    }
+    platform = Modal(f"{datetime.now(UTC):%Y%m%d%H%M%S}")
+    report: dict[str, Any] = {"small": small, "marks": marks.digest()}
+
+    def desk(workflow: str) -> Any:
+        files = Files(output)
+        environment = {"vllm": "0.35.0"}
+        return Helpdesk(files, platform, access, marks, base, environment, workflow, scale)
+
+    def note(name: str, value: Any) -> None:
+        report[name] = value
+        print(name, value, flush=True)
+        (output / "summary.json").write_text(json.dumps(report, indent=2, default=str))
+
+    def told(cycle: Any) -> dict[str, Any]:
+        return {"ending": cycle.ending, "reason": cycle.reason}
+
+    main_desk = desk("helpdesk")
+    main_desk.live([701, 702])
+    found = main_desk.look()
+    note("noticed", [trigger.reason for trigger in found.triggers] or found.ignored)
+    frozen = main_desk.freeze(found.triggers[0].reason if found.triggers else "a planned check")
+    platform.die_at = "train/"
+    try:
+        first = main_desk.run(frozen, Steps(main_desk, trials, holdouts), ("holdout-1",))
+    except Death:
+        main_desk.close()
+        main_desk = desk("helpdesk")
+        left = main_desk.journal.unfinished("helpdesk")
+        assert left is not None
+        note("restarted_during", left.cycle_id)
+        first = main_desk.run(left.frozen, Steps(main_desk, trials, holdouts), ("holdout-1",))
+    note("first_cycle", told(first))
+    note("in_use_after_first", main_desk.in_use() != main_desk.original)
+    note("jobs", platform.times_run())
+
+    # In the small run nothing is good enough to promote, so there is no second model to check.
+    if main_desk.in_use() != main_desk.original:
+        main_desk.live([703, 704])
+        note("noticed_later", [trigger.reason for trigger in main_desk.look().triggers])
+        second = main_desk.run(
+            main_desk.freeze("a planned check"), Steps(main_desk, trials, holdouts), ("holdout-2",)
+        )
+        note("second_cycle", told(second))
+
+    # This model passes on the standard words and makes serious errors in about 1% of others.
+    poor = "distill-d3cadccccd30"
+    drill_desk = desk("helpdesk_drill")
+    drill_desk.live([705, 706])
+    manifest = ModelManifest.model_validate_json(manifest_of.remote(poor))
+    drill_desk.know(poor, manifest)
+    steps = ReadyMade(drill_desk, trials, holdouts, manifest.digest())
+    note("drill", told(drill_desk.run(drill_desk.freeze("a drill"), steps, ("holdout-2",))))
+    path = output / "rollback.json"
+    note("rollback", json.loads(path.read_text()) if path.exists() else None)
+
+    # Another process says stop.
+    command = [sys.executable, "-m", "autonode_core.cli", "control", str(output / "journal.sqlite")]
+    command += ["helpdesk", "--set", "stopped", "--by", "drill", "--reason", "end of the test"]
+    subprocess.run(command, check=True)
+    main_desk.live([707, 708])
+    try:
+        main_desk.run(main_desk.freeze("after the stop"), steps, ("holdout-2",))
+        note("after_stop", "a cycle started")
+    except PolicyViolation as refused:
+        note("after_stop", str(refused))
+    note("jobs", platform.times_run())
+    for name, one in (("helpdesk", main_desk), ("drill", drill_desk)):
+        releases = one.session("releaser").all(Release)
+        note(f"releases_{name}", [(r.decision, r.mode, r.reason) for r in releases])

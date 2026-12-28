@@ -60,11 +60,12 @@ def make_demonstrations(
     provenance: Provenance = PROVENANCE,
     family: Family = HELPDESK,
     cases: Sequence[Case] | None = None,
+    tag: str = "",
 ) -> Practice:
     """The scripted expert's attempts, or those given by case. Only correct ones become examples.
 
     Without cases, that many helpdesk requests are made up. Given attempts are taken again here, so
-    a wrong or altered one is caught whoever made it.
+    a wrong or altered one is caught whoever made it. tag tells apart several rounds in one ledger.
     """
     roles = {
         identity.role.value: ledger.session(policy, identity) for identity in policy.identities
@@ -83,7 +84,7 @@ def make_demonstrations(
             provenance=provenance,
             task_family=spec.task_family,
             spec_version=spec.version,
-            source_ref=case.case_id,
+            source_ref=case.case_id + tag,
             inputs=case.inputs,
             decision_at=now,
             outcome_due_at=now + timedelta(seconds=spec.outcome_due_seconds),

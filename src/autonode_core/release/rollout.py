@@ -330,6 +330,7 @@ def _is_healthy(engine: Engine) -> bool:
     """One short reply shows that the incumbent still answers."""
     try:
         engine.generate([{"role": "user", "content": "ping"}], [], Decoding(max_tokens=1))
-    except EngineError:
+    except Exception:
+        # Whatever is wrong here, the rollback itself must be completed and recorded.
         return False
     return True

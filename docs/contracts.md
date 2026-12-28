@@ -110,7 +110,11 @@ Event version 1 exists only to prove this mechanism. No system ever produced it.
   names, or a shared database.
 - The approved helpdesk pass marks allow neither automatic promotion nor automatic rollback, so on
   them every cycle pauses before the release. The tests use a copy that allows both.
-- Not built yet: the connection between the cycle and the GPU jobs. The full drill in `tests/test_continual.py` uses a scripted stand-in for training.
+- `JobBook` and `run_once` start each outside job once. The first remembers it on this side, the
+  second on the worker's, for a crash between starting a job and noting it down.
+- `autonode_testbench.full_cycle` runs the whole cycle on simulated work. `jobs/full_cycle.py` gives
+  it real training, measuring and serving. Its sealed cases use sentences seen while building, so it
+  proves the cycle and not the model.
 
 ## Handing a release to a customer
 

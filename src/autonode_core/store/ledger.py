@@ -220,6 +220,10 @@ class Session:
         self.append(snapshot)
         return snapshot
 
+    def position(self) -> int:
+        """Of the newest record, to use as a cutoff."""
+        return self._last_position()
+
     def _last_position(self) -> int:
         rows = self._db.execute(
             "SELECT COALESCE(MAX(position), 0) FROM records WHERE scope_id = ?", (self._scope,)

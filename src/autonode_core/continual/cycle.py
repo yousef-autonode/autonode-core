@@ -1,5 +1,6 @@
 """One full training cycle without a person, inside limits that a person approved beforehand."""
 
+import logging
 from collections.abc import Callable
 from typing import Protocol, TypeVar
 
@@ -11,6 +12,8 @@ from autonode_core.contracts.base import Contract, Digest, Identifier, Name
 from autonode_core.errors import PolicyViolation
 from autonode_core.policy.acceptance import AcceptancePolicy, Automation
 from autonode_core.selection.diagnose import NextStep
+
+_LOG = logging.getLogger(__name__)
 
 R = TypeVar("R", bound=Contract)
 
@@ -215,6 +218,8 @@ class _Run:
             except Exception as error:
                 tried += 1
                 problem = f"{type(error).__name__}: {error}"
+                # The journal keeps only the last problem, and only if every try fails.
+                _LOG.warning("%s failed (%s)", name, problem, exc_info=True)
                 continue
             self._journal.save(self._id, name, result.model_dump_json())
             return result

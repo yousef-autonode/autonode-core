@@ -280,6 +280,20 @@ def test_an_interrupted_rollout_is_withdrawn(releaser: Session, evaluation_id: s
     assert len(run.decisions()) == 2, "recovering twice changes nothing"
 
 
+def test_a_rollback_is_recorded_whatever_the_health_check_does(
+    releaser: Session, evaluation_id: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def odd(*_: Any) -> Generation:
+        raise ValueError("not an engine error")
+
+    run = make(releaser, evaluation_id)
+    run.rollout.start(approved_by="yousef")
+    monkeypatch.setattr(run.old, "generate", odd)
+    run.rollout.report_outcome("x", run.rollout.candidate, ("repeated_change",))
+    assert run.rollout.receipt is not None and not run.rollout.receipt.incumbent_healthy
+    assert run.decisions()[-1] is ReleaseDecision.ROLLBACK
+
+
 def test_an_unhealthy_incumbent_is_reported(releaser: Session, evaluation_id: str) -> None:
     run = make(releaser, evaluation_id)
     run.rollout.start(approved_by="yousef")
