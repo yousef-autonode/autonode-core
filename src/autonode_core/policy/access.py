@@ -34,13 +34,13 @@ class Role(StrEnum):
 _WRITES: dict[Role, frozenset[str]] = {
     Role.READER: frozenset({"task", "event", "outcome", "revocation"}),
     Role.CURATOR: frozenset({"snapshot", "dataset_version"}),
-    Role.TRAINER: frozenset({"trial"}),
+    Role.TRAINER: frozenset({"trial", "selection"}),
     Role.EVALUATOR: frozenset({"private_evidence", "evaluation"}),
     Role.RELEASER: frozenset({"release"}),
 }
 
 _SOURCE = frozenset({"task", "event", "outcome", "revocation"})
-_EXPERIMENT = frozenset({"dataset_version", "trial", "evaluation"})
+_EXPERIMENT = frozenset({"dataset_version", "trial", "selection", "evaluation"})
 _READS: dict[Role, frozenset[str]] = {
     Role.READER: _SOURCE,
     Role.CURATOR: _SOURCE | {"snapshot", "dataset_version"},

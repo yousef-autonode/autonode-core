@@ -1,0 +1,27 @@
+# Pushing a branch named select/<anything> lets the selector choose between models already
+# trained, from the receipts of earlier gpu-job runs. It trains nothing and costs nothing.
+name: select-method
+on:
+  push:
+    branches: ["select/*"]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  select:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -e .
+      - run: |
+          for run in 52163013549 52163013706 52197025710; do
+            gh run download "$run" --name output --dir "output/$run"
+          done
+          python tools/select_from_runs.py output
+          python tools/select_from_runs.py output demonstrations

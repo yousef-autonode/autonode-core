@@ -266,6 +266,31 @@ class Trial(Record):
         return [] if self.dataset_id is None else [("dataset_version", self.dataset_id)]
 
 
+class Selection(Record):
+    """Which candidate goes to the release test. No candidate means the incumbent stays."""
+
+    record_type: Literal["selection"] = "selection"
+    schema_version: Literal[1] = 1
+    incumbent: Identifier
+    candidate_model: Identifier | None = None
+    trial_ids: tuple[Identifier, ...] = ()
+    # Covers the full reasoning, which is kept beside the ledger.
+    decision: Digest
+    reason: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _a_candidate_needs_trials(self) -> Self:
+        if self.candidate_model is not None and not self.trial_ids:
+            raise ValueError("a chosen candidate must name the trials behind it")
+        return self
+
+    def retry_key(self) -> str:
+        return self.decision
+
+    def references(self) -> list[tuple[str, str]]:
+        return [("trial", trial_id) for trial_id in self.trial_ids]
+
+
 class Evaluation(Record):
     record_type: Literal["evaluation"] = "evaluation"
     schema_version: Literal[1] = 1
@@ -342,6 +367,7 @@ RECORD_TYPES: dict[str, type[Record]] = {
         Snapshot,
         DatasetVersion,
         Trial,
+        Selection,
         Evaluation,
         Release,
     )

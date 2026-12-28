@@ -60,3 +60,17 @@ Event version 1 exists only to prove this mechanism. No system ever produced it.
 - Going back does not undo what the withdrawn model already did. The receipt lists the work it had
   started.
 - Not built yet: shadow runs on live inputs, several expansion steps, and routing across machines.
+
+## Choosing a training method
+
+- Failures are explained first. A broken tool, missing context, a policy conflict or a poor label is
+  fixed outside the model. A failure counts as the model's only if something trusted solved the same
+  case, and training waits until a simple repair has been tried.
+- A method without permission, supervision or proven benefit is excluded, with the reason recorded.
+- Every method gets the same cases and the same compute limit. The better half goes on to a larger
+  trial, and so does a slower one that is still climbing.
+- Every requirement for a release applies before ranking. Then the highest proven gain wins, and
+  close results are repeated with other seeds and separated by compute.
+- Keeping the current model is a valid decision, and is recorded like any other.
+- Not built yet: searching settings within a method (the plan names Optuna), and learning from past
+  choices. `assess` compares the selector with simpler rules, but that needs several workflows.
