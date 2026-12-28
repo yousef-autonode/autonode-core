@@ -107,8 +107,7 @@ Event version 1 exists only to prove this mechanism. No system ever produced it.
   names, or a shared database.
 - The approved helpdesk pass marks allow neither automatic promotion nor automatic rollback, so on
   them every cycle pauses before the release. The tests use a copy that allows both.
-- Not built yet: the connection between the cycle and the GPU jobs, and building `Window` from the
-  ledger. The full drill in `tests/test_continual.py` uses a scripted stand-in for training.
+- Not built yet: the connection between the cycle and the GPU jobs. The full drill in `tests/test_continual.py` uses a scripted stand-in for training.
 
 ## Handing a release to a customer
 

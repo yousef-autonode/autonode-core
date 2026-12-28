@@ -10,6 +10,7 @@ from autonode_core.continual.cycle import (
     run_cycle,
 )
 from autonode_core.continual.journal import Control, Cycle, Ending, Frozen, Journal, Pace
+from autonode_core.continual.observe import ObservationPolicy, observe
 from autonode_core.continual.releasing import roll_out
 from autonode_core.continual.triggers import Reading, Trigger, TriggerPolicy, Window, detect
 
@@ -23,6 +24,7 @@ __all__ = [
     "Frozen",
     "Guard",
     "Journal",
+    "ObservationPolicy",
     "Pace",
     "Reading",
     "Released",
@@ -33,6 +35,7 @@ __all__ = [
     "Window",
     "Work",
     "detect",
+    "observe",
     "roll_out",
     "run_cycle",
 ]
