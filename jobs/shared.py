@@ -82,15 +82,18 @@ def save_output(
     print(text)
 
 
-def measure_all(folder: Any, manifest: Any, chosen: dict[str, Any]) -> dict[str, dict[str, Any]]:
+def measure_all(
+    folder: Any, manifest: Any, chosen: dict[str, Any], bench: str = "helpdesk"
+) -> dict[str, dict[str, Any]]:
     """Serve a model and measure it on each case set. The result can be sent between workers."""
     from autonode_core.models import serve
+    from autonode_testbench.benches import BENCHES
     from autonode_testbench.measure import measure
 
     results = {}
     with serve(folder, manifest) as engine:
         for name, cases in chosen.items():
-            done = measure(engine, cases)
+            done = measure(engine, cases, family=BENCHES[bench].family)
             about = {"manifest": manifest.digest(), "gpu": gpu_name()}
             results[name] = {
                 "summary": {**about, **done.summary},

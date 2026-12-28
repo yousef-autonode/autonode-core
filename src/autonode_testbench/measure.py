@@ -4,24 +4,29 @@ import time
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Protocol
 
 from autonode_core.data import near_key
 from autonode_core.environments import Case, Receipt
 from autonode_core.evaluation import grade_all
 from autonode_core.models import Decoding, Engine, run_cases, success_by_slice
+from autonode_testbench.family import Family
 from autonode_testbench.helpdesk import (
-    FinalStateGrader,
-    HelpdeskSimulator,
+    HELPDESK,
     generate_cases,
-    sentence_of,
-    task_spec,
 )
 from autonode_testbench.wording import STANDARD, Wording, development, independent
 
 CASES = 600
 # About 500 replies, so the slowest twentieth is about 25 of them.
 SPEED_CASES = 100
+
+
+class Cases(Protocol):
+    @property
+    def seed(self) -> int: ...
+
+    def cases(self) -> list[Case]: ...
 
 
 @dataclass(frozen=True)
@@ -59,31 +64,32 @@ class Measurement:
 
 def measure(
     engine: Engine,
-    chosen: CaseSet = DEVELOPMENT,
+    chosen: Cases = DEVELOPMENT,
     decoding: Decoding | None = None,
     speed_cases: int = SPEED_CASES,
+    family: Family = HELPDESK,
 ) -> Measurement:
     """speed_cases=0 skips the slow one-at-a-time timing, for a model that will not be served."""
     decoding = decoding or Decoding()
-    spec, simulator, cases = task_spec(), HelpdeskSimulator(), chosen.cases()
+    spec, simulator, cases = family.spec(), family.simulator(), chosen.cases()
     started = time.monotonic()
     run = run_cases(spec, simulator, cases, engine, decoding)
     seconds = time.monotonic() - started
     # One at a time, because replies are slower while many share the GPU.
     timed = cases[:speed_cases]
     single = run_cases(spec, simulator, timed, engine, decoding, parallel=1) if timed else None
-    scores = grade_all(FinalStateGrader(), run.receipts)
+    scores = grade_all(family.grader(), run.receipts)
     summary = {
         "environment": simulator.revision,
         "seed": chosen.seed,
         "success": success_by_slice(scores),
         "success_by_kind": success_by_slice(
             [
-                s.model_copy(update={"slices": (sentence_of(s.case_id).split("/")[0],)})
+                s.model_copy(update={"slices": (family.label(s.case_id).split("/")[0],)})
                 for s in scores
             ]
         ),
-        "failed_sentences": Counter(sentence_of(s.case_id) for s in scores if not s.success),
+        "failed_sentences": Counter(family.label(s.case_id) for s in scores if not s.success),
         "errors": dict(Counter(e for s in scores for e in s.errors)),
         "invalid": sum(s.invalid for s in scores),
         "truncated": run.truncated,

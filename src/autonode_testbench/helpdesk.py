@@ -25,6 +25,7 @@ from autonode_core.environments import (
 )
 from autonode_core.evaluation.grading import CaseScore
 from autonode_core.workflows import TaskSpec
+from autonode_testbench.family import Family
 from autonode_testbench.wording import STANDARD, Wording
 
 SCOPE = "demo_customer"
@@ -454,3 +455,14 @@ def _steps(view: View, change: ToolCall | None, *, check_after_timeout: bool) ->
     if (last.action.tool, last.action.arguments) == (change.tool, change.arguments):
         return _close(view, "done")
     return change
+
+
+HELPDESK = Family(
+    spec=task_spec,
+    simulator=HelpdeskSimulator,
+    grader=FinalStateGrader,
+    expert=expert,
+    correction=correction,
+    label=sentence_of,
+    duplicate_on=("message",),
+)

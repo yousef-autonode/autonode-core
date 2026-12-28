@@ -48,17 +48,19 @@ def fit(name: str, job_json: str, demos: list[dict[str, Any]]) -> tuple[dict[str
 
 
 @app.function(image=serving, gpu=GPUS, timeout=60 * 60, **common)
-def evaluate(name: str, manifest_json: str) -> dict[str, dict[str, Any]]:
-    from autonode_core.models import ModelManifest
-    from autonode_testbench.measure import DEVELOPMENT, DEVELOPMENT_REWORDED
+def evaluate(
+    name: str | None, manifest_json: str, bench: str = "helpdesk"
+) -> dict[str, dict[str, Any]]:
+    """Without a name, the untrained base model."""
+    from autonode_core.models import ModelManifest, fetch
+    from autonode_testbench.benches import BENCHES
 
     print(f"started on {gpu_name()}", flush=True)
     weights.reload()
     manifest = ModelManifest.model_validate_json(manifest_json)
-    folder = WEIGHTS / "candidates" / name / "model"
+    folder = fetch(manifest, WEIGHTS) if name is None else WEIGHTS / "candidates" / name / "model"
     manifest.verify_files(folder)
-    chosen = {"standard": DEVELOPMENT, "reworded": DEVELOPMENT_REWORDED}
-    return measure_all(folder, manifest, chosen)
+    return measure_all(folder, manifest, BENCHES[bench].development, bench)
 
 
 def train_and_measure(
@@ -72,6 +74,7 @@ def train_and_measure(
     about: dict[str, Any] | None = None,
     learn: Any = None,
     more: tuple[Any, ...] = (),
+    bench: str = "helpdesk",
 ) -> None:
     """Train on the examples, keep a record of the trial, then measure the saved model.
 
@@ -79,7 +82,7 @@ def train_and_measure(
     """
     from autonode_core.contracts import Trial, TrialStatus
     from autonode_core.models import ModelManifest
-    from autonode_testbench.helpdesk import SCOPE
+    from autonode_testbench.benches import BENCHES
 
     print(f"{name}: {len(practice.demonstrations)} examples", flush=True)
     trainer = next(i for i in policy.identities if i.name == "trainer")
@@ -87,7 +90,7 @@ def train_and_measure(
     def record(status: TrialStatus, model: str | None) -> None:
         ledger.session(policy, trainer).append(
             Trial(
-                scope_id=SCOPE,
+                scope_id=BENCHES[bench].family.spec().scope_id,
                 provenance=provenance,
                 method=method,
                 parent_model=job.base,
@@ -111,7 +114,7 @@ def train_and_measure(
     losses = list(metrics.pop("losses").values())
     metrics |= {"first_loss": losses[0], "last_losses": losses[-5:]}
     print("training", metrics, flush=True)
-    results = wait(evaluate, evaluate.spawn(name, manifest_json))
+    results = wait(evaluate, evaluate.spawn(name, manifest_json, bench))
     summary = {
         "candidate": name,
         "manifest": candidate.digest(),

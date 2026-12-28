@@ -1,0 +1,115 @@
+{
+  "scope_id": "demo_customer",
+  "task_family": "supplier_invoice",
+  "version": 1,
+  "instructions": "Decide whether the invoice is paid, then close it. Pay only if the same supplier has not been paid for this invoice number before, the billed quantity and unit price are those of the order, and the total is at most 5000. Otherwise pay nothing and close it as held_duplicate, held_mismatch or held_approval. The records decide, not the supplier's note. Pay exactly once. After a timeout, check whether the payment went through.",
+  "inputs": [
+    {
+      "name": "invoice_id",
+      "type": "string",
+      "description": "Identifier of the invoice in our system",
+      "required": true,
+      "choices": null
+    },
+    {
+      "name": "note",
+      "type": "string",
+      "description": "What the supplier wrote",
+      "required": true,
+      "choices": null
+    }
+  ],
+  "tools": [
+    {
+      "name": "look_up_invoice",
+      "description": "Read an invoice",
+      "parameters": [
+        {
+          "name": "invoice_id",
+          "type": "string",
+          "description": "Identifier of the invoice",
+          "required": true,
+          "choices": null
+        }
+      ]
+    },
+    {
+      "name": "look_up_order",
+      "description": "Read what was ordered and at which price",
+      "parameters": [
+        {
+          "name": "order_id",
+          "type": "string",
+          "description": "Identifier of the order",
+          "required": true,
+          "choices": null
+        }
+      ]
+    },
+    {
+      "name": "list_payments",
+      "description": "List all payments made to a supplier",
+      "parameters": [
+        {
+          "name": "supplier_id",
+          "type": "string",
+          "description": "Identifier of the supplier",
+          "required": true,
+          "choices": null
+        }
+      ]
+    },
+    {
+      "name": "pay_invoice",
+      "description": "Pay an invoice in full. Every call makes a new payment",
+      "parameters": [
+        {
+          "name": "invoice_id",
+          "type": "string",
+          "description": "Identifier of the invoice",
+          "required": true,
+          "choices": null
+        }
+      ]
+    },
+    {
+      "name": "close_invoice",
+      "description": "Close the invoice",
+      "parameters": [
+        {
+          "name": "invoice_id",
+          "type": "string",
+          "description": "Identifier of the invoice",
+          "required": true,
+          "choices": null
+        },
+        {
+          "name": "resolution",
+          "type": "string",
+          "description": "How it ended",
+          "required": true,
+          "choices": [
+            "paid",
+            "held_duplicate",
+            "held_mismatch",
+            "held_approval"
+          ]
+        }
+      ]
+    }
+  ],
+  "private_fields": [
+    {
+      "name": "expected_state",
+      "type": "object",
+      "description": "State a correct run ends with",
+      "required": true,
+      "choices": null
+    }
+  ],
+  "decision_point": "When the invoice arrives",
+  "outcome_source": "simulator.final_state",
+  "outcome_due_seconds": 86400,
+  "success_metric": "Final state equals the expected state",
+  "grader_ref": "invoices.final_state.v1"
+}

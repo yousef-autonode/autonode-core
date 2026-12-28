@@ -65,7 +65,8 @@ def main() -> None:
     output.mkdir(exist_ok=True)
     policy = load_definition(AccessPolicy, ROOT / "examples/helpdesk/access_policy.json")
     with Ledger() as ledger:
-        dataset, demos = make_demonstrations(ledger, policy, output / "rows", 40)
+        practice = make_demonstrations(ledger, policy, output / "rows", 40)
+        dataset, demos = practice.dataset, practice.demonstrations
     result = wait(check, check.spawn(dataset.record_id, [vars(d) for d in demos[:16]]))
     print(json.dumps(result, indent=1))
     problems = []

@@ -1,7 +1,7 @@
-"""Makes helpdesk demonstrations by sending attempts through the whole data path."""
+"""Makes demonstrations by sending attempts through the whole data path."""
 
 from collections import Counter
-from collections.abc import Hashable, Iterable, Mapping
+from collections.abc import Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -16,14 +16,10 @@ from autonode_core.models.agent import opening_messages
 from autonode_core.policy import AccessPolicy
 from autonode_core.store import Ledger
 from autonode_core.training import Demonstration, demonstration
+from autonode_testbench.family import Family
 from autonode_testbench.helpdesk import (
-    SCOPE,
-    FinalStateGrader,
-    HelpdeskSimulator,
-    correction,
-    expert,
+    HELPDESK,
     generate_cases,
-    task_spec,
 )
 from autonode_testbench.measure import reserved_requests
 from autonode_testbench.wording import PRACTICE
@@ -39,10 +35,10 @@ def practice_cases(count: int) -> list[Case]:
     return [case for case in cases if near_key(case.inputs["message"]) not in reserved]
 
 
-def notes_for(cases: Iterable[Case]) -> dict[str, str]:
+def notes_for(cases: Iterable[Case], family: Family = HELPDESK) -> dict[str, str]:
     """The reviewer's note for each case, keyed by the opening message the model is shown."""
     return {
-        opening_messages({"instructions": ""}, case.inputs)[1]["content"]: correction(case)
+        opening_messages({"instructions": ""}, case.inputs)[1]["content"]: family.correction(case)
         for case in cases
     }
 
@@ -62,25 +58,28 @@ def make_demonstrations(
     count: int,
     attempts: Mapping[str, Receipt] | None = None,
     provenance: Provenance = PROVENANCE,
+    family: Family = HELPDESK,
+    cases: Sequence[Case] | None = None,
 ) -> Practice:
     """The scripted expert's attempts, or those given by case. Only correct ones become examples.
 
-    Given attempts are taken again here, so a wrong or altered one is caught whoever made it.
+    Without cases, that many helpdesk requests are made up. Given attempts are taken again here, so
+    a wrong or altered one is caught whoever made it.
     """
     roles = {
         identity.role.value: ledger.session(policy, identity) for identity in policy.identities
     }
     reader, curator, trainer = roles["reader"], roles["curator"], roles["trainer"]
-    spec, simulator, grader = task_spec(), HelpdeskSimulator(), FinalStateGrader()
+    spec, simulator, grader = family.spec(), family.simulator(), family.grader()
     now = datetime.now(UTC)
     links: dict[str, set[Hashable]] = {}
     rejected: Counter[str] = Counter()
-    for case in practice_cases(count):
+    for case in practice_cases(count) if cases is None else cases:
         if attempts is not None and case.case_id not in attempts:
             rejected["not_attempted"] += 1
             continue
         task = Task(
-            scope_id=SCOPE,
+            scope_id=spec.scope_id,
             provenance=provenance,
             task_family=spec.task_family,
             spec_version=spec.version,
@@ -92,7 +91,7 @@ def make_demonstrations(
         reader.append(task)
         recorder = Recorder(reader, task.record_id, f"{task.record_id}/1", provenance)
         if attempts is None:
-            result = run_attempt(spec, simulator, case, expert(case), listener=recorder)
+            result = run_attempt(spec, simulator, case, family.expert(case), listener=recorder)
         else:
             result = reproduce(spec, simulator, case, attempts[case.case_id], recorder)
         recorder.end(result.status)
@@ -100,7 +99,7 @@ def make_demonstrations(
             raise ContractError("capture_failed", f"{case.case_id}: {recorder.stats}")
         (score,) = grade_all(grader, [result.receipt])
         outcome = Outcome(
-            scope_id=SCOPE,
+            scope_id=spec.scope_id,
             provenance=provenance,
             task_id=task.record_id,
             success=score.success and not score.errors,
@@ -117,7 +116,9 @@ def make_demonstrations(
 
     store = RowStore(rows)
     plan = SplitPlan(salt="helpdesk-practice-1", shares={Split.TRAIN: 1.0})
-    built = build_datasets(curator, store, list(links), links, ["message"], plan, provenance)
+    built = build_datasets(
+        curator, store, list(links), links, family.duplicate_on, plan, provenance
+    )
     rejected += built.exclusion_counts
     dataset = built.datasets[Split.TRAIN]
     loaded = store.load(trainer, dataset.record_id)
