@@ -22,7 +22,7 @@ from autonode_core.training.self_distill import (
     self_distill,
 )
 from autonode_core.training.sft import TrainingJob, encode_all, export, renderer, train
-from autonode_core.training.teacher import Corrected, Instructed, teacher_attempts
+from autonode_core.training.teacher import Corrected, Instructed, saved_attempts, teacher_attempts
 
 __all__ = [
     "IGNORED",
@@ -47,6 +47,7 @@ __all__ = [
     "reinforce",
     "renderer",
     "require_fresh",
+    "saved_attempts",
     "segments",
     "self_distill",
     "teacher_attempts",

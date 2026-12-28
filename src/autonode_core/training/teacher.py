@@ -1,9 +1,13 @@
 """Collects a teacher model's attempts at training cases and checks each one."""
 
-from collections.abc import Mapping, Sequence
+import json
+from collections.abc import Callable, Mapping, Sequence
+from itertools import zip_longest
+from pathlib import Path
 from typing import Any
 
 from autonode_core.environments import Case, Receipt, Simulator
+from autonode_core.errors import ContractError
 from autonode_core.evaluation import CaseScore, Grader, grade_all
 from autonode_core.models import Decoding, Engine, Generation, run_cases
 from autonode_core.models.engine import Message
@@ -71,6 +75,42 @@ def teacher_attempts(
         print(f"{right[-1]} of {len(waiting)} right in round {len(right)}", flush=True)
         waiting = failed
     return [latest[case.case_id] for case in cases], right
+
+
+def saved_attempts(
+    folder: Path,
+    cases: Sequence[Case],
+    attempt: Callable[[Sequence[Case]], tuple[list[Receipt], list[int]]],
+    saved: Callable[[], None],
+    batch: int = 150,
+) -> tuple[list[Receipt], list[int]]:
+    """Work through the cases in batches and keep each one, so a run cut short can continue.
+
+    The folder must belong to these cases and settings alone. saved is called after every batch.
+    """
+    folder.mkdir(parents=True, exist_ok=True)
+    receipts: list[Receipt] = []
+    totals: list[int] = []
+    for start in range(0, len(cases), batch):
+        chosen = cases[start : start + batch]
+        place = folder / f"{start:06}-{batch}.json"
+        if place.exists():
+            stored = json.loads(place.read_text())
+            done = [Receipt.model_validate_json(line) for line in stored["receipts"]]
+            right = stored["right"]
+        else:
+            done, right = attempt(chosen)
+            lines = [receipt.model_dump_json() for receipt in done]
+            # Written under another name first, so a run cut off here leaves no half a file.
+            unfinished = place.with_suffix(".part")
+            unfinished.write_text(json.dumps({"receipts": lines, "right": right}))
+            unfinished.replace(place)
+            saved()
+        if [r.case_id for r in done] != [c.case_id for c in chosen]:
+            raise ContractError("wrong_attempts", f"{place.name} holds attempts at other cases")
+        receipts += done
+        totals = [a + b for a, b in zip_longest(totals, right, fillvalue=0)]
+    return receipts, totals
 
 
 def _good(score: CaseScore) -> bool:

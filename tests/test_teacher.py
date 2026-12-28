@@ -1,9 +1,13 @@
 import json
+from pathlib import Path
 from typing import Any
 
+import pytest
+
 from autonode_core.environments import ToolCall, run_attempt
+from autonode_core.errors import ContractError
 from autonode_core.models import Decoding, Generation
-from autonode_core.training import Instructed, teacher_attempts
+from autonode_core.training import Instructed, saved_attempts, teacher_attempts
 from autonode_testbench.helpdesk import (
     FinalStateGrader,
     HelpdeskSimulator,
@@ -83,3 +87,30 @@ def test_a_right_answer_reached_through_a_broken_call_is_tried_again() -> None:
     )
     assert right == [0, 4]
     assert not any(GRADER.grade(receipt).invalid for receipt in receipts)
+
+
+def test_a_run_cut_short_continues_where_it_stopped(tmp_path: Path) -> None:
+    worked: list[int] = []
+    commits: list[int] = []
+
+    def attempt(cases: Any) -> Any:
+        if len(worked) == 2:
+            raise TimeoutError
+        worked.append(len(cases))
+        rounds = [Decoding(), Decoding(temperature=0.7)]
+        return teacher_attempts(SPEC, SIMULATOR, GRADER, cases, Teacher(), rounds)
+
+    def run() -> Any:
+        return saved_attempts(tmp_path, CASES, attempt, lambda: commits.append(1), batch=5)
+
+    with pytest.raises(TimeoutError):
+        run()
+    assert worked == [5, 5] and len(commits) == 2
+    worked[:] = []
+    receipts, right = run()
+    assert worked == [2] and len(commits) == 3
+    assert [r.case_id for r in receipts] == [c.case_id for c in CASES] and right == [1, 11]
+
+    with pytest.raises(ContractError) as caught:
+        saved_attempts(tmp_path, CASES[::-1], attempt, lambda: None, batch=5)
+    assert caught.value.code == "wrong_attempts"
