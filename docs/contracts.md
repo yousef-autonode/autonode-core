@@ -95,7 +95,9 @@ Event version 1 exists only to prove this mechanism. No system ever produced it.
   reads failed attempts. The best one on tuning cases must meet the pass marks on others.
 - `tune` searches settings within a method, using Optuna, before the methods are compared. Give every
   method the same `TuningPolicy`.
-- Not built yet: learning from past choices. `assess` compares the selector with simpler rules, but that needs several workflows.
+- `order_by_experience` uses comparable past selections, where the customer allows it, only to decide
+  what is tried first.
+- `assess` compares the selector with simpler rules, but that needs several workflows.
 
 ## Training on several machines
 

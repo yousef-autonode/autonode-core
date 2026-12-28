@@ -16,6 +16,7 @@ from autonode_core.selection.eligible import (
     TeacherEvidence,
     eligible,
 )
+from autonode_core.selection.experience import Past, order_by_experience
 from autonode_core.selection.repair import Repair, RepairResult, Tried, Writer, repair
 from autonode_core.selection.trials import (
     Decision,
@@ -40,6 +41,7 @@ __all__ = [
     "Failure",
     "NextStep",
     "Options",
+    "Past",
     "Range",
     "Recipe",
     "Repair",
@@ -61,6 +63,7 @@ __all__ = [
     "assess",
     "diagnose",
     "eligible",
+    "order_by_experience",
     "repair",
     "select",
     "tune",

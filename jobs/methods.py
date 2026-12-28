@@ -82,7 +82,9 @@ def run_reinforce(bench: str) -> None:
         )
 
 
-def run_sft(bench: str, base_model: str = MANIFEST) -> dict[str, dict[str, Any]]:
+def run_sft(
+    bench: str, base_model: str = MANIFEST, cases: int = DEMONSTRATED_CASES, seed: int = 0
+) -> dict[str, dict[str, Any]]:
     from autonode_core.cli import load_definition
     from autonode_core.contracts import Method
     from autonode_core.models import ModelManifest
@@ -97,12 +99,14 @@ def run_sft(bench: str, base_model: str = MANIFEST) -> dict[str, dict[str, Any]]
     policy = load_definition(AccessPolicy, ROOT / f"examples/{bench}/access_policy.json")
     base = load_definition(ModelManifest, ROOT / base_model)
     chosen = BENCHES[bench]
-    cases = chosen.practice(DEMONSTRATED_CASES)
+    practised = chosen.practice(cases)
     with Ledger(output / "ledger.sqlite") as ledger:
         practice = make_demonstrations(
-            ledger, policy, output / "rows", 0, family=chosen.family, cases=cases
+            ledger, policy, output / "rows", 0, family=chosen.family, cases=practised
         )
-        job = TrainingJob(base=base.digest(), dataset_id=practice.dataset.record_id, epochs=1)
+        job = TrainingJob(
+            base=base.digest(), dataset_id=practice.dataset.record_id, epochs=1, seed=seed
+        )
         # Named after the settings and the data, so two different runs never share a folder.
         name = f"sft-{job.digest()[7:19]}"
         return train_and_measure(

@@ -18,6 +18,7 @@ from autonode_core.selection import (
     EnvironmentEvidence,
     Failure,
     NextStep,
+    Past,
     Recipe,
     Supervision,
     TeacherEvidence,
@@ -29,6 +30,7 @@ from autonode_core.selection import (
     assess,
     diagnose,
     eligible,
+    order_by_experience,
     select,
 )
 from autonode_core.store import Session
@@ -439,3 +441,33 @@ def test_strategies_must_face_the_same_workflows() -> None:
         assess([workflow("a", {}, one=Choice(recipe="sft", compute=0))])
     with pytest.raises(ContractError, match="no_workflows"):
         assess([])
+
+
+# Learning from earlier selections
+
+
+def test_what_gained_most_before_is_tried_first() -> None:
+    def past(scope: str = "a", work: str = "w1", **gains: int) -> Past:
+        runner = Scripted({name: {0.25: 120, 1: right} for name, right in gains.items()})
+        chosen = [recipe for recipe in EVERY if recipe.name in gains]
+        policy = POLICY.model_copy(update={"keep": 5})
+        decision = select(among(*chosen), INCUMBENT, runner, ACCEPTANCE, policy)
+        return Past(decision, scope, work)
+
+    same = POLICY.model_copy(update={"keep": 5})
+
+    def order(*known: Past, policy: TrialPolicy = same) -> list[str]:
+        found = order_by_experience(among(SFT, TEACHER, RL), known, policy, {"a"})
+        return [recipe.name for recipe in found.recipes]
+
+    known = past(sft=130, teacher=150, rl=140)
+    assert order(known) == ["teacher", "rl", "sft"]
+    # Nothing known against it, so it gets a turn.
+    assert order(past(sft=130, teacher=150)) == ["rl", "teacher", "sft"]
+    # One kind of work trained many times does not outvote another.
+    often = [past(sft=190, teacher=130, rl=120)] * 1
+    others = [past(work="w2", sft=110, teacher=190, rl=120)] * 5
+    assert order(*often, *others)[0] == "teacher"
+    # Another customer's results, or other limits, are not used.
+    assert order(past("b", sft=130, teacher=150, rl=140)) == ["sft", "teacher", "rl"]
+    assert order(known, policy=POLICY) == ["sft", "teacher", "rl"]
