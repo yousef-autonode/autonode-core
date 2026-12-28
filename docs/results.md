@@ -308,6 +308,6 @@ that had only the package: no access to our storage, and no network.
 | Known questions with the same prompt, the same action and the same text | 100 of 100 each |
 
 - Both workers had the same kind of GPU (A10), so this does not show how another card behaves.
-- The same worker also ran the 600 development cases, but the result was too large to send back
-  without a network and was lost. The job now writes it to the package's volume. Not rerun yet.
+- The first run lost its results on the development cases. The repeat (run 52262797549) kept them:
+  600 of 600 solved on the clean machine, as before packing, with a p95 reply time of 951 ms.
 - It was a rehearsal: nobody has approved handing this package to anyone.
