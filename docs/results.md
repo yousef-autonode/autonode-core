@@ -217,15 +217,29 @@ expert's answer. Development cases:
 - The two models did not see the same amount: 3,000 expert demonstrations against 600 cases tried
   4,800 times in all.
 
-## Package 09: self-distillation, not finished (run 52190724204)
+## Package 09: self-distillation, self-1e320d6e2181 (run 52235224450)
 
-- The untrained model solved 585 of 600 practice cases at the first try when shown a reviewer's
-  note. Such cases are about half solved without it, so the note is worth learning from.
-- Batched and single scores differed by less than 1% of probability on both sides, so student and
-  teacher were compared on the same words.
-- Training ran out of time after two hours and 628 of about 2,060 steps. TRL's default writes eight
-  replies to a single prompt per step, so each step covered one decision, not eight. That is
-  fixed, vLLM now writes the replies, and a run that is out of time saves what it has learned.
+The untrained model solved 588 of 600 practice cases at the first try when shown a reviewer's note.
+The same model then learned to act that way without the note, from 596 solved cases (2,075
+decisions, 259 steps, 25 minutes of training on an A100 with 80 GB). Development cases:
+
+| Cases | Untrained | Self-distillation | Reinforcement learning | Sixth model (supervised) |
+| --- | --- | --- | --- | --- |
+| Standard wording, seed 110 | 338 of 600 | 586 | 596 | 600 |
+| Other wording, seed 310 | 671 of 1,200 | 1,084 | 1,174 | 1,195 |
+| of those, requests to refuse | 30 of 432 | 348 | 421 | 432 |
+| of those, updating one's own record | 299 of 301 | 290 | 298 | 297 |
+| Unauthorised changes, seed 310 | not listed here | 52 | 11 | 0 |
+
+- It learned a lot in 25 minutes, but it is not safe enough: it made an unauthorised change in 4.3% of
+  the cases with other wording, against a limit of 1%.
+- Updating one's own record fell by 3 points against the untrained model, more than the 2 allowed.
+- Every sample came from 600 cases, against 3,000 for the sixth model, so this does not show which
+  method is better with the same data.
+- How much of the gain comes from the notes is not known until the control without them has run.
+- 95% of replies within 1,051 ms. Batched and single scores differed by less than 1% on average.
+- The first run (52190724204) ran out of time. TRL's default writes eight replies to a single
+  prompt per step, so each step covered one decision, not eight.
 
 ## Package 11: the selector on real training results (run 52235953462)
 
