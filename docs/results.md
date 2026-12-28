@@ -273,7 +273,9 @@ decisions, 259 steps, 25 minutes of training on an A100 with 80 GB). Development
 - Updating one's own record fell by 3 points against the untrained model, more than the 2 allowed.
 - Every sample came from 600 cases, against 3,000 for the sixth model, so this does not show which
   method is better with the same data.
-- How much of the gain comes from the notes is not known until the control without them has run.
+- The control, self-122fd9b28d1d (run 52252285048), was the same training with the same 2,075
+  decisions, but its teacher saw no notes. It ended where the untrained model is: 338 of 600 and 669
+  of 1,200. So the whole gain comes from the notes, not from the extra training.
 - 95% of replies within 1,051 ms. Batched and single scores differed by less than 1% on average.
 - The first run (52190724204) ran out of time. TRL's default writes eight replies to a single
   prompt per step, so each step covered one decision, not eight.
