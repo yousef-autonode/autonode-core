@@ -595,7 +595,9 @@ class Bench(Fake):
             self.serve,
         )  # fmt: skip
 
-    def serve(self, count: int = 60) -> None:
+    def serve(self, count: int = 600) -> None:
+        # Which cases the candidate gets differs per run. The hasty agent goes wrong in about 1 of
+        # 15, so 60 cases let it through now and then.
         self.while_serving()
         self.seed += 1
         rollout = self.rollouts[-1]

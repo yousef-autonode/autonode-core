@@ -122,7 +122,7 @@ def build(name: str) -> dict[str, Any]:
 
 
 @app.function(
-    image=image.env({"HF_HUB_OFFLINE": "1", "VLLM_NO_USAGE_STATS": "1"}),
+    image=image,
     # Another card first: a customer's will rarely be the one we tested on.
     gpu=["L4", "A10"],
     volumes={str(DELIVERY): delivery},
@@ -132,8 +132,11 @@ def build(name: str) -> dict[str, Any]:
     retries=0,
 )
 def run_elsewhere(name: str) -> tuple[dict[str, Any], list[str]]:
+    import os
     import socket
 
+    # Otherwise the server first tries the network, and waits for it.
+    os.environ |= {"HF_HUB_OFFLINE": "1", "VLLM_NO_USAGE_STATS": "1"}
     from autonode_core.errors import AutoNodeError
     from autonode_core.models import serve
     from autonode_core.portability import Reference, check_references, restore

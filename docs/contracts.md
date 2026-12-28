@@ -68,6 +68,9 @@ Event version 1 exists only to prove this mechanism. No system ever produced it.
   allow it yet, so no rollout can start until a person approves that.
 - One critical error, slow replies, a broken engine, too little feedback in the time allowed, or a
   restart of the process restores the incumbent. A withdrawn bundle cannot be rolled out again.
+- A few clean outcomes prove little. After n of them, up to about 3 in n cases may still go wrong
+  (95% confidence), so 30 outcomes can miss an error in one case out of ten. Set `minimum_outcomes`
+  with that in mind. Outcomes that arrive after a promotion can still undo it.
 - Going back does not undo what the withdrawn model already did. The receipt lists the work it had
   started.
 - `in_use` reads the serving bundle from the ledger without changing anything.
