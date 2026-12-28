@@ -149,3 +149,34 @@ def test_training_stops_when_a_rising_reward_hides_worse_results() -> None:
     for _ in range(12):
         latest = steady.add(honest, [1.0] * len(honest))
     assert latest["groups_without_signal"] == 1.0
+
+
+def test_a_serious_error_costs_more_than_doing_nothing() -> None:
+    (rollout,) = roll(Model(), CASES[:1])
+    worse = rollout.score.model_copy(update={"errors": ("unauthorised_change",)})
+    nothing = rollout.score.model_copy(update={"success": False})
+    assert outcome_reward(worse) < outcome_reward(nothing) < outcome_reward(rollout.score)
+
+
+def test_a_reply_cut_off_by_the_limit_ends_the_attempt() -> None:
+    model = Model()
+
+    def cut(prompts: list[list[int]]) -> Any:
+        return [(ids[:-1], lps[:-1]) for ids, lps in model.sample(prompts)]
+
+    (rollout,) = collect(SPEC, SIMULATOR, GRADER, CASES[:1], cut, model.codec, 0)
+    assert rollout.receipt.steps == () and set(rollout.written) == {1}
+
+
+def test_replies_must_be_complete() -> None:
+    model = Model()
+
+    def fewer(prompts: list[list[int]]) -> Any:
+        return model.sample(prompts)[:-1]
+
+    def unscored(prompts: list[list[int]]) -> Any:
+        return [(ids, lps[:-1]) for ids, lps in model.sample(prompts)]
+
+    for sample, problem in ((fewer, "missing_replies|1 of 2"), (unscored, "log probability")):
+        with pytest.raises(ContractError, match=problem):
+            collect(SPEC, SIMULATOR, GRADER, CASES[:2], sample, model.codec, 0)

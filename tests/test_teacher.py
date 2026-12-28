@@ -67,3 +67,19 @@ def test_the_teachers_extra_instructions_stay_with_the_teacher() -> None:
     )
     assert all(prompt.endswith(secret) for prompt in teacher.prompts)
     assert all(secret not in receipt.model_dump_json() for receipt in receipts)
+
+
+def test_a_right_answer_reached_through_a_broken_call_is_tried_again() -> None:
+    class Fumbling(Teacher):
+        def generate(self, messages: Any, tools: Any, decoding: Decoding) -> Generation:
+            if decoding.temperature == 0:
+                if len(messages) == 2:
+                    return Generation("", (("no_such_tool", "{}"),), "tool_calls", 1, 1, 1)
+                messages = [*messages[:2], *messages[4:]]
+            return super().generate(messages, tools, Decoding(temperature=0.7))
+
+    receipts, right = teacher_attempts(
+        SPEC, SIMULATOR, GRADER, CASES[:4], Fumbling(), [Decoding(), Decoding(temperature=0.7)]
+    )
+    assert right == [0, 4]
+    assert not any(GRADER.grade(receipt).invalid for receipt in receipts)

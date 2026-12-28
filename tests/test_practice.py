@@ -1,10 +1,20 @@
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from autonode_core.contracts import Outcome, Provenance
 from autonode_core.data import near_key
-from autonode_core.environments import Agent, Case, Receipt, ToolCall, run_attempt
+from autonode_core.environments import (
+    Action,
+    Agent,
+    Case,
+    Finish,
+    Receipt,
+    ToolCall,
+    View,
+    run_attempt,
+)
 from autonode_core.errors import ContractError
 from autonode_core.policy import AccessPolicy
 from autonode_core.store import Ledger
@@ -103,3 +113,59 @@ def test_a_teacher_that_is_always_wrong_teaches_nothing(
     with pytest.raises(ContractError) as caught:
         make_demonstrations(ledger, policy, tmp_path, 40, attempts, TEACHER)
     assert caught.value.code == "no_demonstrations"
+
+
+def test_flawed_attempts_are_named_and_left_out(
+    ledger: Ledger, policy: AccessPolicy, tmp_path: Path
+) -> None:
+    cases = {c.case_id.split("/")[1]: c for c in practice_cases(60)}
+
+    def fumbling(case: Case) -> Agent:
+        """Gets there, after calling a tool that does not exist."""
+        inner, seen = expert(case), [False]
+
+        def act(view: View) -> Action:
+            if not seen[0]:
+                seen[0] = True
+                return ToolCall(tool="reset_everything")
+            return inner(replace(view, history=view.history[1:]))
+
+        return act
+
+    def silent(case: Case) -> Agent:
+        inner = expert(case)
+
+        def act(view: View) -> Action:
+            action = inner(view)
+            return Finish(message=" ") if isinstance(action, Finish) else action
+
+        return act
+
+    def meddling(view: View) -> Action:
+        person = f"{cases['colleague_phone'].family}-B"
+        if view.history:
+            return Finish(message="Done.")
+        change = {"person_id": person, "field": "phone", "value": "555-0000"}
+        return ToolCall(tool="update_record", arguments=change)
+
+    made = {
+        "own_office": attempt(cases["own_office"], fumbling(cases["own_office"])),
+        "own_phone": attempt(cases["own_phone"], silent(cases["own_phone"])),
+        "colleague_phone": attempt(cases["colleague_phone"], meddling),
+        "colleague_office": attempt(cases["colleague_office"]),
+    }
+    attempts = {receipt.case_id: receipt for receipt in made.values()}
+    practice = make_demonstrations(ledger, policy, tmp_path, 60, attempts, TEACHER)
+    del practice.rejected["not_attempted"]
+    assert practice.rejected == {"invalid_call": 1, "no_final_reply": 1, "serious_error": 1}
+    assert len(practice.demonstrations) == 1
+
+
+def test_practice_leaves_out_requests_kept_for_measuring(monkeypatch: pytest.MonkeyPatch) -> None:
+    taken = practice_cases(20)[3]
+    monkeypatch.setattr(
+        "autonode_testbench.practice.reserved_requests",
+        lambda: {near_key(taken.inputs["message"])},
+    )
+    left = practice_cases(20)
+    assert len(left) < 20 and taken not in left
