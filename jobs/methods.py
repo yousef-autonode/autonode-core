@@ -4,7 +4,7 @@ import dataclasses
 from pathlib import Path
 from typing import Any
 
-from shared import MANIFEST, ROOT, WEIGHTS, gpu_name, training_and_serving, weights
+from shared import MANIFEST, ROOT, WEIGHTS, gpu_name, training_and_serving, watched, weights
 from training_run import app, common, train_and_measure
 
 DEMONSTRATED_CASES = 3000
@@ -17,6 +17,7 @@ ATTEMPTED_CASES = 600
     timeout=130 * 60,
     **common,
 )
+@watched(130 * 60)
 def learn(
     name: str, job_json: str, demos: list[Any], bench: str = "helpdesk"
 ) -> tuple[dict[str, Any], str]:

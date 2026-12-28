@@ -7,11 +7,14 @@ from pathlib import Path
 from typing import Any
 
 import modal
-from shared import GPUS, ROOT, WEIGHTS, gpu_name, save_output, serving, wait, weights
+from shared import GPUS, ROOT, WEIGHTS, gpu_name, save_output, serving, wait, watched, weights
 
 app = modal.App("autonode-prompt-repair")
 image = serving.add_local_dir(ROOT / "examples", "/app/examples")
 TUNING_CASES = 200
+# As it is, by hand and three rounds of three.
+TRIED = 11
+TIMED_CASES = 60
 
 
 @app.function(
@@ -22,10 +25,12 @@ TUNING_CASES = 200
     max_containers=1,
     retries=0,
 )
+@watched(80 * 60)
 def search() -> dict[str, Any]:
+    from autonode_core import progress
     from autonode_core.cli import load_definition
     from autonode_core.evaluation import CaseScore, compare, grade_all, judge
-    from autonode_core.models import Decoding, ModelManifest, fetch, run_cases, serve
+    from autonode_core.models import ALONE, Decoding, ModelManifest, fetch, run_cases, serve
     from autonode_core.policy import AcceptancePolicy, AccessPolicy
     from autonode_core.selection import Repair, Tried, Writer, repair
     from autonode_core.workflows import TaskSpec
@@ -44,6 +49,10 @@ def search() -> dict[str, Any]:
     proof_sets = {"standard": DEVELOPMENT.cases(), "reworded": DEVELOPMENT_REWORDED.cases()}
     advice: dict[str, str] = {}
     evidence: dict[str, Any] = {}
+
+    # Each proof is done before and after. What the writer needs comes on top.
+    proofs = sum(len(cases) + ALONE * TIMED_CASES for cases in proof_sets.values())
+    progress.expect(TRIED * TUNING_CASES + 2 * proofs)
 
     with serve(folder, manifest, 32768, timeout_seconds=600) as engine:
 
@@ -66,7 +75,7 @@ def search() -> dict[str, Any]:
 
         def proof(name: str) -> Any:
             def run(changed: TaskSpec) -> Tried:
-                tried = attempt(changed, proof_sets[name], 60)
+                tried = attempt(changed, proof_sets[name], TIMED_CASES)
                 which = "repaired" if advice[changed.digest()] else "as it was"
                 evidence[f"{name}, {which}"] = {
                     "right": sum(s.success for s in tried.scores),

@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import modal
-from shared import WEIGHTS, gpu_name, save_output, serving, wait, weights
+from shared import WEIGHTS, gpu_name, save_output, serving, wait, watched, weights
 
 CANDIDATE = "sft-1a38a3a33f35"
 
@@ -58,11 +58,13 @@ def profile(engine: Any) -> dict[str, Any]:
     max_containers=1,
     retries=0,
 )
+@watched(40 * 60)
 def check() -> dict[str, Any]:
     from concurrent.futures import ThreadPoolExecutor
 
     from transformers import AutoTokenizer
 
+    from autonode_core import progress
     from autonode_core.models import (
         AdapterManifest,
         Decoding,
@@ -75,7 +77,7 @@ def check() -> dict[str, Any]:
     )
     from autonode_core.models.probe import QUESTION, TOOL
     from autonode_testbench.helpdesk import SCOPE
-    from autonode_testbench.measure import DEVELOPMENT_REWORDED, CaseSet, measure
+    from autonode_testbench.measure import DEVELOPMENT_REWORDED, CaseSet, measure, work_in
 
     print(f"started on {gpu_name()}", flush=True)
     base = ModelManifest.model_validate_json(Path("/app/manifest.json").read_text())
@@ -126,6 +128,7 @@ def check() -> dict[str, Any]:
             running = [line for line in lines if line.startswith("vllm:num_requests_running")]
             found["running_after_cancel"] = running
 
+            progress.expect(work_in([few, few]))
             with ThreadPoolExecutor(2) as pool:
                 pending = [pool.submit(measure, e, few) for e in (engine, customer)]
                 untrained, adapted = [p.result() for p in pending]

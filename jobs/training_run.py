@@ -18,6 +18,7 @@ from shared import (
     serving,
     training,
     wait,
+    watched,
     weights,
     with_engine,
 )
@@ -44,6 +45,7 @@ def pinned(digest: str) -> Any:
 
 
 @app.function(image=training, gpu=TRAINING_GPUS, timeout=100 * 60, **common)
+@watched(100 * 60)
 def fit(name: str, job_json: str, demos: list[dict[str, Any]]) -> tuple[dict[str, Any], str]:
     from autonode_core.models import fetch
     from autonode_core.training import Demonstration, TrainingJob, encode_all, export, train
@@ -63,6 +65,7 @@ def fit(name: str, job_json: str, demos: list[dict[str, Any]]) -> tuple[dict[str
 
 
 @app.function(image=serving, gpu=GPUS, timeout=60 * 60, **common)
+@watched(60 * 60)
 def evaluate(
     name: str | None, manifest_json: str, bench: str = "helpdesk"
 ) -> dict[str, dict[str, Any]]:

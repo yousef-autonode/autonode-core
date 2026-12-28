@@ -8,7 +8,17 @@ from pathlib import Path
 from typing import Any
 
 import modal
-from shared import ROOT, WEIGHTS, gpu_name, measure_all, save_output, serving, wait, weights
+from shared import (
+    ROOT,
+    WEIGHTS,
+    gpu_name,
+    measure_all,
+    save_output,
+    serving,
+    wait,
+    watched,
+    weights,
+)
 
 CANDIDATE = "sft-1a38a3a33f35"
 
@@ -23,6 +33,7 @@ app = modal.App("autonode-release-test")
     max_containers=2,
     retries=0,
 )
+@watched(75 * 60)
 def evaluate(candidate: str | None) -> dict[str, dict[str, Any]]:
     from autonode_core.models import ModelManifest, fetch
     from autonode_testbench.measure import RELEASE, RELEASE_REWORDED

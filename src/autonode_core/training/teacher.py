@@ -6,6 +6,7 @@ from itertools import zip_longest
 from pathlib import Path
 from typing import Any
 
+from autonode_core import progress
 from autonode_core.environments import Case, Receipt, Simulator
 from autonode_core.errors import ContractError
 from autonode_core.evaluation import CaseScore, Grader, grade_all
@@ -91,9 +92,13 @@ def saved_attempts(
     folder.mkdir(parents=True, exist_ok=True)
     receipts: list[Receipt] = []
     totals: list[int] = []
-    for start in range(0, len(cases), batch):
-        chosen = cases[start : start + batch]
-        place = folder / f"{start:06}-{batch}.json"
+    batches = {
+        folder / f"{start:06}-{batch}.json": cases[start : start + batch]
+        for start in range(0, len(cases), batch)
+    }
+    # Further rounds on failed cases come on top, so the estimate is a little low.
+    progress.expect(sum(len(chosen) for place, chosen in batches.items() if not place.exists()))
+    for place, chosen in batches.items():
         if place.exists():
             stored = json.loads(place.read_text())
             done = [Receipt.model_validate_json(line) for line in stored["receipts"]]

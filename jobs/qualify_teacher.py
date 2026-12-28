@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import modal
-from shared import ROOT, WEIGHTS, gpu_name, save_output, serving, wait, weights
+from shared import ROOT, WEIGHTS, gpu_name, save_output, serving, wait, watched, weights
 
 app = modal.App("autonode-qualify-teacher")
 image = serving.add_local_file(ROOT / "models/qwen3.8-27b.json", "/app/teacher.json")
@@ -51,9 +51,17 @@ def download() -> dict[str, bool]:
     max_containers=1,
     retries=0,
 )
+@watched(80 * 60)
 def evaluate() -> dict[str, dict[str, Any]]:
+    from autonode_core import progress
     from autonode_core.models import Decoding, ModelManifest, serve
-    from autonode_testbench.measure import DEVELOPMENT, DEVELOPMENT_REWORDED, CaseSet, measure
+    from autonode_testbench.measure import (
+        DEVELOPMENT,
+        DEVELOPMENT_REWORDED,
+        CaseSet,
+        measure,
+        work_in,
+    )
 
     print(f"started on {gpu_name()}", flush=True)
     weights.reload()
@@ -63,6 +71,8 @@ def evaluate() -> dict[str, dict[str, Any]]:
     few = CaseSet(DEVELOPMENT_REWORDED.seed, DEVELOPMENT_REWORDED.wording, THINKING_CASES)
     plain, thinking = Decoding(), Decoding(thinking=True, max_tokens=4096)
     results = {}
+    # Thinking takes longer than this counts.
+    progress.expect(work_in([DEVELOPMENT, DEVELOPMENT_REWORDED, few, few], 0))
     options = ("--reasoning-parser", "qwen3")
     with serve(folder, manifest, 16384, options, timeout_seconds=600) as engine:
         for name, cases, decoding in (

@@ -8,7 +8,17 @@ jobs self_distill and self_distill_control start it.
 from pathlib import Path
 from typing import Any
 
-from shared import GPUS, ROOT, WEIGHTS, gpu_name, serving, training_and_serving, wait, weights
+from shared import (
+    GPUS,
+    ROOT,
+    WEIGHTS,
+    gpu_name,
+    serving,
+    training_and_serving,
+    wait,
+    watched,
+    weights,
+)
 from training_run import app, common, manifest_of, train_and_measure
 
 PRACTICE_CASES = 600
@@ -31,6 +41,7 @@ def starting_model(start: str | None) -> tuple[Any, Path]:
 @app.function(
     image=serving.add_local_python_source("from_notes"), gpu=GPUS, timeout=25 * 60, **common
 )
+@watched(25 * 60)
 def attempt(count: int, bench: str, start: str | None) -> tuple[list[str], list[int]]:
     from autonode_core.contracts.base import digest_of
     from autonode_core.models import Decoding, serve
@@ -69,6 +80,7 @@ def attempt(count: int, bench: str, start: str | None) -> tuple[list[str], list[
     timeout=45 * 60,
     **common,
 )
+@watched(45 * 60)
 def learn(
     name: str,
     job_json: str,

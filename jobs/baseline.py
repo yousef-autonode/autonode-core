@@ -4,7 +4,17 @@ from pathlib import Path
 from typing import Any
 
 import modal
-from shared import GPUS, WEIGHTS, gpu_name, measure_all, save_output, serving, wait, weights
+from shared import (
+    GPUS,
+    WEIGHTS,
+    gpu_name,
+    measure_all,
+    save_output,
+    serving,
+    wait,
+    watched,
+    weights,
+)
 
 app = modal.App("autonode-baseline")
 
@@ -17,6 +27,7 @@ app = modal.App("autonode-baseline")
     max_containers=1,
     retries=0,
 )
+@watched(60 * 60)
 def evaluate() -> dict[str, dict[str, Any]]:
     from autonode_core.models import ModelManifest, fetch
     from autonode_testbench.measure import DEVELOPMENT, DEVELOPMENT_REWORDED

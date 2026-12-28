@@ -5,6 +5,7 @@ from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
+from autonode_core import progress
 from autonode_core.environments import (
     AttemptStatus,
     Case,
@@ -37,6 +38,10 @@ class Run:
         return ordered[min(int(share * len(ordered)), len(ordered) - 1)]
 
 
+# Cases done one at a time take about ten times as long as cases that share the GPU.
+ALONE = 10
+
+
 def run_cases(
     spec: TaskSpec,
     simulator: Simulator,
@@ -52,6 +57,7 @@ def run_cases(
         if result.status is AttemptStatus.AGENT_ERROR:
             # A server failure must stop the run, not be scored as the model's mistake.
             raise ContractError("attempt_failed", f"{case.case_id}: {result.error}")
+        progress.add(ALONE if parallel == 1 else 1)
         return result.receipt, agent
 
     with ThreadPoolExecutor(parallel) as pool:

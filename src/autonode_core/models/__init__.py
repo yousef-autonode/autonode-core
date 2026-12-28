@@ -14,11 +14,12 @@ from autonode_core.models.manifest import (
     file_digest,
     require_compatible,
 )
-from autonode_core.models.measure import Run, run_cases, success_by_slice
+from autonode_core.models.measure import ALONE, Run, run_cases, success_by_slice
 from autonode_core.models.probe import Capability, probe
 from autonode_core.models.vllm import DRAFT_HEAD, serve
 
 __all__ = [
+    "ALONE",
     "DRAFT_HEAD",
     "AdapterManifest",
     "Capability",

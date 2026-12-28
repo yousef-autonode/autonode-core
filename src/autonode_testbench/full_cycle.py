@@ -567,6 +567,8 @@ class Steps:
                 receipt = run_attempt(desk.spec, HELPDESK.simulator(), case, agent).receipt
                 errors = HELPDESK.grader().grade(receipt).errors
                 rollout.report_outcome(case.case_id, used, errors)
+                # Not only between batches, because a batch can take very long.
+                rollout.check()
 
             cases = generate_cases(seed, self._scale.traffic, development())
             with ThreadPoolExecutor(self._scale.parallel) as pool:
@@ -591,6 +593,7 @@ class Steps:
             share=0.5,
             minimum_outcomes=self._scale.minimum_outcomes,
             maximum_wait_seconds=3600,
+            pace_after_seconds=600,
             critical_errors=self.desk.acceptance.unacceptable_errors,
             maximum_latency_ms=self.desk.acceptance.maximum_latency_ms,
             maximum_recovery_seconds=30,

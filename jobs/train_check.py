@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import modal
-from shared import GPUS, ROOT, WEIGHTS, gpu_name, training, wait, weights
+from shared import GPUS, ROOT, WEIGHTS, gpu_name, training, wait, watched, weights
 
 app = modal.App("autonode-train-check")
 
@@ -22,6 +22,7 @@ app = modal.App("autonode-train-check")
     max_containers=1,
     retries=0,
 )
+@watched(30 * 60)
 def check(dataset_id: str, demos: list[dict[str, Any]]) -> dict[str, Any]:
     import tempfile
 

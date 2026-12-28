@@ -63,3 +63,13 @@ Measured results are in [docs/results.md](docs/results.md).
 
 See [docs/contracts.md](docs/contracts.md) and [docs/evidence.md](docs/evidence.md) for the rules
 these enforce and their known limits.
+
+Every job checks itself, because a job that is cut off can cost as much as one that works:
+
+- After five minutes of real work it prints how long everything will take and what it will cost at
+  Modal's list prices. If that is more than 1.2 times the time it has, it stops there.
+- A job that shows no progress for 15 minutes is cancelled.
+- A release gives up after ten minutes if outcomes come in too slowly to finish within its hour.
+
+A new GPU function needs `@watched(<its timeout>)`; a test checks that. Work the code cannot count,
+such as loading a model, is not in the estimate.

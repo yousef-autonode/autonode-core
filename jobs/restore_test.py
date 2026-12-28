@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import modal
-from shared import ROOT, WEIGHTS, gpu_name, save_output, serving, wait, weights
+from shared import ROOT, WEIGHTS, gpu_name, save_output, serving, wait, watched, weights
 
 CANDIDATE = "sft-1a38a3a33f35"
 # The final comparison this model passed, from docs/results.md.
@@ -97,6 +97,7 @@ def pack(home: Path, target: Path, environment: dict[str, str], lock: str, engin
     max_containers=1,
     retries=0,
 )
+@watched(40 * 60)
 def build(name: str) -> dict[str, Any]:
     import subprocess
     import sys
@@ -131,16 +132,18 @@ def build(name: str) -> dict[str, Any]:
     max_containers=1,
     retries=0,
 )
+@watched(60 * 60)
 def run_elsewhere(name: str) -> dict[str, Any]:
     import os
     import socket
 
     # Otherwise the server first tries the network, and waits for it.
     os.environ |= {"HF_HUB_OFFLINE": "1", "VLLM_NO_USAGE_STATS": "1"}
+    from autonode_core import progress
     from autonode_core.errors import AutoNodeError
     from autonode_core.models import serve
     from autonode_core.portability import Reference, check_references, restore
-    from autonode_testbench.measure import DEVELOPMENT, measure
+    from autonode_testbench.measure import DEVELOPMENT, measure, work_in
 
     print(f"started on {gpu_name()}", flush=True)
     delivery.reload()
@@ -164,6 +167,7 @@ def run_elsewhere(name: str) -> dict[str, Any]:
         parity = check_references(engine, known, restored.bundle.decoding)
         found["references"] = vars(parity)
         print(found, flush=True)
+        progress.expect(work_in([DEVELOPMENT]))
         done = measure(engine, DEVELOPMENT, restored.bundle.decoding)
     found["development"] = done.summary
     print(found["development"]["success"], flush=True)

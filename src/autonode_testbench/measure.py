@@ -2,14 +2,14 @@
 
 import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any, Protocol
 
 from autonode_core.data import near_key
 from autonode_core.environments import Case, Receipt
 from autonode_core.evaluation import grade_all
-from autonode_core.models import Decoding, Engine, run_cases, success_by_slice
+from autonode_core.models import ALONE, Decoding, Engine, run_cases, success_by_slice
 from autonode_testbench.family import Family
 from autonode_testbench.helpdesk import (
     HELPDESK,
@@ -52,6 +52,12 @@ MEASURED = (DEVELOPMENT, DEVELOPMENT_REWORDED, RELEASE, RELEASE_REWORDED)
 def reserved_requests() -> set[str]:
     """Every request kept for measuring. Names repeat across seeds, so the seed is not enough."""
     return {near_key(case.inputs["message"]) for chosen in MEASURED for case in chosen.cases()}
+
+
+def work_in(chosen: Iterable[Cases], speed_cases: int = SPEED_CASES) -> int:
+    """What measure() will do, as progress counts it."""
+    counts = [len(cases.cases()) for cases in chosen]
+    return sum(count + ALONE * min(count, speed_cases) for count in counts)
 
 
 @dataclass(frozen=True)

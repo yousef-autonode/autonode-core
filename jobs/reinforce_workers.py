@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import modal
-from shared import GPUS, WEIGHTS, gpu_name, save_output, serving, training, wait, weights
+from shared import GPUS, WEIGHTS, gpu_name, save_output, serving, training, wait, watched, weights
 from training_run import app, common
 
 WORKERS = 2
@@ -68,6 +68,7 @@ class Remote:
 
 
 @app.function(image=training, gpu="A100", timeout=60 * 60, **common)
+@watched(60 * 60)
 def learn(name: str) -> list[dict[str, Any]]:
     from autonode_core.models import ModelManifest, fetch
     from autonode_core.training import ReinforcementJob, reinforce

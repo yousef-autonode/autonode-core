@@ -284,6 +284,21 @@ def test_missing_feedback_keeps_the_incumbent(releaser: Session, evaluation_id: 
     assert run.rollout.check() is ReleaseDecision.ROLLBACK
 
 
+def test_a_hopeless_pace_ends_the_rollout_early(releaser: Session, evaluation_id: str) -> None:
+    run = make(releaser, evaluation_id)
+    run.rollout._policy = ROLLOUT.model_copy(update={"pace_after_seconds": 600.0})
+    run.rollout.start(approved_by="yousef")
+    run.work(20)
+    known = len(run.rollout._seen.outcomes)
+    assert 5 <= known <= 15
+    run.now = 601  # at least 30 of the 30 by the end
+    assert run.rollout.check() is ReleaseDecision.STAGE
+    run.now = 1850  # at most 29
+    assert run.rollout.check() is ReleaseDecision.ROLLBACK
+    assert run.rollout.receipt is not None
+    assert "outcomes in the time allowed" in run.rollout.receipt.reason
+
+
 def test_an_interrupted_rollout_is_withdrawn(releaser: Session, evaluation_id: str) -> None:
     assert recover(releaser, APPROVED, "original") == "original"
     run = make(releaser, evaluation_id)

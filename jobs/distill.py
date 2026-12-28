@@ -7,7 +7,7 @@ Costs about $3 for the student, plus about $2.50 for the teacher.
 from pathlib import Path
 from typing import Any
 
-from shared import ROOT, WEIGHTS, gpu_name, serving, wait, weights
+from shared import ROOT, WEIGHTS, gpu_name, serving, wait, watched, weights
 from teacher_run import PRACTICE_CASES, TEACHER_INSTRUCTIONS, TEACHER_PATH, asked, rounds
 from training_run import app, train_and_measure
 
@@ -22,6 +22,7 @@ from training_run import app, train_and_measure
     max_containers=1,
     retries=0,
 )
+@watched(100 * 60)
 def collect(name: str) -> tuple[list[str], list[int]]:
     from autonode_core.models import ModelManifest, serve
     from autonode_core.training import Instructed, saved_attempts, teacher_attempts

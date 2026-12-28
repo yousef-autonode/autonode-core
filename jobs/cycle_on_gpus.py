@@ -6,7 +6,18 @@ from pathlib import Path
 from typing import Any
 
 import modal
-from shared import ROOT, WEIGHTS, gpu_name, measure_all, serving, training, weights
+from shared import (
+    ROOT,
+    WEIGHTS,
+    Standstill,
+    beats,
+    gpu_name,
+    measure_all,
+    serving,
+    training,
+    watched,
+    weights,
+)
 from training_run import TRAINING_GPUS, app, common, fit, manifest_of
 
 # Which call has which step, for calls that nobody noted down before a crash.
@@ -22,10 +33,17 @@ def once(key: str, work: Any) -> Any:
         claims.put(f"ran/{key}", claims.get(f"ran/{key}", 0) + 1)
         return work()
 
-    def of(call_id: str) -> Any:
-        return modal.FunctionCall.from_id(call_id).get()
+    mine = modal.current_function_call_id() or key
 
-    return run_once(claims, key, modal.current_function_call_id() or key, of, do)
+    def of(call_id: str) -> Any:
+        while True:
+            try:
+                return modal.FunctionCall.from_id(call_id).get(timeout=60)
+            except TimeoutError:
+                # Its progress is ours.
+                beats.put(mine, beats.get(call_id, None))
+
+    return run_once(claims, key, mine, of, do)
 
 
 @app.function(
@@ -55,6 +73,7 @@ def _folder(model: str) -> tuple[Path, Any]:
 @app.function(
     image=serving.add_local_python_source("cycle_on_gpus"), gpu=CARD, timeout=60 * 60, **common
 )
+@watched(60 * 60)
 def measure_once(key: str, model: str, sets: tuple[str, ...], count: int | None) -> Any:
     from autonode_testbench.full_cycle import chosen_sets
 
@@ -157,6 +176,7 @@ class Modal:
             self.die_at = None
             raise Death
         started = time.monotonic()
+        standstill = Standstill(call.object_id)
         while True:
             try:
                 return call.get(timeout=60)
@@ -166,6 +186,9 @@ class Modal:
                 if waited > GIVE_UP_SECONDS:
                     call.cancel()
                     raise SystemExit("a job took too long, so it was cancelled") from None
+                if standstill.reached():
+                    call.cancel()
+                    raise SystemExit("a job made no progress, so it was cancelled") from None
 
     def engine(self, model: str) -> Any:
         return _Remote(model)

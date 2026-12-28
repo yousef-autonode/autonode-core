@@ -13,6 +13,7 @@ from autonode_core.errors import ContractError
 from autonode_core.evaluation import grade_all
 from autonode_core.models import Decoding, ModelManifest, run_cases
 from autonode_core.models.local import read_calls
+from autonode_core.progress import Progress, WillNotFinish, watching
 from autonode_core.training import (
     ReinforcementJob,
     TokenDistillationJob,
@@ -91,6 +92,12 @@ def test_a_small_model_learns_and_works_without_a_gpu(ledger, policy, tmp_path: 
         assert train(job, manifest, base, examples, run)["resumed_from"] is not None
         shutil.rmtree(tmp_path / "new", ignore_errors=True)
         return export(manifest, base, run / "adapter", tmp_path / "new")
+
+    # Training that cannot fit stops after a few steps, not when its time is up.
+    hopeless = Progress(1, trial_seconds=0)
+    long = TrainingJob(base=manifest.digest(), dataset_id="local", epochs=10**6, batch_size=1)
+    with watching(hopeless), pytest.raises(WillNotFinish):
+        train(long, manifest, base, examples, tmp_path / "hopeless")
 
     assert solved(base, manifest) == 0
     # On some processors a model this small gets stuck on a single word. Another start helps.

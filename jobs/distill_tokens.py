@@ -7,7 +7,7 @@ follows the ordinary instructions here, so it can teach no more than it does wit
 from pathlib import Path
 from typing import Any
 
-from shared import ROOT, WEIGHTS, gpu_name, python, training, wait, weights, with_engine
+from shared import ROOT, WEIGHTS, gpu_name, python, training, wait, watched, weights, with_engine
 from teacher_run import PRACTICE_CASES, TEACHER_PATH, asked
 from training_run import app, common, train_and_measure
 
@@ -45,6 +45,7 @@ def stored(folder: str) -> tuple[list[str], list[int]]:
     timeout=85 * 60,
     **common,
 )
+@watched(85 * 60)
 def learn(name: str, job_json: str, demos: list[dict[str, Any]]) -> tuple[dict[str, Any], str]:
     from transformers import AutoTokenizer
 

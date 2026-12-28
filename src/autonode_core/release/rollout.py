@@ -31,6 +31,9 @@ class RolloutPolicy(Contract):
     minimum_outcomes: int = Field(ge=1)
     # Without enough outcomes by then, the incumbent stays.
     maximum_wait_seconds: float = Field(gt=0)
+    # Only for work that arrives steadily: from here on, go back at once if the outcomes come too
+    # slowly to reach the minimum in time.
+    pace_after_seconds: float | None = Field(default=None, gt=0)
     # Any single one of these ends the rollout.
     critical_errors: tuple[Name, ...] = Field(min_length=1)
     # Of the candidate's latest replies, this many, at most 5% may exceed the limit.
@@ -192,9 +195,21 @@ class Rollout:
                 self._record(ReleaseDecision.STAGE, f"{self._share:.0%} of the work")
             elif enough and replies >= self._policy.latency_replies:
                 self._record(ReleaseDecision.PROMOTE, f"{known} outcomes without a critical error")
-            elif self._clock() - self._started > self._policy.maximum_wait_seconds:
-                self._roll_back(f"only {known - self._before} outcomes in the time allowed")
+            elif (expected := self._outcomes_in_time(known)) is not None:
+                self._roll_back(f"only {expected} outcomes in the time allowed")
             return self.decision
+
+    def _outcomes_in_time(self, known: int) -> int | None:
+        """How many there will be, if that is too few. None while there is hope."""
+        assert self._started is not None
+        policy, since = self._policy, known - self._before
+        passed = self._clock() - self._started
+        if passed > policy.maximum_wait_seconds:
+            return since
+        if policy.pace_after_seconds is None or passed < policy.pace_after_seconds:
+            return None
+        expected = int(since / passed * policy.maximum_wait_seconds)
+        return expected if expected < policy.minimum_outcomes else None
 
     def generate(
         self, unit: str, messages: list[Message], tools: list[dict[str, Any]], decoding: Decoding

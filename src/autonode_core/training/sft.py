@@ -8,6 +8,7 @@ from typing import Any
 
 from pydantic import Field
 
+from autonode_core import progress
 from autonode_core.contracts.base import Contract, Digest, Identifier
 from autonode_core.errors import ContractError
 from autonode_core.models.manifest import ModelManifest, file_digest, load_weights
@@ -54,7 +55,10 @@ class TrainingJob(Contract):
 
 
 def time_limit(seconds: float) -> Any:
-    """Ends training after this long, so that what was learned is saved before the worker ends."""
+    """Ends training after this long, so that what was learned is saved before the worker ends.
+
+    An open Progress stops it much earlier if it is clear that the time is too short.
+    """
     import time
 
     from transformers import TrainerCallback
@@ -62,8 +66,10 @@ def time_limit(seconds: float) -> Any:
     class TimeLimit(TrainerCallback):  # type: ignore[misc]
         def on_train_begin(self, args: Any, state: Any, control: Any, **_: Any) -> None:
             self.ends = time.monotonic() + seconds
+            progress.expect(state.max_steps - state.global_step, seconds)
 
         def on_step_end(self, args: Any, state: Any, control: Any, **_: Any) -> None:
+            progress.add()
             if time.monotonic() > self.ends:
                 print(f"time is up after step {state.global_step}", flush=True)
                 control.should_training_stop = True
