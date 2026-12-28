@@ -39,7 +39,7 @@ def handle(engine: Any, count: int = 40) -> list[Any]:
 
 def test_live_work_is_the_same_with_and_without_a_shadow() -> None:
     alone, candidate = handle(Engine()), Engine(hasty_agent)
-    shadow = Shadow(Engine(), candidate, SPEC)
+    shadow = Shadow(Engine(), candidate, SPEC, waiting=1000)
     assert handle(shadow) == alone
     report = shadow.finish()
     assert report.asked == report.compared + report.dropped and not report.dropped
@@ -100,7 +100,7 @@ def test_what_keeps_a_candidate_from_a_rollout() -> None:
 
 def test_after_the_end_only_the_incumbent_is_asked() -> None:
     candidate = Engine()
-    shadow = Shadow(Engine(), candidate, SPEC)
+    shadow = Shadow(Engine(), candidate, SPEC, waiting=1000)
     handle(shadow, 2)
     asked = shadow.finish().asked
     before = len(candidate.requests)
