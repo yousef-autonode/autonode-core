@@ -42,6 +42,7 @@ class _Base(BaseHTTPRequestHandler):
 
 class Desk(ThreadingHTTPServer):
     daemon_threads = True
+    request_queue_size = 128
 
     def __init__(self, cases: list[Case]) -> None:
         super().__init__(("127.0.0.1", 0), _DeskHandler)
@@ -154,12 +155,16 @@ def call_desk(url: str, request: str, tool: str, arguments: dict[str, Any]) -> A
             return json.load(response)
     except urllib.error.HTTPError as error:
         raise ToolRefused(json.load(error)["error"]) from None
+    except urllib.error.URLError as error:
+        # How a time-out looks while still connecting.
+        raise (error.reason if isinstance(error.reason, TimeoutError) else error) from None
 
 
 class ModelServer(ThreadingHTTPServer):
     """Answers as a scripted agent would, in the format of a real model server."""
 
     daemon_threads = True
+    request_queue_size = 128
 
     def __init__(self, agent: Any) -> None:
         super().__init__(("127.0.0.1", 0), _ModelHandler)

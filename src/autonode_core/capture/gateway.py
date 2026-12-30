@@ -26,6 +26,8 @@ MAXIMUM_BODY = 64 * 1024 * 1024
 
 class Gateway(ThreadingHTTPServer):
     daemon_threads = True
+    # Python's own 5 makes callers wait a second or more when many connect at once.
+    request_queue_size = 128
 
     def __init__(
         self,
