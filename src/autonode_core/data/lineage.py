@@ -2,7 +2,9 @@
 
 from dataclasses import dataclass
 
-from autonode_core.contracts.records import DatasetVersion, Release, Trial
+from autonode_core.contracts.records import DatasetVersion, Evaluation, Release, Trial
+from autonode_core.errors import PolicyViolation
+from autonode_core.policy.access import Role
 from autonode_core.store.ledger import Session
 
 
@@ -15,7 +17,12 @@ class Affected:
 
 
 def affected_by(session: Session, task_id: str) -> Affected:
-    """Follows trained models into later trials: a model built on an affected one is affected."""
+    """Follows trained models into later trials: a model built on an affected one is affected.
+
+    Only an evaluator may ask. Other roles see part of the ledger, and would report too little.
+    """
+    if session.identity.role is not Role.EVALUATOR:
+        raise PolicyViolation("role_denied", "only an evaluator sees everything built on a task")
     datasets = {d.record_id for d in session.all(DatasetVersion) if task_id in d.source_task_ids}
     all_trials = session.all(Trial)
     trials: list[str] = []
@@ -31,9 +38,11 @@ def affected_by(session: Session, task_id: str) -> Affected:
                 if trial.candidate_model is not None:
                     models.add(trial.candidate_model)
                 found = True
-    releases = [
-        r.record_id for r in session.all(Release) if r.model in models or r.previous_model in models
-    ]
+    # A release names a bundle, and only its evaluation says which model is inside.
+    tested = {e.record_id: e.model for e in session.all(Evaluation)}
+    releases = session.all(Release)
+    bundles = {r.model for r in releases if tested.get(r.evaluation_id or "") in models} | models
+    found_in = [r.record_id for r in releases if {r.model, r.previous_model} & bundles]
     return Affected(
-        tuple(sorted(datasets)), tuple(sorted(trials)), tuple(sorted(models)), tuple(releases)
+        tuple(sorted(datasets)), tuple(sorted(trials)), tuple(sorted(models)), tuple(found_in)
     )

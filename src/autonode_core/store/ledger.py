@@ -176,12 +176,22 @@ class Session:
     def identity(self) -> Identity:
         return self._identity
 
-    def all(self, cls: type[R], task_id: str | None = None) -> list[R]:
-        """Records of one type that this identity may read, oldest first."""
+    def all(
+        self, cls: type[R], task_id: str | None = None, *, cutoff: int | None = None
+    ) -> list[R]:
+        """Records of one type that this identity may read, oldest first. With a cutoff, only those
+        that were in the ledger by then."""
         rows = self._db.execute(
             "SELECT body FROM records WHERE scope_id = ? AND record_type = ?"
-            " AND (CAST(? AS TEXT) IS NULL OR task_id = ?) ORDER BY position",
-            (self._scope, cls.model_fields["record_type"].default, task_id, task_id),
+            " AND (CAST(? AS TEXT) IS NULL OR task_id = ?)"
+            " AND position <= ? ORDER BY position",
+            (
+                self._scope,
+                cls.model_fields["record_type"].default,
+                task_id,
+                task_id,
+                self._last_position() if cutoff is None else cutoff,
+            ),
         )
         records = [_load(row[0]) for row in rows]
         return [

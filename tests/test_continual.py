@@ -13,6 +13,7 @@ from test_release import APPROVED, BASE, ROLLOUT, SPEC, Engine, bundle
 
 from autonode_core.cli import main
 from autonode_core.continual import (
+    Always,
     AutonomyPolicy,
     Control,
     Curated,
@@ -23,8 +24,10 @@ from autonode_core.continual import (
     Guard,
     Journal,
     Pace,
+    Permit,
     Released,
     Selected,
+    Stopped,
     Tested,
     TriggerPolicy,
     Window,
@@ -121,13 +124,13 @@ class Fake:
     def curate(self, key: str, frozen: Frozen) -> Curated:
         return self._do(key, Curated(dataset_id="data"))
 
-    def diagnose(self, key: str, data: Curated) -> Diagnosed:
+    def diagnose(self, key: str, data: Curated, frozen: Frozen, permit: Permit) -> Diagnosed:
         return self._do(key, Diagnosed(next_step=NextStep.TRAIN, reason="the model's own"))
 
-    def select(self, key: str, data: Curated, maximum_compute: float) -> Selected:
+    def select(self, key: str, data: Curated, maximum_compute: float, permit: Permit) -> Selected:
         return self._do(key, Selected(candidate=B, compute=5, reason="best"))
 
-    def test(self, key: str, candidate: str, holdout: str) -> Tested:
+    def test(self, key: str, candidate: str, holdout: str, permit: Permit) -> Tested:
         self.holdouts.append(holdout)
         return self._do(key, Tested(accepted=True, evaluation_id="eval", reason="passed"))
 
@@ -557,7 +560,7 @@ class Bench(Fake):
     def parent(self) -> str:
         return in_use(self.releaser, self.original.digest())
 
-    def test(self, key: str, candidate: str, holdout: str) -> Tested:
+    def test(self, key: str, candidate: str, holdout: str, permit: Permit) -> Tested:
         snapshot = self.curator.take_snapshot([], PROVENANCE)
         about: dict[str, Any] = {"scope_id": "demo_customer", "provenance": PROVENANCE}
         data = DatasetVersion(
@@ -682,7 +685,7 @@ def test_a_crash_right_after_the_promotion_promotes_once(journal: Journal, work:
 
 
 def test_an_objection_prevents_a_rollout_from_starting(work: Bench) -> None:
-    tested = work.test("k", B, "sealed-1")
+    tested = work.test("k", B, "sealed-1", Always())
     new = bundle(tested.evaluation_id)
     rollout = Rollout(
         work.releaser,
@@ -696,3 +699,40 @@ def test_an_objection_prevents_a_rollout_from_starting(work: Bench) -> None:
     with pytest.raises(AutoNodeError, match="objection"):
         rollout.start(None)
     assert not work.releaser.all(Release)
+
+
+@pytest.mark.parametrize("state", [Control.STOPPED, Control.SUSPENDED])
+def test_a_step_under_way_starts_no_more_jobs_after_a_stop(
+    journal: Journal, state: Control
+) -> None:
+    started = []
+
+    class Long(Fake):
+        def select(
+            self, key: str, data: Curated, maximum_compute: float, permit: Permit
+        ) -> Selected:
+            for number in range(5):
+                permit.require()
+                started.append(number)
+                if number == 1 and journal.control("helpdesk") is Control.RUNNING and once:
+                    once.clear()
+                    journal.set_control("helpdesk", state, "yousef", "enough")
+                    assert permit.ended() == (state is Control.STOPPED)
+            return super().select(key, data, maximum_compute, permit)
+
+    once = [True]
+    held = run(journal, Long())
+    assert started == [0, 1]
+    assert held.ending is (Ending.PAUSE if state is Control.STOPPED else None)
+    if state is Control.SUSPENDED:
+        for _ in range(4):  # being interrupted is not failing
+            journal.set_control("helpdesk", Control.RUNNING, "yousef", "go on")
+            once.append(True)
+            assert run(journal, Long()).ending is None
+        journal.set_control("helpdesk", Control.RUNNING, "yousef", "go on")
+        assert run(journal, Long()).ending is Ending.PROMOTE
+
+
+def test_only_a_switch_that_exists_stops_work() -> None:
+    Always().require()
+    assert not Always().ended() and Stopped("x").code == "stopped"

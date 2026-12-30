@@ -7,6 +7,7 @@ from conftest import PROVENANCE
 
 from autonode_core.contracts import (
     DatasetVersion,
+    Evaluation,
     Event,
     Method,
     Outcome,
@@ -222,12 +223,26 @@ def test_a_revocation_finds_every_affected_dataset_trial_and_release(
     first = trial("base", train, "m1")
     trial("base", other, "clean")
     releaser = ledger.session(policy, next(i for i in policy.identities if i.name == "releaser"))
+    tested = Evaluation(
+        scope_id=SCOPE,
+        provenance=PROVENANCE,
+        model="m2",
+        dataset_id=built.datasets[Split.RELEASE].record_id,
+        split=Split.RELEASE,
+        grader_version="v2",
+        case_count=1,
+        metrics={"accepted": 1},
+        acceptance_policy_digest="sha256:" + "0" * 64,
+    )
+    evaluator.append(tested)
     release = Release(
         scope_id=SCOPE,
         provenance=PROVENANCE,
         decision=ReleaseDecision.ROLLBACK,
         mode=ReleaseMode.MANUAL,
-        model="m2",
+        # A release names a bundle, and only the evaluation knows the model inside.
+        model="bundle-of-m2",
+        evaluation_id=tested.record_id,
         previous_model="base",
         acceptance_policy_digest="sha256:" + "0" * 64,
         reason="test",
@@ -239,3 +254,5 @@ def test_a_revocation_finds_every_affected_dataset_trial_and_release(
     assert set(affected.trials) == {first.record_id, later.record_id}
     assert affected.models == ("m1", "m2")
     assert affected.releases == (release.record_id,)
+    with pytest.raises(PolicyViolation, match="role_denied"):
+        affected_by(curator, train.source_task_ids[0])

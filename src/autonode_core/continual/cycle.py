@@ -7,6 +7,7 @@ from typing import Protocol, TypeVar
 from pydantic import Field
 
 from autonode_core.continual.journal import Control, Cycle, Ending, Frozen, Journal, Pace
+from autonode_core.continual.remote import Permit, Stopped
 from autonode_core.contracts import ReleaseDecision, Split
 from autonode_core.contracts.base import Contract, Digest, Identifier, Name
 from autonode_core.errors import PolicyViolation
@@ -64,7 +65,10 @@ Guard = Callable[[], str | None]
 
 class Work(Protocol):
     """Does the steps. Called again with the same key after a crash, a step must pick up the job
-    it started under that key, not start a second one."""
+    it started under that key, not start a second one.
+
+    A step that starts jobs asks the permit before each one, and cancels them when it has ended.
+    """
 
     def parent(self) -> str: ...
 
@@ -72,11 +76,13 @@ class Work(Protocol):
 
     def curate(self, key: str, frozen: Frozen) -> Curated: ...
 
-    def diagnose(self, key: str, data: Curated) -> Diagnosed: ...
+    def diagnose(self, key: str, data: Curated, frozen: Frozen, permit: Permit) -> Diagnosed: ...
 
-    def select(self, key: str, data: Curated, maximum_compute: float) -> Selected: ...
+    def select(
+        self, key: str, data: Curated, maximum_compute: float, permit: Permit
+    ) -> Selected: ...
 
-    def test(self, key: str, candidate: str, holdout: str) -> Tested: ...
+    def test(self, key: str, candidate: str, holdout: str, permit: Permit) -> Tested: ...
 
     def release(self, key: str, candidate: str, tested: Tested, guard: Guard) -> Released: ...
 
@@ -122,6 +128,20 @@ def run_cycle(
         raise AssertionError("every path ends the cycle")
 
 
+class _Permit:
+    def __init__(self, journal: Journal, frozen: Frozen) -> None:
+        self._journal, self._frozen = journal, frozen
+
+    def ended(self) -> bool:
+        cycle = self._journal.find(self._frozen.cycle_id)
+        return cycle is None or cycle.ending is not None
+
+    def require(self) -> None:
+        state = self._journal.control(self._frozen.workflow)
+        if state is not Control.RUNNING or self.ended():
+            raise Stopped(f"{self._frozen.workflow} is {state}")
+
+
 class _Run:
     def __init__(
         self,
@@ -135,11 +155,14 @@ class _Run:
         self._journal, self._frozen, self._work = journal, frozen, work
         self._policy, self._acceptance, self._wait = policy, acceptance, wait
         self._id = frozen.cycle_id
+        self._permit = _Permit(journal, frozen)
 
     def steps(self) -> None:
-        work = self._work
+        work, permit = self._work, self._permit
         data = self._step("curate", Curated, lambda key: work.curate(key, self._frozen))
-        found = self._step("diagnose", Diagnosed, lambda key: work.diagnose(key, data))
+        found = self._step(
+            "diagnose", Diagnosed, lambda key: work.diagnose(key, data, self._frozen, permit)
+        )
         if found.next_step is NextStep.NOTHING:
             raise _End(Ending.RETAIN, found.reason)
         if found.next_step is not NextStep.TRAIN:
@@ -147,7 +170,7 @@ class _Run:
             raise _End(Ending.PAUSE, f"{found.next_step}: {found.reason}")
 
         limit = self._policy.maximum_compute
-        chosen = self._step("select", Selected, lambda key: work.select(key, data, limit))
+        chosen = self._step("select", Selected, lambda key: work.select(key, data, limit, permit))
         if chosen.compute > limit:
             raise _End(Ending.PAUSE, f"used {chosen.compute:g} of {limit:g} compute")
         if chosen.candidate is None:
@@ -157,7 +180,7 @@ class _Run:
         holdout = self._journal.take_holdout(self._id, self._policy.holdouts)
         if holdout is None:
             raise _End(Ending.PAUSE, "every sealed case set has been used")
-        tested = self._step("test", Tested, lambda key: work.test(key, candidate, holdout))
+        tested = self._step("test", Tested, lambda key: work.test(key, candidate, holdout, permit))
         if tested.accepted is None:
             raise _End(Ending.PAUSE, f"grading is uncertain: {tested.reason}")
         if not tested.accepted:
@@ -215,6 +238,11 @@ class _Run:
                 raise _End(Ending.PAUSE, f"{name} is not allowed: {refused}") from refused
             except _End:
                 raise
+            except Stopped:
+                self._journal.give_back(self._id, name)
+                self._require_running()
+                # Resumed in the meantime.
+                continue
             except Exception as error:
                 tried += 1
                 problem = f"{type(error).__name__}: {error}"

@@ -56,8 +56,8 @@ class TrialPolicy(Contract):
     keep: int = Field(default=2, ge=1)
     # A recipe outside the better half goes on anyway if its last step up gained this much.
     still_improving: float = Field(default=0.05, gt=0)
-    # At full effort, recipes with lower bounds this close to the best are repeated and,
-    # if still this close, separated by compute instead.
+    # At full effort, recipes with lower bounds this close to the best are repeated. If still this
+    # close, and no better or worse case by case, the cheaper one is taken.
     close: float = Field(default=0.01, ge=0)
     seeds: tuple[int, ...] = Field(default=(0,), min_length=1)
 
@@ -207,6 +207,7 @@ class _Trials:
         self._incumbent, self._runner = incumbent, runner
         self._acceptance, self._policy = acceptance, policy
         self.notes: list[TrialNote] = []
+        self._scores: dict[tuple[str, int], list[CaseScore]] = {}
         self.out_of_compute = False
 
     def can_afford(self, compute: float) -> bool:
@@ -237,6 +238,8 @@ class _Trials:
             # Otherwise a method could win by using more than the others were given.
             why = f"used {result.compute:.0f} of {limit:.0f} compute"
             return _failed(recipe, effort, seed, result.compute, why)
+        if effort == 1:
+            self._scores[recipe.name, seed] = result.scores
         comparison = compare(
             self._incumbent,
             result.scores,
@@ -311,8 +314,36 @@ class _Trials:
         return math.fsum(note.compute for note in full) / len(full)
 
     def near_best(self, recipes: list[Recipe]) -> list[Recipe]:
-        best = max(self.bound(recipe) for recipe in recipes)
-        return [r for r in recipes if self.bound(r) >= best - self._policy.close]
+        """The best one, and those that the cases themselves cannot tell from it."""
+        best = max(recipes, key=lambda recipe: (self.bound(recipe), recipe.name))
+        limit = self.bound(best) - self._policy.close
+        return [r for r in recipes if self.bound(r) >= limit and not self._worse(r, best)]
+
+    def _worse(self, recipe: Recipe, best: Recipe) -> bool:
+        """Compared directly, so that a small but certain loss is not traded for a lower price."""
+        if recipe.name == best.name:
+            return False
+        seeds = [
+            seed
+            for seed in self._policy.seeds
+            if {(recipe.name, seed), (best.name, seed)} <= self._scores.keys()
+        ]
+        groups: dict[str, str] = {}
+
+        def pooled(name: str) -> list[CaseScore]:
+            found = []
+            for seed in seeds:
+                for score in self._scores[name, seed]:
+                    case_id = f"{seed}/{score.case_id}"
+                    groups[case_id] = self._family_of(score)
+                    found.append(score.model_copy(update={"case_id": case_id}))
+            return found
+
+        mine, theirs = pooled(recipe.name), pooled(best.name)
+        found = compare(
+            mine, theirs, self._acceptance.confidence, family_of=lambda s: groups[s.case_id]
+        )
+        return found.interval[0] > 0
 
 
 def _failed(recipe: Recipe, effort: float, seed: int, compute: float, why: str) -> TrialNote:

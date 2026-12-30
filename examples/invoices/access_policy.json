@@ -82,6 +82,36 @@
       "store",
       "train",
       "teacher"
+    ],
+    "outcome.errors": [
+      "collect",
+      "store"
+    ],
+    "correction.steps": [
+      "collect",
+      "store",
+      "train",
+      "teacher"
+    ],
+    "correction.message": [
+      "collect",
+      "store",
+      "train",
+      "teacher"
+    ],
+    "correction.note": [
+      "collect",
+      "store",
+      "train",
+      "teacher"
+    ],
+    "private.before": [
+      "collect",
+      "store"
+    ],
+    "private.after": [
+      "collect",
+      "store"
     ]
   }
 }

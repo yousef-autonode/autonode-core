@@ -1,11 +1,13 @@
 """Moves a small, stable share of the work to a new bundle, and moves it back if that goes wrong."""
 
 import hashlib
+import math
 import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from itertools import pairwise
+from statistics import NormalDist
 from typing import Annotated, Any, Self
 
 from pydantic import Field, model_validator
@@ -40,6 +42,10 @@ class RolloutPolicy(Contract):
     latency_replies: int = Field(default=100, ge=40)
     maximum_latency_ms: float = Field(gt=0)
     maximum_recovery_seconds: float = Field(gt=0)
+    # Of the work that both handle at the same time, the share that the candidate must be proven to
+    # solve more often than the incumbent. 0 means any proven gain. None is only for a change that
+    # is not meant to solve more: then errors and speed are all that is checked.
+    minimum_live_gain: float | None = Field(ge=-1, lt=1)
 
     @model_validator(mode="after")
     def _shares_rise(self) -> Self:
@@ -73,8 +79,11 @@ class RollbackReceipt(Contract):
 
 @dataclass
 class _Seen:
-    """What the candidate has done so far in this rollout."""
+    """What the candidate has done so far in this rollout, and what the incumbent solved."""
 
+    # Whether each unit was solved, by who handled it.
+    solved: dict[str, bool] = field(default_factory=dict)
+    solved_by_incumbent: dict[str, bool] = field(default_factory=dict)
     outcomes: dict[str, tuple[str, ...]] = field(default_factory=dict)
     units: set[str] = field(default_factory=set)
     latencies_ms: list[float] = field(default_factory=list)
@@ -126,9 +135,13 @@ class Rollout:
             if self.decision is not None:
                 raise ContractError("already_started", self.decision)
             self._require_accepted()
-            past = [r for r in self._session.all(Release) if r.model == self.candidate]
-            if any(r.decision is ReleaseDecision.ROLLBACK for r in past):
-                raise PolicyViolation("quarantined", "this bundle was withdrawn before")
+            releases = self._session.all(Release)
+            past = [r for r in releases if r.model == self.candidate]
+            # By model too: every test gives the same model another bundle name.
+            if any(r.decision is ReleaseDecision.ROLLBACK for r in past) or (
+                self._tested() in quarantined(self._session)
+            ):
+                raise PolicyViolation("quarantined", "this model was withdrawn before")
             reason = self._objection()
             if reason is not None:
                 raise PolicyViolation("objection", reason)
@@ -136,16 +149,18 @@ class Rollout:
             self._record(ReleaseDecision.STAGE, f"{self._share:.0%} of the work")
             self._started = self._clock()
 
+    def _tested(self) -> str:
+        return (self._bundle.adapter or self._bundle.model).digest()
+
     def _require_accepted(self) -> None:
         """The evidence must be about this very model, under these very pass marks."""
         if self._bundle.evaluation_id is None:
             raise PolicyViolation("missing_evidence", "the bundle names no evaluation")
         evaluation = self._session.get(self._bundle.evaluation_id)
-        tested = self._bundle.adapter or self._bundle.model
         if (
             not isinstance(evaluation, Evaluation)
             or evaluation.split is not Split.RELEASE
-            or evaluation.model != tested.digest()
+            or evaluation.model != self._tested()
             or evaluation.acceptance_policy_digest != self._acceptance.digest()
         ):
             raise PolicyViolation("wrong_evidence", "the evaluation is not about this release")
@@ -168,15 +183,26 @@ class Rollout:
     def engine_for(self, unit: str) -> Engine:
         return _Routed(self, unit)
 
-    def report_outcome(self, unit: str, bundle: str, errors: tuple[str, ...]) -> None:
-        """May arrive long after the reply, and after a promotion."""
+    def report_outcome(
+        self, unit: str, bundle: str, errors: tuple[str, ...], success: bool | None = None
+    ) -> None:
+        """May arrive long after the reply, and after a promotion. Report the incumbent's too: the
+        candidate is compared with them. success is needed for that comparison."""
         if bundle != self.candidate:
+            if success is not None and bundle == self.incumbent:
+                with self._lock:
+                    self._seen.solved_by_incumbent[unit] = success
             return
         with self._lock:
             self._seen.outcomes[unit] = errors
+            if success is not None:
+                self._seen.solved[unit] = success
             serious = sorted(set(errors) & set(self._policy.critical_errors))
             if serious:
-                self._roll_back(f"{', '.join(serious)} on {unit}")
+                self._roll_back(f"{', '.join(serious)} on {unit}", quarantine=True)
+            # Far surer than the promotion has to be, because this is looked at all the time.
+            elif self._policy.minimum_live_gain is not None and self._live_gain(0.999)[1] < 0:
+                self._roll_back(self._compared(), quarantine=True)
 
     def check(self) -> ReleaseDecision | None:
         """Promote, go back or keep waiting. Call it regularly."""
@@ -189,20 +215,59 @@ class Rollout:
                 return self.decision
             known, replies = len(self._seen.outcomes), len(self._seen.latencies_ms)
             enough = known - self._before >= self._policy.minimum_outcomes
+            if self._policy.minimum_live_gain is not None:
+                enough = enough and self._controls() >= self._policy.minimum_outcomes
+                if enough and self._live_gain()[0] <= self._policy.minimum_live_gain:
+                    why = f"no proven gain on live work: {self._compared()}"
+                    self._roll_back(why, quarantine=True)
+                    return self.decision
             if enough and replies >= self._policy.latency_replies and self._wider:
                 self._share, self._before = self._wider.pop(0), known
                 self._started = self._clock()
                 self._record(ReleaseDecision.STAGE, f"{self._share:.0%} of the work")
             elif enough and replies >= self._policy.latency_replies:
-                self._record(ReleaseDecision.PROMOTE, f"{known} outcomes without a critical error")
+                why = f"{known} outcomes without a critical error"
+                if self._policy.minimum_live_gain is not None:
+                    why += f", {self._compared()}"
+                self._record(ReleaseDecision.PROMOTE, why)
             elif (expected := self._outcomes_in_time(known)) is not None:
                 self._roll_back(f"only {expected} outcomes in the time allowed")
             return self.decision
+
+    def cancel(self, reason: str) -> None:
+        """End it before it is decided, for something the candidate is not to blame for."""
+        with self._lock:
+            if self.decision is ReleaseDecision.STAGE:
+                self._roll_back(reason)
+
+    def _controls(self) -> int:
+        """How many comparable results there are, on the side that has fewer."""
+        return min(len(self._seen.solved), len(self._seen.solved_by_incumbent))
+
+    def _live_gain(self, confidence: float | None = None) -> tuple[float, float]:
+        """Between which values the difference in solved work lies (Agresti and Caffo)."""
+        new, old = self._seen.solved.values(), self._seen.solved_by_incumbent.values()
+        # Too few to say anything, whatever the formula gives.
+        if self._controls() < 20:
+            return -1, 1
+        shares = [(sum(side) + 1) / (len(side) + 2) for side in (new, old)]
+        spread = math.sqrt(
+            sum(p * (1 - p) / (len(side) + 2) for p, side in zip(shares, (new, old), strict=True))
+        )
+        level = confidence or self._acceptance.confidence
+        reach = NormalDist().inv_cdf((1 + level) / 2) * spread
+        return shares[0] - shares[1] - reach, shares[0] - shares[1] + reach
+
+    def _compared(self) -> str:
+        new, old = self._seen.solved.values(), self._seen.solved_by_incumbent.values()
+        return f"solved {sum(new)} of {len(new)}, the model in use {sum(old)} of {len(old)}"
 
     def _outcomes_in_time(self, known: int) -> int | None:
         """How many there will be, if that is too few. None while there is hope."""
         assert self._started is not None
         policy, since = self._policy, known - self._before
+        if policy.minimum_live_gain is not None:
+            since = min(since, self._controls())
         passed = self._clock() - self._started
         if passed > policy.maximum_wait_seconds:
             return since
@@ -250,9 +315,11 @@ class Rollout:
         # Counted against the full number, so a very slow model goes back after a few replies while
         # a single slow one changes nothing.
         if slow > 0.05 * self._policy.latency_replies:
-            self._roll_back(f"{slow} of {len(recent)} replies took more than {limit:.0f} ms")
+            why = f"{slow} of {len(recent)} replies took more than {limit:.0f} ms"
+            self._roll_back(why, quarantine=True)
 
-    def _roll_back(self, reason: str) -> None:
+    def _roll_back(self, reason: str, quarantine: bool = False) -> None:
+        """quarantine is for faults of the model itself, not of the machine or the calendar."""
         if self.decision not in (ReleaseDecision.STAGE, ReleaseDecision.PROMOTE):
             return
         noticed = self._clock()
@@ -261,7 +328,7 @@ class Rollout:
         healthy = _is_healthy(self._engines[self.incumbent])
         seconds = self._clock() - noticed
         self.receipt = RollbackReceipt(
-            release_id=self._record(ReleaseDecision.ROLLBACK, reason),
+            release_id=self._record(ReleaseDecision.ROLLBACK, reason, quarantine),
             withdrawn=self.candidate,
             restored=self.incumbent,
             reason=reason,
@@ -271,7 +338,7 @@ class Rollout:
             unfinished_units=tuple(sorted(self._seen.units - self._seen.outcomes.keys())),
         )
 
-    def _record(self, decision: ReleaseDecision, reason: str) -> str:
+    def _record(self, decision: ReleaseDecision, reason: str, quarantine: bool = False) -> str:
         record = _release(
             self._acceptance,
             decision,
@@ -280,6 +347,7 @@ class Rollout:
             reason,
             self._bundle.evaluation_id,
             self._approved_by,
+            quarantine,
         )
         self._session.append(record)
         self.decision = decision
@@ -313,6 +381,42 @@ def in_use(session: Session, original: str) -> str:
     return serving
 
 
+def quarantined(session: Session) -> frozenset[str]:
+    """The models that failed in use, whatever bundle they were in."""
+    failed = {r.evaluation_id for r in session.all(Release) if r.quarantine}
+    return frozenset(e.model for e in session.all(Evaluation) if e.record_id in failed)
+
+
+def withdraw(session: Session, acceptance: AcceptancePolicy, original: str, reason: str) -> str:
+    """Take the bundle in use out of use after it was promoted, and go back to the one before it.
+
+    Returns the bundle that takes over. The model is quarantined.
+    """
+    acceptance.require_automatic(Automation.ROLLBACK, frozenset())
+    active = in_use(session, original)
+    promotions = [
+        r
+        for r in session.all(Release)
+        if r.decision is ReleaseDecision.PROMOTE and r.model == active
+    ]
+    if not promotions:
+        raise PolicyViolation("nothing_before", "there is no earlier bundle to go back to")
+    last = promotions[-1]
+    session.append(
+        _release(
+            acceptance,
+            ReleaseDecision.ROLLBACK,
+            active,
+            last.previous_model,
+            reason,
+            last.evaluation_id,
+            None,
+            quarantine=True,
+        )
+    )
+    return last.previous_model
+
+
 def recover(session: Session, acceptance: AcceptancePolicy, original: str) -> str:
     """The bundle to serve after a restart, from the ledger alone.
 
@@ -344,6 +448,7 @@ def _release(
     reason: str,
     evaluation_id: str | None,
     approved_by: str | None,
+    quarantine: bool = False,
 ) -> Release:
     going_back = decision is ReleaseDecision.ROLLBACK
     automatic = going_back or approved_by is None
@@ -358,6 +463,7 @@ def _release(
         acceptance_policy_digest=acceptance.digest(),
         approved_by=None if going_back else approved_by,
         reason=reason,
+        quarantine=quarantine,
     )
 
 

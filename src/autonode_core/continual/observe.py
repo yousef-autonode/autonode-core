@@ -22,6 +22,8 @@ class ObservationPolicy(Contract):
     outcome_sources: frozenset[Identifier] = Field(min_length=1)
     # Where tasks may come from without being counted as untrusted.
     task_sources: frozenset[Identifier] = Field(min_length=1)
+    # Whose corrections may be learned from.
+    correction_sources: frozenset[Identifier] = frozenset()
 
 
 # What the recorder lost, as opposed to an outcome that is merely not known yet.
@@ -35,15 +37,18 @@ def observe(
     specs: Mapping[int, str],
     cohort_of: Callable[[Task], str],
     outages: frozenset[int] = frozenset(),
+    family: str | None = None,
 ) -> list[Window]:
     """Complete periods only: the current one is still filling.
 
     specs gives the digest of each version of the task definition. outages lists the periods in
-    which an upstream system was known to be down.
+    which an upstream system was known to be down. family keeps to one kind of task.
     """
     grouped: dict[tuple[str, int], list[Task]] = defaultdict(list)
     current = _period(now, policy)
     for task in session.all(Task):
+        if family not in (None, task.task_family):
+            continue
         period = _period(task.decision_at, policy)
         if 0 <= period < current:
             grouped[cohort_of(task), period].append(task)

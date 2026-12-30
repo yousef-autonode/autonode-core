@@ -510,3 +510,9 @@ def test_what_gained_most_before_is_tried_first() -> None:
     # Another customer's results, or other limits, are not used.
     assert order(past("b", sft=130, teacher=150, rl=140)) == ["sft", "teacher", "rl"]
     assert order(known, policy=POLICY) == ["sft", "teacher", "rl"]
+
+
+def test_a_small_but_certain_loss_is_not_traded_for_a_lower_price() -> None:
+    right = {"sft": {0.25: 130, 1: 170}, "rl": {0.25: 130, 1: 176}}
+    runner = Scripted(right, compute={"sft": 0.1, "rl": 0.9})
+    assert choose(runner, SFT, RL, close=0.05).recipe == "rl"

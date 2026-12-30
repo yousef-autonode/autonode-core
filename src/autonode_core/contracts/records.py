@@ -158,6 +158,50 @@ class Outcome(Record):
         return {f"outcome.{name}": value for name, value in self.details.items()}
 
 
+class CorrectedStep(Contract):
+    """One tool call as it should have been made."""
+
+    tool: Name
+    arguments: dict[str, JsonValue] = Field(default_factory=dict)
+    text: str = ""
+
+
+class Correction(Record):
+    """How an expert says one task should have been handled, or why nobody could have."""
+
+    record_type: Literal["correction"] = "correction"
+    schema_version: Literal[1] = 1
+    task_id: Identifier
+    author: Identifier
+    steps: tuple[CorrectedStep, ...] = ()
+    # The final reply to whoever asked.
+    message: str = ""
+    # What went wrong and what to look at, in the expert's words.
+    note: str = ""
+    # Set when the fault lies outside the model, such as tool_failure or policy_conflict.
+    cause: Name | None = None
+
+    @model_validator(mode="after")
+    def _says_something(self) -> Self:
+        if self.cause is None and not self.message.strip():
+            raise ValueError("a correction needs a final message, or a cause outside the model")
+        return self
+
+    def retry_key(self) -> str:
+        return digest_of([self.task_id, self.author, self.revision])
+
+    def references(self) -> list[tuple[str, str]]:
+        return [("task", self.task_id)]
+
+    def policy_fields(self) -> dict[str, JsonValue]:
+        fields: dict[str, JsonValue] = {
+            "correction.steps": [step.model_dump(mode="json") for step in self.steps],
+            "correction.message": self.message,
+            "correction.note": self.note,
+        }
+        return {name: value for name, value in fields.items() if value}
+
+
 class PrivateEvidence(Record):
     """Answers and grader inputs. Kept apart from Task so a task can never carry them."""
 
@@ -341,6 +385,8 @@ class Release(Record):
     acceptance_policy_digest: Digest
     approved_by: Identifier | None = None
     reason: str = Field(min_length=1)
+    # The model itself failed, so it may not be released again, whatever test it passes.
+    quarantine: bool = False
 
     @model_validator(mode="after")
     def _promotion_has_evidence_and_authority(self) -> Self:
@@ -362,6 +408,7 @@ RECORD_TYPES: dict[str, type[Record]] = {
         Task,
         Event,
         Outcome,
+        Correction,
         PrivateEvidence,
         Revocation,
         Snapshot,

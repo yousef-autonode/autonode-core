@@ -11,7 +11,10 @@ from autonode_core.errors import PolicyViolation
 
 # For example input.subject, event.tool_call.tool_args, outcome.status, private.answer.
 FieldPath = Annotated[
-    str, StringConstraints(pattern=r"^(input|event\.[a-z_]+|outcome|private)\.[a-z][a-z0-9_]*$")
+    str,
+    StringConstraints(
+        pattern=r"^(input|event\.[a-z_]+|outcome|correction|private)\.[a-z][a-z0-9_]*$"
+    ),
 ]
 
 
@@ -32,14 +35,14 @@ class Role(StrEnum):
 
 
 _WRITES: dict[Role, frozenset[str]] = {
-    Role.READER: frozenset({"task", "event", "outcome", "revocation"}),
+    Role.READER: frozenset({"task", "event", "outcome", "correction", "revocation"}),
     Role.CURATOR: frozenset({"snapshot", "dataset_version"}),
     Role.TRAINER: frozenset({"trial", "selection"}),
     Role.EVALUATOR: frozenset({"private_evidence", "evaluation"}),
     Role.RELEASER: frozenset({"release"}),
 }
 
-_SOURCE = frozenset({"task", "event", "outcome", "revocation"})
+_SOURCE = frozenset({"task", "event", "outcome", "correction", "revocation"})
 _EXPERIMENT = frozenset({"dataset_version", "trial", "selection", "evaluation"})
 _READS: dict[Role, frozenset[str]] = {
     Role.READER: _SOURCE,

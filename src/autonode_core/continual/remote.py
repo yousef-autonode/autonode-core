@@ -22,6 +22,35 @@ class JobFailed(AutoNodeError):
         return type(self), (self.message,)
 
 
+class Stopped(AutoNodeError):
+    """Someone suspended or stopped automatic training while a step was under way."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__("stopped", message)
+
+
+class Permit(Protocol):
+    """Asked by a step while it runs, because a step can take hours."""
+
+    def require(self) -> None:
+        """Raises Stopped unless another job may start."""
+        ...
+
+    def ended(self) -> bool:
+        """Whether jobs that already run must be cancelled."""
+        ...
+
+
+class Always:
+    """For work that no switch controls."""
+
+    def require(self) -> None:
+        pass
+
+    def ended(self) -> bool:
+        return False
+
+
 class Call(Protocol):
     """A job running elsewhere, such as a modal.FunctionCall."""
 

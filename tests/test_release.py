@@ -28,7 +28,17 @@ from autonode_core.models import (
     file_digest,
 )
 from autonode_core.policy import AcceptancePolicy, AccessPolicy, Automation
-from autonode_core.release import Bundle, Rollout, RolloutPolicy, Served, recover, verify_bundle
+from autonode_core.release import (
+    Bundle,
+    Rollout,
+    RolloutPolicy,
+    Served,
+    in_use,
+    quarantined,
+    recover,
+    verify_bundle,
+    withdraw,
+)
 from autonode_core.store import Ledger, Session
 from autonode_core.workflows import TaskSpec
 from autonode_testbench.helpdesk import (
@@ -53,6 +63,7 @@ ROLLOUT = RolloutPolicy(
     critical_errors=("repeated_change", "unauthorised_change"),
     maximum_latency_ms=2000,
     maximum_recovery_seconds=5,
+    minimum_live_gain=None,
 )
 
 
@@ -117,7 +128,13 @@ def evaluation_id(curator: Session, evaluator: Session, ledger: Ledger) -> str:
 
 
 class Setup:
-    def __init__(self, session: Session, evaluation_id: str, candidate: Engine) -> None:
+    def __init__(
+        self,
+        session: Session,
+        evaluation_id: str,
+        candidate: Engine,
+        policy: RolloutPolicy = ROLLOUT,
+    ) -> None:
         self.old, self.new, self.now = Engine(), candidate, 0.0
         self.log: list[Served] = []
         self.session = session
@@ -126,7 +143,7 @@ class Setup:
             (bundle(), self.old),
             (bundle(evaluation_id), self.new),
             APPROVED,
-            ROLLOUT,
+            policy,
             self.log.append,
             clock=lambda: self.now,
         )
@@ -448,3 +465,78 @@ def test_a_slow_recovery_is_reported(releaser: Session, evaluation_id: str) -> N
     receipt = run.rollout.receipt
     assert receipt is not None and receipt.incumbent_healthy and not receipt.within_limit
     assert receipt.recovery_seconds == 6
+
+
+LIVE = ROLLOUT.model_copy(update={"minimum_live_gain": 0.0})
+
+
+def results(run: Setup, new: int, old: int, count: int = 100) -> None:
+    """So many of each hundred are solved."""
+    for number in range(count):
+        for bundle, solved in ((run.rollout.candidate, new), (run.rollout.incumbent, old)):
+            run.rollout.report_outcome(f"{bundle}-{number}", bundle, (), number % 100 < solved)
+
+
+@pytest.mark.parametrize(
+    ("new", "old", "ending"),
+    [(95, 60, ReleaseDecision.PROMOTE), (62, 60, ReleaseDecision.ROLLBACK), (20, 60, None)],
+)
+def test_a_release_must_solve_more_of_the_live_work(
+    releaser: Session, evaluation_id: str, new: int, old: int, ending: ReleaseDecision | None
+) -> None:
+    run = Setup(releaser, evaluation_id, Engine(), LIVE)
+    run.rollout.start(approved_by="yousef")
+    run.work(100, report=False)
+    results(run, new, old)
+    if ending is None:
+        assert run.rollout.decision is ReleaseDecision.ROLLBACK, "clearly worse, so no need to wait"
+    else:
+        assert run.rollout.check() is ending
+    [last] = releaser.all(Release)[1:]
+    assert f"solved {new} of" in last.reason or ending is None
+    assert last.quarantine == (last.decision is ReleaseDecision.ROLLBACK)
+
+
+def test_a_release_waits_for_results_of_both(releaser: Session, evaluation_id: str) -> None:
+    run = Setup(releaser, evaluation_id, Engine(), LIVE)
+    run.rollout.start(approved_by="yousef")
+    run.work(100, report=False)
+    for number in range(100):
+        run.rollout.report_outcome(str(number), run.rollout.candidate, (), True)
+    assert run.rollout.check() is ReleaseDecision.STAGE
+
+
+def test_a_withdrawn_model_cannot_come_back_under_another_name(
+    releaser: Session, evaluator: Session, evaluation_id: str
+) -> None:
+    run = make(releaser, evaluation_id)
+    run.rollout.start(approved_by="yousef")
+    run.rollout.report_outcome("x", run.rollout.candidate, ("repeated_change",))
+    tested = evaluator.get(evaluation_id)
+    again = tested.model_copy(update={"record_id": "tested-again", "case_count": 601})
+    evaluator.append(again)
+    other = make(releaser, "tested-again")
+    assert other.rollout.candidate != run.rollout.candidate
+    with pytest.raises(PolicyViolation, match="quarantined"):
+        other.rollout.start(approved_by="yousef")
+
+
+def test_an_interruption_is_not_held_against_the_model(
+    releaser: Session, evaluation_id: str
+) -> None:
+    run = make(releaser, evaluation_id)
+    run.rollout.start(approved_by="yousef")
+    run.rollout.cancel("the model in use failed")
+    assert run.rollout.decision is ReleaseDecision.ROLLBACK and not quarantined(releaser)
+
+
+def test_a_model_in_use_can_be_withdrawn_later(releaser: Session, evaluation_id: str) -> None:
+    run = make(releaser, evaluation_id)
+    original = run.rollout.incumbent
+    with pytest.raises(PolicyViolation, match="nothing_before"):
+        withdraw(releaser, APPROVED, original, "x")
+    run.rollout.start(approved_by="yousef")
+    run.work(100)
+    assert run.rollout.check() is ReleaseDecision.PROMOTE
+    assert withdraw(releaser, APPROVED, original, "a serious error") == original
+    assert in_use(releaser, original) == original and quarantined(releaser) == {BASE.digest()}

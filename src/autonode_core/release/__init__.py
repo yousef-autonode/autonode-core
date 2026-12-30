@@ -5,7 +5,9 @@ from autonode_core.release.rollout import (
     RolloutPolicy,
     Served,
     in_use,
+    quarantined,
     recover,
+    withdraw,
 )
 from autonode_core.release.shadow import Difference, Shadow, ShadowPolicy, ShadowReport
 
@@ -20,6 +22,8 @@ __all__ = [
     "ShadowPolicy",
     "ShadowReport",
     "in_use",
+    "quarantined",
     "recover",
     "verify_bundle",
+    "withdraw",
 ]

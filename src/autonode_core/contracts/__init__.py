@@ -1,6 +1,8 @@
 from autonode_core.contracts.migrations import ParsedRecord, parse_record
 from autonode_core.contracts.records import (
     RECORD_TYPES,
+    CorrectedStep,
+    Correction,
     DatasetVersion,
     Evaluation,
     Event,
@@ -24,6 +26,8 @@ from autonode_core.contracts.records import (
 
 __all__ = [
     "RECORD_TYPES",
+    "CorrectedStep",
+    "Correction",
     "DatasetVersion",
     "Evaluation",
     "Event",

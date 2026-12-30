@@ -254,6 +254,14 @@ class Journal:
             ).fetchall()
         return bool(row)
 
+    def give_back(self, cycle_id: str, step: str) -> None:
+        """An attempt that was interrupted on purpose did not fail."""
+        with self._writing():
+            self._db.execute(
+                "UPDATE steps SET attempts = attempts - 1 WHERE cycle_id = ? AND step = ?",
+                (cycle_id, step),
+            )
+
     def save(self, cycle_id: str, step: str, result: str) -> None:
         with self._writing():
             self._db.execute(
