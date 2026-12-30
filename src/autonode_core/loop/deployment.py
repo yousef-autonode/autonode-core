@@ -337,6 +337,16 @@ class Deployment:
             if error not in known
         }
 
+    def serious_errors(self) -> dict[str, str]:
+        """Every request that ended in a serious error, whoever handled it, and what happened."""
+        critical, active = set(self.acceptance.unacceptable_errors), self.in_use()
+        return {
+            task_id: f"{', '.join(sorted(serious))} on {task_id}, by "
+            + ("the model in use" if self.handled(task_id, active) else "another model")
+            for task_id, outcome in self.outcomes().items()
+            if (serious := critical & set(self.errors_in(outcome)))
+        }
+
     def tell(self, rollout: Rollout, after: int) -> None:
         """Tell a rollout how the work it shared out has ended so far."""
         for task_id, outcome in self.outcomes(after).items():

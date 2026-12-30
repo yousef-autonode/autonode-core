@@ -215,6 +215,28 @@ def test_one_serious_error_of_the_first_model_is_one_alarm(
     assert "serious errors" in desk.look().triggers[0].reason
 
 
+def test_a_person_hears_of_every_serious_error_of_the_first_model(
+    make: Callable[..., Desk], gpu: Laptop
+) -> None:
+    gpu.agents[UNTRAINED] = skilled
+    desk = make(**SMALL)
+    desk.live([701])
+    service, wrong = Service(desk), []
+    for day in (702, 703, 704):
+        desk.live([day])
+        wrong.append(desk.lived()[-1].task.record_id)
+        report(desk, wrong[-1], ["unauthorised_change"])
+        service.tick()
+        told = [one for one in service.notices() if one.about == "serious_errors"]
+        assert len(told) == len(wrong), "each one, although no cycle comes of it"
+        assert f"unauthorised_change on {wrong[-1]}" in told[-1].text and told[-1].needs_a_person
+        assert "by the model in use" in told[-1].text
+    # Once each, also after a restart.
+    Service(desk).tick()
+    assert len([one for one in service.notices() if one.about == "serious_errors"]) == 3
+    assert not gpu.taught
+
+
 def without(policy: AccessPolicy, *fields: str) -> AccessPolicy:
     grants = {
         name: uses - {Use.TRAIN} if name in fields else uses for name, uses in policy.grants.items()

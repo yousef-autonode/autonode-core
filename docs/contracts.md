@@ -79,7 +79,8 @@ Event version 1 exists only to prove this mechanism. No system ever produced it.
 - Going back does not undo what the withdrawn model already did. The receipt lists the work it had
   started.
 - After a promotion `withdraw` does the same. `loop.Service` calls it when the source system reports a
-  serious error. Case, spaces and punctuation in the error's name do not matter. A person is told once
+  serious error. A person is told of every serious error, whichever model made it and whatever is done
+  about it. Case, spaces and punctuation in the error's name do not matter. A person is told once
   about each error that the pass marks do not name.
 - Several workflows may share a ledger. Their releases are told apart by the bundle each began with.
 - `in_use` reads the serving bundle from the ledger without changing anything.
@@ -159,7 +160,9 @@ Event version 1 exists only to prove this mechanism. No system ever produced it.
   uses a note made from the steps.
 - What the systems held before a request is private evidence, for judging only. No model practises with
   it, and no teacher sees it: a workflow's `withhold` makes up everything that neither the live work nor
-  the expert's steps showed. A request that cannot be repeated without the rest is left out.
+  the expert's steps showed. A request that cannot be repeated without the rest is left out. To change
+  before a real customer: the helpdesk's made-up values are words such as "withheld phone", which a
+  model could learn to recognise.
 - When permission for a request is withdrawn, jobs that use it are cancelled and started again without
   it. A candidate that already learned from it is not released, and a release under way goes back. If
   the model in use learned from it, `loop.Service` tells a person, and the model stays until they
@@ -168,7 +171,8 @@ Event version 1 exists only to prove this mechanism. No system ever produced it.
 - A few of all kinds of request (`reserved_share`) are never learned from, and never used for a
   diagnosis or for advice. When there are enough of
   them they become a new sealed test, but not while failed ones wait for an expert's correction.
-  Without those it would hold only what the model in use can do already.
+  Without those it would hold only what the model in use can do already. To change before a real
+  customer: one that is never corrected blocks every new test.
 - A sealed test counts only if its requests are of kinds that neither training nor the choice between
   methods has seen, and each is used for one cycle. Another test that shares sentences with a used
   one does not count either. Without one, no cycle starts. Only fingerprints of a test are written

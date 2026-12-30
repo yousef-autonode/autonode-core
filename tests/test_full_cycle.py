@@ -154,13 +154,16 @@ def test_a_serious_error_long_after_the_promotion_brings_the_old_model_back(
     desk.live([705])
     service.watch()
     assert desk.in_use() == desk.original
-    [told] = service.notices()
-    assert "unauthorised_change" in told.text and told.needs_a_person
+    # One about the errors themselves, one about what was done.
+    errors, told = service.notices()
+    assert (errors.about, told.about) == ("serious_errors", "in_use")
+    for notice in (errors, told):
+        assert "unauthorised_change" in notice.text and notice.needs_a_person
     # From now on the old one answers, and nothing goes back any further.
     desk.live([706])
     assert desk.router.served_by("task-R706-0") == (desk.original,)
     service.watch()
-    assert len(service.notices()) == 1
+    assert len(service.notices()) == 2
 
 
 def test_a_model_that_solves_no_more_live_work_is_not_promoted(

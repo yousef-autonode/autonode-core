@@ -38,7 +38,7 @@ class Service:
         self.deployment, self._tell = deployment, tell
         self.steps = steps or Steps(deployment)
         self._path = deployment.folder / f"{deployment.name}-notices.jsonl"
-        self._lock = threading.Lock()
+        self._lock, self._reporting = threading.Lock(), threading.Lock()
         self._recovered = False
 
     # Telling people
@@ -65,6 +65,7 @@ class Service:
 
     def watch(self) -> None:
         """The part that must not wait for a cycle to end."""
+        self._tell_of_serious_errors()
         try:
             reason = self.deployment.watch()
         except PolicyViolation as refused:
@@ -78,6 +79,27 @@ class Service:
                 f"the source system reports the error '{error}', which the pass marks do not name."
                 " Nothing is done about it. If it is serious, add it to the pass marks",
             )
+
+    def _tell_of_serious_errors(self) -> None:
+        """A person hears of each one, whatever is done about it."""
+        path = self._path.with_name(f"{self.deployment.name}-serious-errors.json")
+        with self._reporting:
+            told = json.loads(path.read_text()) if path.exists() else {}
+            found = self.deployment.serious_errors()
+            # A request can turn out worse later, so what happened counts and not only where.
+            new = [
+                text
+                for task_id, text in found.items()
+                if told.get(task_id) != text.rsplit(", by ", 1)[0]
+            ]
+            if not new:
+                return
+            listed = "; ".join(new[:5]) + (f"; and {len(new) - 5} more" if len(new) > 5 else "")
+            self.notice("serious_errors", f"serious errors on live requests: {listed}")
+            told |= {task_id: text.rsplit(", by ", 1)[0] for task_id, text in found.items()}
+            unfinished = path.with_suffix(".part")
+            unfinished.write_text(json.dumps(told))
+            unfinished.replace(path)
 
     def tick(self) -> Cycle | None:
         """Do whatever is due now. Returns the cycle that ran, if one did."""
