@@ -349,6 +349,32 @@ def fetch_exams(folder: Path) -> None:
             (folder / Path(entry.path).name).write_bytes(b"".join(volume.read_file(entry.path)))
 
 
+def remove_leaks(output: Path, exams: Path) -> list[str]:
+    """Anyone can download output/. Delete every file there that holds a sentence of a sealed test,
+    and name it. There should never be one."""
+    import json
+
+    sentences: set[bytes] = set()
+    for path in exams.glob("*.json"):
+        found = json.loads(path.read_text(encoding="utf-8")) if path.stem != "validation" else {}
+        for name in found.get("unfamiliar", ()):
+            for case in found["sets"][name]:
+                said = str(case["inputs"]["message"])
+                plain = " ".join(
+                    "".join(c if c.isalnum() else " " for c in said.casefold()).split()
+                )
+                for text in (said, plain, json.dumps(said)[1:-1]):
+                    sentences.add(text.encode())
+    leaks = []
+    for path in sorted(output.rglob("*")):
+        if path.is_file():
+            content = path.read_bytes()
+            if any(sentence in content for sentence in sentences):
+                path.unlink()
+                leaks.append(str(path.relative_to(output)))
+    return leaks
+
+
 class Test:
     """A simulated helpdesk that looks after itself, and what was found so far.
 
@@ -453,6 +479,11 @@ def run(small: bool) -> None:
     except OutOfTime:
         unfinished.touch()
         print("out of time, so another machine carries on from output/", flush=True)
+    finally:
+        leaks = remove_leaks(test.output, test.exams)
+        if leaks:
+            unfinished.unlink(missing_ok=True)
+            raise SystemExit(f"deleted, because they held sentences of a sealed test: {leaks}")
 
 
 def _run(test: Test) -> None:
@@ -475,7 +506,7 @@ def _run(test: Test) -> None:
         if main_desk.exams_left() < 2:
             raise SystemExit(
                 f"two sealed tests are needed on the Modal volume {EXAMS}, written by someone who"
-                " had no part in the build: "
+                " had no part in the build, and without a sentence that is in both: "
                 + str({n: main_desk.exam_problems(n) for n in main_desk.exams.names()})
             )
         writers = {n: main_desk.exams.load(n).written_by for n in main_desk.ready_exams()}

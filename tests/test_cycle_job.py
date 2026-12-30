@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from laptop import BASE, MADE_UP, Laptop, careless, made, skilled
+from laptop import ALSO_MADE_UP, BASE, MADE_UP, Laptop, careless, made, skilled
 from test_models import ScriptedModel
 from test_progress import shared as shared_fixture
 
@@ -81,8 +81,8 @@ def rented(job: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Rented:
     monkeypatch.setattr(job, "manifest_of", known)
 
     def fetch(folder: Path) -> None:
-        for number in (1, 2):
-            write_exam(folder, f"exam-{number}", MADE_UP, 900 + number, 60, "a_stand_in")
+        for number, wording in enumerate((MADE_UP, ALSO_MADE_UP), 1):
+            write_exam(folder, f"exam-{number}", wording, 900 + number, 60, "a_stand_in")
 
     monkeypatch.setattr(job, "fetch_exams", fetch)
     return laptop
@@ -118,7 +118,36 @@ def test_the_whole_job_from_the_first_failure_to_the_stop(job: Any, rented: Rent
     }
     assert not decision["excluded"]
     # Anyone can download what is in output/, so no sealed test may be there.
-    assert not list(output.glob("**/exam-*.json"))
+    exams = job.ROOT / "exams"
+    job.fetch_exams(exams)
+    sealed = [json.loads(path.read_text())["sets"]["reworded"] for path in exams.iterdir()]
+    said = [case["inputs"]["message"] for cases in sealed for case in cases]
+    assert len(said) == 120
+    everything = b"".join(path.read_bytes() for path in output.rglob("*") if path.is_file())
+    everything = everything.lower()
+    # Not even the first two made-up words of them.
+    words = {" ".join(text.lower().split()[:2]) for text in said}
+    assert len(words) > 20
+    assert not [word for word in words if word.encode() in everything]
+
+
+def test_a_file_with_a_sealed_sentence_is_deleted_before_anyone_can_download_it(
+    job: Any, rented: Rented, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def careless_job(test: Any) -> None:
+        [first, *_] = sorted(test.exams.glob("exam-*.json"))
+        [case, *_] = json.loads(first.read_text())["sets"]["reworded"]
+        (test.output / "deep").mkdir()
+        (test.output / "deep/notes.sqlite").write_bytes(
+            b"\x00" + case["inputs"]["message"].encode() + b"\x00"
+        )
+        (test.output / "fine.json").write_text("{}")
+
+    monkeypatch.setattr(job, "_run", careless_job)
+    with pytest.raises(SystemExit, match="deep/notes"):
+        job.run(small=True)
+    left = {path.name for path in (job.ROOT / "output").rglob("*") if path.is_file()}
+    assert "fine.json" in left and "notes.sqlite" not in left
 
 
 def test_it_does_not_start_without_two_sealed_tests(

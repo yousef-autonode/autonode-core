@@ -47,6 +47,7 @@ from autonode_core.store import Session
 
 # What the evidence of a task is called: the systems just before and just after the attempt.
 BEFORE, AFTER = "before", "after"
+_TOO_LITTLE = "it cannot be repeated without records that the work never showed"
 _FAULTS = (Fault.TIMEOUT_AFTER_EFFECT, Fault.TIMEOUT_BEFORE_EFFECT)
 
 
@@ -63,6 +64,8 @@ class Lived:
     causes: frozenset[Cause] = frozenset()
     # Why nothing can be learned from it.
     skipped: str | None = None
+    # The request itself, if it failed and waits for an expert's correction.
+    awaits: Case | None = None
 
 
 def relive(
@@ -106,10 +109,11 @@ def relive(
             or "permission revoked" in record.problems
         ):
             continue
-        given_here = list(corrections[task.record_id].values()) if may_learn else []
+        given_here = list(corrections[task.record_id].values())
         if not may_show:
             given_here = [given.model_copy(update={"note": ""}) for given in given_here]
-        found.append(_relive(workflow, record, outcome, evidence.get(task.record_id), given_here))
+        about = record, outcome, evidence.get(task.record_id), given_here
+        found.append(_relive(workflow, *about, may_learn))
     return found
 
 
@@ -119,6 +123,7 @@ def _relive(
     outcome: Outcome,
     evidence: PrivateEvidence | None,
     corrections: list[Correction],
+    may_learn: bool,
 ) -> Lived:
     task = record.task
     nothing = Lived(task, outcome)
@@ -148,7 +153,8 @@ def _relive(
         )
     case, receipt = repeated
 
-    if corrections:
+    # What an expert says about the cause counts anyway. What they wrote needs permission.
+    if corrections and may_learn:
         told = [(given, _corrected(workflow, case, given)) for given in corrections]
         right = [(given, worked) for given, worked in told if worked is not None]
         if not right:
@@ -163,20 +169,41 @@ def _relive(
             )
         _, worked = right[-1]
         same = receipt.final_state == worked.case.expected_state
+        shown = _without_private(workflow, worked, receipt.steps)
         return replace(
             nothing,
             receipt=receipt.model_copy(update=_about(worked.case)),
-            worked=worked,
+            worked=shown,
+            skipped=None if shown else _TOO_LITTLE,
             causes=frozenset({Cause.POOR_LABEL}) if same and not outcome.success else frozenset(),
         )
     if not outcome.success:
-        return replace(nothing, receipt=receipt, skipped="no expert has corrected it yet")
+        return replace(
+            nothing, receipt=receipt, skipped="no expert has corrected it yet", awaits=case
+        )
     if outcome.details.get("errors") or status is not AttemptStatus.FINISHED or not message:
         return replace(nothing, receipt=receipt, skipped="not a clean success")
     case = _settled(workflow, case, receipt.final_state)
     receipt = receipt.model_copy(update=_about(case))
     worked = Worked(case, receipt, note_from(receipt), task.record_id)
-    return replace(nothing, receipt=receipt, worked=worked)
+    shown = _without_private(workflow, worked, receipt.steps)
+    return replace(nothing, receipt=receipt, worked=shown, skipped=None if shown else _TOO_LITTLE)
+
+
+def _without_private(workflow: Workflow, worked: Worked, live: Sequence[Step]) -> Worked | None:
+    """What the systems held is private evidence, for judging only. Models practise with what the
+    live work or the expert's own steps showed. The rest is made up."""
+    steps = [*live, *worked.answer.steps]
+    before = workflow.withhold(worked.case.inputs, worked.case.initial_state, steps)
+    if before is None:
+        return None
+    case = worked.case.model_copy(update={"initial_state": before, "expected_state": before})
+    actions = [step.action for step in worked.answer.steps]
+    answer = _take(workflow, case, actions, worked.answer.final_message or "")
+    if answer.steps != worked.answer.steps:
+        return None
+    case = _settled(workflow, case, answer.final_state)
+    return replace(worked, case=case, answer=answer.model_copy(update=_about(case)))
 
 
 def _about(case: Case) -> dict[str, Any]:

@@ -44,7 +44,7 @@
 
 - Scores come from stored receipts, so they can be repeated without running a model. A receipt also
   holds what the systems looked like after each change, so the release judge sees a wrong change that
-  was undone afterwards. `helpdesk.final_state.v3` does this. Earlier results used v2.
+  was undone afterwards. `helpdesk.final_state.v4` does this. Earlier results used v2.
 - Both models are scored on the same cases. The interval resamples whole families.
 - `retained` checks older skills against a fixed reference model. Name each skill in the acceptance
   policy's `retention_checks`, and a release without a passing check is refused.

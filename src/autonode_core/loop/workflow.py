@@ -11,6 +11,7 @@ from pydantic import JsonValue
 
 from autonode_core.data.dataset import near_key
 from autonode_core.environments import Case, Receipt, Simulator
+from autonode_core.environments.runner import Step
 from autonode_core.environments.simulator import State
 from autonode_core.errors import ContractError
 from autonode_core.evaluation import Grader
@@ -46,6 +47,8 @@ class Worked:
 # From the inputs, and the systems before and after correct handling: which requests rise and fall
 # together, such as those of one person, and the kinds of case it belongs to.
 Describe = Callable[[Mapping[str, JsonValue], State, State], tuple[str, tuple[str, ...]]]
+# From the inputs, the systems before the work, and the steps that were taken.
+Withhold = Callable[[Mapping[str, JsonValue], State, Sequence[Step]], State | None]
 
 
 def _by_family(case: Case) -> str:
@@ -68,6 +71,9 @@ class Workflow:
     # The inputs that make two tasks the same request.
     duplicate_on: tuple[str, ...]
     describe: Describe
+    # Gives the systems as they were before, with everything private made up that the work did not
+    # show, or None if too little was shown.
+    withhold: Withhold
     # What must be new in a test: the sentence a request is written with, or the person it is about.
     group_of: Callable[[Case], str] = _by_family
     # What to try before training anything.

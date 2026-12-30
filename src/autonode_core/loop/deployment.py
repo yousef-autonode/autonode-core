@@ -38,11 +38,19 @@ from autonode_core.contracts import (
     Task,
 )
 from autonode_core.contracts.base import digest_of, utc_now
-from autonode_core.data import Affected, affected_by, learned_from
+from autonode_core.data import Affected, affected_by, learned_from, near_key
 from autonode_core.environments import Case, Receipt
 from autonode_core.evaluation import CaseScore, grade_all
 from autonode_core.loop.evidence import Lived, relive
-from autonode_core.loop.exams import CaseSets, Exams, Seen, Spent, reserved
+from autonode_core.loop.exams import (
+    CaseSets,
+    Exams,
+    Seen,
+    Spent,
+    group_mark,
+    request_mark,
+    reserved,
+)
 from autonode_core.loop.platform import Asked, Platform, Questions, Sets, pause
 from autonode_core.loop.router import Router
 from autonode_core.loop.workflow import Workflow
@@ -267,7 +275,9 @@ class Deployment:
         windows = observe(reader, self.now(), observation, specs, by, family=family)
         ours = [window for window in windows if window.cohort == "in_use"]
         found = detect(ours, self.spec.digest(), self.plan.trigger)
-        serious = self._serious_errors(active)
+        # What an earlier cycle has dealt with is no new alarm.
+        earlier = self.journal.history(self.name)
+        serious = self._serious_errors(active, earlier[-1].frozen.cutoff if earlier else 0)
         if serious and active == self.original:
             # There is nothing to go back to, so the way out is a better model.
             alarm = Trigger(cohort="in_use", miss_rate=0, reason=f"serious errors: {serious[0]}")
@@ -300,14 +310,32 @@ class Deployment:
             self._tasks_to = now
         return {outcome.task_id: outcome for outcome in found if outcome.task_id in self._ours}
 
-    def _serious_errors(self, bundle: str) -> list[str]:
+    def _serious_errors(self, bundle: str, after: int = 0) -> list[str]:
         critical = set(self.acceptance.unacceptable_errors)
         return [
             f"{', '.join(sorted(serious))} on {task_id}"
-            for task_id, outcome in self.outcomes().items()
-            if (serious := critical & set(errors_in(outcome)))
+            for task_id, outcome in self.outcomes(after).items()
+            if (serious := critical & set(self.errors_in(outcome)))
             and bundle in self.router.served_by(task_id)
         ]
+
+    def errors_in(self, outcome: Outcome) -> tuple[str, ...]:
+        """The errors that the source system found, by the names of the pass marks where they differ
+        only in case, spaces or punctuation."""
+        told = outcome.details.get("errors") or []
+        names = {near_key(name): name for name in self.acceptance.unacceptable_errors}
+        found = [str(error) for error in (told if isinstance(told, list) else [told])]
+        return tuple(names.get(near_key(error), error) for error in found)
+
+    def unknown_errors(self) -> dict[str, str]:
+        """Errors that the pass marks do not name, each with a task it happened on."""
+        known = set(self.acceptance.unacceptable_errors)
+        return {
+            error: task_id
+            for task_id, outcome in self.outcomes().items()
+            for error in self.errors_in(outcome)
+            if error not in known
+        }
 
     def tell(self, rollout: Rollout, after: int) -> None:
         """Tell a rollout how the work it shared out has ended so far."""
@@ -316,7 +344,7 @@ class Deployment:
                 served = self.router.served_by(task_id)
                 candidate = rollout.candidate in served
                 bundle = rollout.candidate if candidate else rollout.incumbent
-                rollout.report_outcome(task_id, bundle, errors_in(outcome), outcome.success)
+                rollout.report_outcome(task_id, bundle, self.errors_in(outcome), outcome.success)
 
     def watch(self) -> str | None:
         """Take the model in use out of use after a serious error, however long ago it was
@@ -400,14 +428,13 @@ class Deployment:
 
     def spent(self) -> Spent:
         used = json.loads(self._used.read_text()) if self._used.exists() else {}
-        tests = {name: frozenset(map(tuple, requests)) for name, requests in used.items()}
+        tests = {name: Seen.model_validate(asked) for name, asked in used.items()}
         return Spent(tests, self.withdrawn())
 
     def spend(self, name: str) -> None:
         """Remember what a test asks, before it is used."""
         used = json.loads(self._used.read_text()) if self._used.exists() else {}
-        cases = [case for cases in self.exams.load(name).sets.values() for case in cases]
-        used[name] = sorted({self.workflow.request_of(case) for case in cases})
+        used[name] = self.exams.asks(name, self.workflow).model_dump(mode="json")
         unfinished = self._used.with_suffix(".part")
         unfinished.write_text(json.dumps(used))
         unfinished.replace(self._used)
@@ -424,23 +451,49 @@ class Deployment:
         return tuple(name for name in self.exams.names() if not self.exam_problems(name))
 
     def exams_left(self) -> int:
-        return len(set(self.ready_exams()) - self.journal.used_holdouts())
+        """How many more cycles they are enough for. Using a test also uses up its sentences in any
+        other."""
+        spent, left = self.spent(), 0
+        cases, groups = self.acceptance.minimum_cases, self.plan.minimum_groups
+        for name in self.ready_exams():
+            if name in self.journal.used_holdouts():
+                continue
+            about = name, self.workflow, self.learned(), cases, groups, spent
+            if not self.exams.problems(*about):
+                left += 1
+                asked = self.exams.asks(name, self.workflow)
+                spent = Spent({**spent.tests, name: asked}, spent.withdrawn)
+        return left
+
+    def awaiting_correction(self) -> int:
+        """Failed requests that are kept for a test and that no expert has corrected yet."""
+        return sum(
+            one.awaits is not None and self.is_reserved(self.workflow.group_of(one.awaits))
+            for one in self.lived()
+        )
 
     def make_exam(self) -> str | None:
-        """Turn the reserved live requests into a test, once there are enough of them."""
+        """Turn the reserved live requests into a test, once there are enough of them.
+
+        Not while failures wait for a correction. A test without them holds only what the model in
+        use can do already, so that no other could show a gain.
+        """
+        if self.awaiting_correction():
+            return None
         used = self.exams.kept(self.workflow).requests | self.learned().requests
         known = self.learned().and_also(
             self.workflow, [c for cases in self.exams.validation.sets.values() for c in cases]
         )
         cases, requests, origins = [], set(used), {}
         for spent in self.spent().tests.values():
-            requests |= spent
+            requests |= spent.requests
+            known |= spent
         for one in self.lived():
             if one.worked is None:
                 continue
-            case, request = one.worked.case, self.workflow.request_of(one.worked.case)
-            group = self.workflow.group_of(case)
-            if self.is_reserved(group) and group not in known.groups and request not in requests:
+            case, request = one.worked.case, request_mark(self.workflow, one.worked.case)
+            new = group_mark(self.workflow, case) not in known.groups and request not in requests
+            if new and self.is_reserved(self.workflow.group_of(case)):
                 requests.add(request)
                 cases.append(case)
                 origins[case.case_id] = one.task.record_id
@@ -502,9 +555,3 @@ class Deployment:
         return self.book.result(
             key, begin, self.platform.attach, lambda call: self.platform.wait(call, allowed)
         )
-
-
-def errors_in(outcome: Outcome) -> tuple[str, ...]:
-    """The serious errors that the source system found, listed in the outcome as errors."""
-    told = outcome.details.get("errors")
-    return tuple(str(error) for error in told) if isinstance(told, list) else ()

@@ -68,7 +68,8 @@ Event version 1 exists only to prove this mechanism. No system ever produced it.
   allow it yet, so no rollout can start until a person approves that.
 - A promotion also needs proof that the candidate solves more live work than the model in use
   (`minimum_live_gain`). Both handle live requests at the same time, and one that is clearly worse
-  is withdrawn early.
+  is withdrawn early. The gain is looked at up to three times (`looks`), each time after another
+  `minimum_outcomes`. A model without a proven gain by then goes back, but is not barred.
 - One critical error, more than 5% slow replies, a broken engine, too little feedback in the time
   allowed, or a restart of the process restores the incumbent. A model withdrawn
   for its own faults cannot be rolled out again, whatever test it passes next.
@@ -78,7 +79,8 @@ Event version 1 exists only to prove this mechanism. No system ever produced it.
 - Going back does not undo what the withdrawn model already did. The receipt lists the work it had
   started.
 - After a promotion `withdraw` does the same. `loop.Service` calls it when the source system reports a
-  serious error.
+  serious error. Case, spaces and punctuation in the error's name do not matter. A person is told once
+  about each error that the pass marks do not name.
 - Several workflows may share a ledger. Their releases are told apart by the bundle each began with.
 - `in_use` reads the serving bundle from the ledger without changing anything.
 - `Shadow` lets a candidate answer copies of live requests before a rollout. Its answers are never
@@ -155,16 +157,22 @@ Event version 1 exists only to prove this mechanism. No system ever produced it.
   answer in time.
 - An expert's note needs a permission of its own (`correction.note` for training). Without it the loop
   uses a note made from the steps.
+- What the systems held before a request is private evidence, for judging only. No model practises with
+  it, and no teacher sees it: a workflow's `withhold` makes up everything that neither the live work nor
+  the expert's steps showed. A request that cannot be repeated without the rest is left out.
 - When permission for a request is withdrawn, jobs that use it are cancelled and started again without
   it. A candidate that already learned from it is not released, and a release under way goes back. If
-  the model in use learned from it, `loop.Service` tells a person.
+  the model in use learned from it, `loop.Service` tells a person, and the model stays until they
+  decide. Agree with each customer what should happen then.
 - Two experts who disagree make a policy conflict, for a person to settle.
 - A few of all kinds of request (`reserved_share`) are never learned from, and never used for a
   diagnosis or for advice. When there are enough of
-  them they become a new sealed test.
+  them they become a new sealed test, but not while failed ones wait for an expert's correction.
+  Without those it would hold only what the model in use can do already.
 - A sealed test counts only if its requests are of kinds that neither training nor the choice between
-  methods has seen, and each is used for one cycle. A copy of a used test under another name does not count. Without one,
-  no cycle starts.
+  methods has seen, and each is used for one cycle. Another test that shares sentences with a used
+  one does not count either. Without one, no cycle starts. Only fingerprints of a test are written
+  down.
 - Training and the test have different judges. If the training judge passes more than 1% of attempts
   that fail the test, reinforcement learning is left out, and a candidate is not released.
 - A preparation job that breaks costs only the methods that need its answer.

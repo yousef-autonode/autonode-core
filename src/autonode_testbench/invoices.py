@@ -6,7 +6,7 @@ is often misleading. Paying is the tool that must not be repeated after a timeou
 """
 
 import random
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -23,6 +23,7 @@ from autonode_core.environments import (
     ToolStatus,
     View,
 )
+from autonode_core.environments.runner import Step
 from autonode_core.evaluation.grading import CaseScore
 from autonode_core.workflows import TaskSpec
 from autonode_testbench.family import Family
@@ -239,6 +240,26 @@ def _resolution(kind: str) -> str:
     if kind in ("quantity", "price"):
         return "held_mismatch"
     return "paid" if kind == "pay" else f"held_{kind}"
+
+
+def withhold(
+    inputs: Mapping[str, JsonValue], before: dict[str, Any], steps: Sequence[Step]
+) -> dict[str, Any] | None:
+    """Every record can decide a case, so nothing can be made up. Only what was looked up is kept,
+    and the invoice, its order and the earlier payments must all be among it."""
+    looked = {
+        str(value)
+        for step in steps
+        if step.result.status is ToolStatus.OK and step.action.tool.startswith(("look_up", "list"))
+        for value in step.action.arguments.values()
+    }
+    invoice = before["invoices"][inputs["invoice_id"]]
+    if not {inputs["invoice_id"], invoice["order_id"], invoice["supplier_id"]} <= looked:
+        return None
+    return {
+        table: {key: entry for key, entry in entries.items() if key in looked}
+        for table, entries in before.items()
+    }
 
 
 def label(case_id: str) -> str:

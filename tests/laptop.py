@@ -58,22 +58,28 @@ SIZES: dict[str, Any] = {
     "parallel": 4,
 }
 
+
 # Not the sentences of any real test: only words that nothing else contains.
-MADE_UP: Wording = {
-    kind: tuple(
-        f"zq{number} {kind[:3]}x {{name}} "
-        + ("{colleague} {colleague_id} " if kind.startswith("colleague") else "")
-        + f"{{{ {'order': 'item'}.get(kind.split('_')[1], kind.split('_')[1]) }}}"
-        for number in range(12)
-    )
-    for kind in STANDARD
-}
+def _made_up(start: str) -> Wording:
+    return {
+        kind: tuple(
+            f"{start}{number} {kind[:3]}x {{name}} "
+            + ("{colleague} {colleague_id} " if kind.startswith("colleague") else "")
+            + f"{{{ {'order': 'item'}.get(kind.split('_')[1], kind.split('_')[1]) }}}"
+            for number in range(12)
+        )
+        for kind in STANDARD
+    }
+
+
+# Two tests must not share a sentence.
+MADE_UP, ALSO_MADE_UP = _made_up("zq"), _made_up("zv")
 
 
 @cache
 def cases_of(seed: int) -> dict[str, Case]:
     found = {}
-    for wording in (STANDARD, PRACTICE, development(), MADE_UP):
+    for wording in (STANDARD, PRACTICE, development(), MADE_UP, ALSO_MADE_UP):
         found |= {case.inputs["message"]: case for case in generate_cases(seed, 100, wording)}
     return found  # type: ignore[return-value]
 
@@ -238,8 +244,8 @@ def desks(folder: Path, gpu: Laptop, policy: AccessPolicy, exams: Path) -> Calla
 
 def write_sealed(folder: Path) -> Path:
     write_validation("helpdesk", folder, 60)
-    for number in (1, 2):
-        write_exam(folder, f"exam-{number}", MADE_UP, 900 + number, 72, "a_stand_in")
+    for number, wording in enumerate((MADE_UP, ALSO_MADE_UP), 1):
+        write_exam(folder, f"exam-{number}", wording, 900 + number, 72, "a_stand_in")
     return folder
 
 

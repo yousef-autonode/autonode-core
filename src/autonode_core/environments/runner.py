@@ -56,7 +56,8 @@ class Receipt(Contract):
     status: AttemptStatus
     final_state: State
     expected_state: State
-    # What the systems looked like after each change, so that one that was undone still shows.
+    # What the systems looked like at the start and after each change, so that one that was undone
+    # still shows. Empty if nothing changed.
     passed: tuple[State, ...] = ()
 
 
@@ -128,7 +129,7 @@ def run_attempt(
         before = copy.deepcopy(state)
         result = _call(spec, simulator, state, action, fault)
         if state != before:
-            passed.append(copy.deepcopy(state))
+            passed += [copy.deepcopy(state)] if passed else [before, copy.deepcopy(state)]
         steps.append(Step(action=action, result=result))
         tell(EventKind.TOOL_RESULT, {"status": result.status.value, "result": result.result})
 

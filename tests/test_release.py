@@ -505,10 +505,28 @@ def test_a_release_must_solve_more_of_the_live_work(
     if ending is None:
         assert run.rollout.decision is ReleaseDecision.ROLLBACK, "clearly worse, so no need to wait"
     else:
+        # What is not proven yet gets more time, but not for ever.
+        for count in (200, 300, 400):
+            run.rollout.check()
+            results(run, new, old, count)
         assert run.rollout.check() is ending
     [last] = releaser.all(Release)[1:]
-    assert f"solved {new} of" in last.reason or ending is None
-    assert last.quarantine == (last.decision is ReleaseDecision.ROLLBACK)
+    # Only a model that did harm is barred. One without a proven gain may come back.
+    assert last.quarantine == (ending is None)
+    assert "no proven gain" in last.reason or ending is not ReleaseDecision.ROLLBACK
+
+
+def test_a_better_model_is_not_refused_after_one_unlucky_look(
+    releaser: Session, evaluation_id: str
+) -> None:
+    run = Setup(releaser, evaluation_id, Engine(), LIVE)
+    run.rollout.start(approved_by="yousef")
+    run.work(100, report=False)
+    needed = LIVE.minimum_outcomes
+    results(run, 85, 72, needed)
+    assert run.rollout.check() is ReleaseDecision.STAGE
+    results(run, 88, 65, 3 * needed)
+    assert run.rollout.check() is ReleaseDecision.PROMOTE
 
 
 def test_a_release_waits_for_results_of_both(releaser: Session, evaluation_id: str) -> None:

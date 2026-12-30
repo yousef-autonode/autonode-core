@@ -13,6 +13,7 @@ from autonode_core.contracts import DatasetVersion, Release, ReleaseDecision, Re
 from autonode_core.environments import Finish, ToolCall, run_attempt
 from autonode_core.evaluation import grade_all
 from autonode_core.loop import Steps
+from autonode_core.loop.exams import request_mark
 from autonode_core.policy import AccessPolicy, Use
 from autonode_testbench import full_cycle
 from autonode_testbench.full_cycle import Desk
@@ -154,9 +155,9 @@ def test_what_is_kept_for_tests_reaches_no_diagnosis_and_no_advice(
     assert live and gpu.questions
     for case in live:
         assert not desk.is_reserved(desk.workflow.group_of(case))
-        assert desk.workflow.request_of(case) not in kept.requests
+        assert request_mark(desk.workflow, case) not in kept.requests
         # And a test with the same request would be turned down.
-        assert desk.workflow.request_of(case) in desk.learned().requests
+        assert request_mark(desk.workflow, case) in desk.learned().requests
 
 
 def test_a_used_test_does_not_count_again_under_another_name(

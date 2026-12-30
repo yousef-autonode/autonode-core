@@ -38,12 +38,12 @@ from autonode_core.contracts import (
 )
 from autonode_core.contracts.base import digest_of
 from autonode_core.environments import Case, Receipt
-from autonode_core.errors import ContractError
+from autonode_core.errors import ContractError, PolicyViolation
 from autonode_core.evaluation import CaseScore, compare, grade_all, judge, retained
 from autonode_core.loop.deployment import UNTRAINED, Deployment
 from autonode_core.loop.evidence import Lived
 from autonode_core.loop.examples import record_examples
-from autonode_core.loop.exams import Seen
+from autonode_core.loop.exams import Seen, group_mark, request_mark
 from autonode_core.loop.platform import Asked, Questions
 from autonode_core.loop.workflow import Worked
 from autonode_core.models import Decoding, Generation, ModelManifest, opening_messages
@@ -180,6 +180,9 @@ class Steps:
     def curate(self, key: str, frozen: Frozen) -> Curated:
         """Worked requests: the live ones up to the cutoff, and the workflow's own supply."""
         there, workflow = self.deployment, self._workflow
+        denied = [name for name in self._shown() if not there.access.allows(name, Use.TRAIN)]
+        if denied:
+            raise PolicyViolation("missing_permission", f"training may not use {', '.join(denied)}")
         lived = there.lived(frozen.cutoff)
         about = {
             "live": len(lived),
@@ -217,8 +220,8 @@ class Steps:
         workflow = self._workflow
         group = workflow.group_of(worked.case)
         return (
-            workflow.request_of(worked.case) not in kept.requests
-            and group not in kept.groups
+            request_mark(workflow, worked.case) not in kept.requests
+            and group_mark(workflow, worked.case) not in kept.groups
             and not self.deployment.is_reserved(group)
         )
 

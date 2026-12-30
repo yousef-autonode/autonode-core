@@ -13,7 +13,7 @@ from typing import Self
 
 from pydantic import Field, model_validator
 
-from autonode_core.contracts.base import Contract, Identifier, digest_of
+from autonode_core.contracts.base import Contract, Digest, Identifier, digest_of
 from autonode_core.environments import Case
 from autonode_core.errors import ContractError
 from autonode_core.loop.workflow import Workflow
@@ -40,27 +40,49 @@ class CaseSets(Contract):
 
 
 class Seen(Contract):
-    """What training and choosing have seen so far."""
+    """Requests and kinds of request, as fingerprints. This is written down in places that sealed
+    tests and customers' words must not reach."""
 
-    requests: frozenset[tuple[str, ...]] = frozenset()
-    groups: frozenset[str] = frozenset()
+    requests: frozenset[Digest] = frozenset()
+    groups: frozenset[Digest] = frozenset()
 
-    def and_also(self, workflow: Workflow, cases: Iterable[Case]) -> "Seen":
+    def and_also(
+        self, workflow: Workflow, cases: Iterable[Case], of_new_kinds: bool = True
+    ) -> "Seen":
         found = list(cases)
+        kinds = {group_mark(workflow, case) for case in found} if of_new_kinds else set()
         return Seen(
-            requests=self.requests | {workflow.request_of(case) for case in found},
-            groups=self.groups | {workflow.group_of(case) for case in found},
+            requests=self.requests | {request_mark(workflow, case) for case in found},
+            groups=self.groups | kinds,
         )
+
+    def __or__(self, other: "Seen") -> "Seen":
+        return Seen(requests=self.requests | other.requests, groups=self.groups | other.groups)
+
+
+def request_mark(workflow: Workflow, case: Case) -> str:
+    return digest_of(["request", *workflow.request_of(case)])
+
+
+def group_mark(workflow: Workflow, case: Case) -> str:
+    return digest_of(["kind", workflow.group_of(case)])
 
 
 @dataclass(frozen=True)
 class Spent:
     """What a test can no longer use."""
 
-    # The requests of every test that was used, by its name.
-    tests: Mapping[str, frozenset[tuple[str, ...]]] = field(default_factory=dict)
+    # What every used test asked, by its name.
+    tests: Mapping[str, Seen] = field(default_factory=dict)
     # Live tasks whose permission was withdrawn.
     withdrawn: frozenset[str] = frozenset()
+
+    def by_others(self, name: str) -> Seen:
+        """A test that was used counts as used under any other name too."""
+        found = Seen()
+        for other, seen in self.tests.items():
+            found |= seen if other != name else Seen()
+        return found
 
 
 _NOTHING_SPENT = Spent()
@@ -102,28 +124,29 @@ class Exams:
 
     def kept(self, workflow: Workflow) -> Seen:
         """Every request in any set, and every kind that must stay new. None may be learned from."""
-        requests: set[tuple[str, ...]] = set()
-        groups: set[str] = set()
+        found = Seen()
         for name in (self.VALIDATION, *self.names()):
-            for of, cases in self.load(name).sets.items():
-                requests |= {workflow.request_of(case) for case in cases}
-                if of in self.load(name).unfamiliar:
-                    groups |= {workflow.group_of(case) for case in cases}
-        return Seen(requests=frozenset(requests), groups=frozenset(groups))
+            found |= self.asks(name, workflow)
+        return found
+
+    def asks(self, name: str, workflow: Workflow) -> Seen:
+        """Every request of a test, and the kinds that are new in it."""
+        exam, found = self.load(name), Seen()
+        for of, cases in exam.sets.items():
+            found = found.and_also(workflow, cases, of_new_kinds=of in exam.unfamiliar)
+        return found
 
     def usable(
         self, name: str, workflow: Workflow, learned: Seen, spent: Spent = _NOTHING_SPENT
     ) -> dict[str, tuple[Case, ...]]:
         """The cases without the few that happen to repeat a request seen elsewhere."""
-        seen, exam = learned.and_also(workflow, self._chosen_on()).requests, self.load(name)
-        # A test that was used counts as used under any other name too.
-        for other, requests in spent.tests.items():
-            seen |= requests if other != name else frozenset()
+        seen, exam = learned.and_also(workflow, self._chosen_on()), self.load(name)
+        seen |= spent.by_others(name)
         return {
             of: tuple(
                 case
                 for case in cases
-                if workflow.request_of(case) not in seen
+                if request_mark(workflow, case) not in seen.requests
                 and exam.origins.get(case.case_id) not in spent.withdrawn
             )
             for of, cases in exam.sets.items()
@@ -140,18 +163,21 @@ class Exams:
     ) -> tuple[str, ...]:
         """Why this test would prove too little."""
         exam, found = self.load(name), []
-        seen = learned.and_also(workflow, self._chosen_on())
+        seen, used = learned.and_also(workflow, self._chosen_on()), spent.by_others(name)
         for of, chosen in self.usable(name, workflow, learned, spent).items():
             if len(chosen) < cases:
                 found.append(f"{of} has {len(chosen)} of {cases} cases")
             if of not in exam.unfamiliar:
                 continue
-            kinds = Counter(workflow.group_of(case) for case in chosen)
+            kinds = Counter(group_mark(workflow, case) for case in chosen)
             if len(kinds) < groups:
                 found.append(f"{of} has only {len(kinds)} of {groups} different kinds of request")
             known = len(kinds.keys() & seen.groups)
             if known:
                 found.append(f"{known} kinds of request in {of} were seen before")
+            again = len(kinds.keys() & used.groups)
+            if again:
+                found.append(f"{again} kinds of request in {of} were in a test that was used")
         return tuple(found)
 
     def _chosen_on(self) -> list[Case]:

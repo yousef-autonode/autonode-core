@@ -26,6 +26,7 @@ WORKFLOWS = {
         reward=helpdesk.ActionJudge(),
         duplicate_on=HELPDESK.duplicate_on,
         describe=helpdesk.describe,
+        withhold=helpdesk.withhold,
         group_of=helpdesk.group_of,
         repairs=(
             Repair(
@@ -52,6 +53,7 @@ WORKFLOWS = {
         reward=invoices.PaymentJudge(),
         duplicate_on=invoices.INVOICES.duplicate_on,
         describe=invoices.describe,
+        withhold=invoices.withhold,
         repairs=(
             Repair(
                 name="by_hand",

@@ -9,6 +9,7 @@ from datetime import datetime
 from autonode_core.continual import Cycle, Ending
 from autonode_core.contracts import Revocation
 from autonode_core.contracts.base import Contract
+from autonode_core.data import near_key
 from autonode_core.errors import AutoNodeError, ConflictError, PolicyViolation
 from autonode_core.loop.deployment import Deployment
 from autonode_core.loop.steps import Steps
@@ -71,6 +72,12 @@ class Service:
             return
         if reason is not None:
             self.notice("in_use", f"went back to the model before, because of {reason}")
+        for error in self.deployment.unknown_errors():
+            self.notice(
+                f"error_{near_key(error)}",
+                f"the source system reports the error '{error}', which the pass marks do not name."
+                " Nothing is done about it. If it is serious, add it to the pass marks",
+            )
 
     def tick(self) -> Cycle | None:
         """Do whatever is due now. Returns the cycle that ran, if one did."""
@@ -80,6 +87,12 @@ class Service:
             self._recovered = True
         self.watch()
         self._check_withdrawals()
+        if there.exams_left() <= 1 and there.awaiting_correction():
+            self.notice(
+                "corrections",
+                "no new test can be made from live requests until an expert has corrected the"
+                " failed ones that are kept for it",
+            )
         if (made := there.make_exam()) is not None:
             self.notice("exams", f"made the test {made} from live requests", needs_a_person=False)
 

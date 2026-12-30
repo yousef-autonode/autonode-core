@@ -46,6 +46,9 @@ class RolloutPolicy(Contract):
     # solve more often than the incumbent. 0 means any proven gain. None is only for a change that
     # is not meant to solve more: then errors and speed are all that is checked.
     minimum_live_gain: float | None = Field(ge=-1, lt=1)
+    # How often the gain is looked at: after minimum_outcomes, after twice as many, and so on. Each
+    # look asks for more certainty, so that several are not several chances to be lucky.
+    looks: int = Field(default=3, ge=1)
 
     @model_validator(mode="after")
     def _shares_rise(self) -> Self:
@@ -121,6 +124,7 @@ class Rollout:
         self._share, self._wider = policy.share, list(policy.then)
         # Outcomes that were known when the current share began.
         self._before = 0
+        self._looked, self._proven = 0, policy.minimum_live_gain is None
         self._approved_by: str | None = None
         self.decision: ReleaseDecision | None = None
         self.receipt: RollbackReceipt | None = None
@@ -217,12 +221,13 @@ class Rollout:
                 return self.decision
             known, replies = len(self._seen.outcomes), len(self._seen.latencies_ms)
             enough = known - self._before >= self._policy.minimum_outcomes
-            if self._policy.minimum_live_gain is not None:
-                enough = enough and self._controls() >= self._policy.minimum_outcomes
-                if enough and self._live_gain()[0] <= self._policy.minimum_live_gain:
-                    why = f"no proven gain on live work: {self._compared()}"
-                    self._roll_back(why, quarantine=True)
+            if enough and not self._proven:
+                self._look()
+                # Not proven is not harmful, so the model may try again in a later release.
+                if not self._proven and self._looked >= self._policy.looks:
+                    self._roll_back(f"no proven gain on live work: {self._compared()}")
                     return self.decision
+                enough = self._proven
             if enough and replies >= self._policy.latency_replies and self._wider:
                 self._share, self._before = self._wider.pop(0), known
                 self._started = self._clock()
@@ -233,7 +238,10 @@ class Rollout:
                     why += f", {self._compared()}"
                 self._record(ReleaseDecision.PROMOTE, why)
             elif (expected := self._outcomes_in_time(known)) is not None:
-                self._roll_back(f"only {expected} outcomes in the time allowed")
+                why = f"only {expected} outcomes in the time allowed"
+                if self._looked and not self._proven:
+                    why = f"no proven gain in the time allowed: {self._compared()}"
+                self._roll_back(why)
             return self.decision
 
     def cancel(self, reason: str) -> None:
@@ -241,6 +249,15 @@ class Rollout:
         with self._lock:
             if self.decision is ReleaseDecision.STAGE:
                 self._roll_back(reason)
+
+    def _look(self) -> None:
+        """Is the gain proven by now?"""
+        policy = self._policy
+        due = min(self._controls() // policy.minimum_outcomes, policy.looks)
+        if policy.minimum_live_gain is not None and due > self._looked:
+            self._looked = due
+            level = 1 - (1 - self._acceptance.confidence) / policy.looks
+            self._proven = self._live_gain(level)[0] > policy.minimum_live_gain
 
     def _controls(self) -> int:
         """How many comparable results there are, on the side that has fewer."""
