@@ -113,3 +113,27 @@ def correction() -> Outcome:
     record = parse_record(example("valid/5_outcome_correction.json")).record
     assert isinstance(record, Outcome)
     return record
+
+
+# For the whole loop. Imported late, because the module needs this one.
+
+
+@pytest.fixture
+def gpu(tmp_path: Path) -> Any:
+    from laptop import Laptop
+
+    return Laptop(tmp_path)
+
+
+@pytest.fixture(scope="session")
+def exams(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    from laptop import write_sealed
+
+    return write_sealed(tmp_path_factory.mktemp("exams"))
+
+
+@pytest.fixture
+def make(tmp_path: Path, policy: AccessPolicy, gpu: Any, exams: Path) -> Any:
+    from laptop import desks
+
+    return desks(tmp_path, gpu, policy, exams)

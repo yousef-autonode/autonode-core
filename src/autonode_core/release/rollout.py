@@ -372,13 +372,23 @@ def in_use(session: Session, original: str) -> str:
     original is the bundle in use before any release was recorded.
     """
     serving = original
-    for release in session.all(Release):
+    for release in _since(session, original):
         match release.decision:
             case ReleaseDecision.STAGE | ReleaseDecision.ROLLBACK:
                 serving = release.previous_model
             case ReleaseDecision.PROMOTE:
                 serving = release.model
     return serving
+
+
+def _since(session: Session, original: str) -> list[Release]:
+    """The releases that began with this bundle. Other workflows may share the ledger."""
+    line, found = {original}, []
+    for release in session.all(Release):
+        if release.previous_model in line or release.model in line:
+            line |= {release.model, release.previous_model}
+            found.append(release)
+    return found
 
 
 def quarantined(session: Session) -> frozenset[str]:
@@ -396,7 +406,7 @@ def withdraw(session: Session, acceptance: AcceptancePolicy, original: str, reas
     active = in_use(session, original)
     promotions = [
         r
-        for r in session.all(Release)
+        for r in _since(session, original)
         if r.decision is ReleaseDecision.PROMOTE and r.model == active
     ]
     if not promotions:
@@ -422,7 +432,7 @@ def recover(session: Session, acceptance: AcceptancePolicy, original: str) -> st
 
     A rollout that was cut short is withdrawn: what it had seen so far went with the process.
     """
-    releases = session.all(Release)
+    releases = _since(session, original)
     if releases and releases[-1].decision is ReleaseDecision.STAGE:
         staged = releases[-1]
         reason = "the rollout was interrupted"

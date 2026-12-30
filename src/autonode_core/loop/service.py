@@ -1,0 +1,170 @@
+"""Looks after one deployment for as long as it runs: watches, learns, tests, releases, tells."""
+
+import json
+import logging
+import threading
+from collections.abc import Callable
+from datetime import datetime
+
+from autonode_core.continual import Cycle, Ending
+from autonode_core.contracts import Revocation
+from autonode_core.contracts.base import Contract
+from autonode_core.errors import AutoNodeError, ConflictError, PolicyViolation
+from autonode_core.loop.deployment import Deployment
+from autonode_core.loop.steps import Steps
+
+_LOG = logging.getLogger(__name__)
+
+
+class Notice(Contract):
+    """Something a person should know. Those that need one say so."""
+
+    at: datetime
+    about: str
+    text: str
+    needs_a_person: bool
+
+
+class Service:
+    """Safe to kill at any time. A new one carries on from the files of the deployment."""
+
+    def __init__(
+        self,
+        deployment: Deployment,
+        steps: Steps | None = None,
+        tell: Callable[[Notice], None] = lambda notice: _LOG.warning("%s", notice.text),
+    ) -> None:
+        self.deployment, self._tell = deployment, tell
+        self.steps = steps or Steps(deployment)
+        self._path = deployment.folder / f"{deployment.name}-notices.jsonl"
+        self._lock = threading.Lock()
+        self._recovered = False
+
+    # Telling people
+
+    def notices(self) -> list[Notice]:
+        if not self._path.exists():
+            return []
+        return [Notice.model_validate_json(line) for line in self._path.read_text().splitlines()]
+
+    def notice(self, about: str, text: str, needs_a_person: bool = True) -> None:
+        """Once, until something else happens to the same thing."""
+        with self._lock:
+            last = [one for one in self.notices() if one.about == about][-1:]
+            if last and last[0].text == text:
+                return
+            made = Notice(
+                at=self.deployment.now(), about=about, text=text, needs_a_person=needs_a_person
+            )
+            with self._path.open("a") as file:
+                file.write(made.model_dump_json() + "\n")
+        self._tell(made)
+
+    # Working
+
+    def watch(self) -> None:
+        """The part that must not wait for a cycle to end."""
+        try:
+            reason = self.deployment.watch()
+        except PolicyViolation as refused:
+            self.notice("in_use", f"the model in use must be taken back by hand: {refused}")
+            return
+        if reason is not None:
+            self.notice("in_use", f"went back to the model before, because of {reason}")
+
+    def tick(self) -> Cycle | None:
+        """Do whatever is due now. Returns the cycle that ran, if one did."""
+        there = self.deployment
+        if not self._recovered:
+            there.recover()
+            self._recovered = True
+        self.watch()
+        self._check_withdrawals()
+        if (made := there.make_exam()) is not None:
+            self.notice("exams", f"made the test {made} from live requests", needs_a_person=False)
+
+        begun = there.journal.unfinished(there.name)
+        if begun is not None:
+            return self._run(begun.frozen.trigger, begun)
+        found = there.look()
+        if not found.triggers:
+            return None
+        if there.exams_left() == 0:
+            # Training without a test would only cost money.
+            why = [
+                f"{name}: {'; '.join(there.exam_problems(name))}" for name in there.exams.names()
+            ]
+            unusable = [text for text in why if not text.endswith(": ")]
+            text = "work is going wrong, but there is no unused test left to judge a new model by"
+            self.notice("exams", " | ".join([text, *unusable]))
+            return None
+        return self._run(found.triggers[0].reason, None)
+
+    def _run(self, trigger: str, begun: Cycle | None) -> Cycle | None:
+        there = self.deployment
+        frozen = begun.frozen if begun else there.freeze(trigger)
+        try:
+            cycle = there.run(frozen, self.steps, self.steps.maximum_compute)
+        except (PolicyViolation, ConflictError) as refused:
+            if refused.code in ("too_soon", "nothing_new"):
+                return None
+            self.notice("cycle", f"no cycle was started: {refused}")
+            return None
+        if cycle.ending is not None:
+            good = cycle.ending in (Ending.PROMOTE, Ending.RETAIN)
+            self.notice("cycle", f"{cycle.ending}: {cycle.reason}", needs_a_person=not good)
+        left = there.exams_left()
+        if left <= 1:
+            self.notice("exams", f"{left} unused tests are left, so new ones are needed soon")
+        return cycle
+
+    def _check_withdrawals(self) -> None:
+        """Someone may take back permission for a request that the model in use learned from."""
+        there = self.deployment
+        active = there.find_bundle(there.in_use()).model.digest()
+        for revocation in there.session("reader").all(Revocation):
+            found = there.affected(revocation.task_id)
+            if active in found.models:
+                self.notice(
+                    f"withdrawal_{revocation.task_id}",
+                    f"the model in use learned from {revocation.task_id}, for which permission"
+                    f" was withdrawn. Datasets: {', '.join(found.datasets)}",
+                )
+
+    def run(self, every: float, stop: threading.Event) -> None:
+        """Until stop is set. The model in use is watched all the while, also during a cycle."""
+
+        def watching() -> None:
+            while not stop.wait(every):
+                try:
+                    self.watch()
+                except Exception:
+                    _LOG.exception("could not look after the model in use")
+
+        guard = threading.Thread(target=watching, daemon=True)
+        guard.start()
+        while not stop.is_set():
+            try:
+                self.tick()
+            except AutoNodeError as problem:
+                self.notice("service", str(problem))
+            except Exception as problem:
+                _LOG.exception("this round failed")
+                self.notice("service", f"{type(problem).__name__}: {problem}"[:500])
+            stop.wait(every)
+        guard.join()
+
+    def summary(self) -> str:
+        there = self.deployment
+        return json.dumps(
+            {
+                "workflow": there.name,
+                "control": there.journal.control(there.name),
+                "in_use": there.model_in(there.in_use()),
+                "unused_tests": there.exams_left(),
+                "cycles": [
+                    [cycle.ending, cycle.reason] for cycle in there.journal.history(there.name)
+                ],
+            },
+            indent=2,
+        )

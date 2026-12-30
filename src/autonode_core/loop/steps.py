@@ -1,0 +1,864 @@
+"""What one cycle does: gather, diagnose, try every method, test, and release.
+
+It holds nothing that a restart may lose, and it decides nothing about the kind of work.
+"""
+
+import json
+import random
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+from autonode_core.continual import (
+    Always,
+    Curated,
+    Diagnosed,
+    Frozen,
+    Guard,
+    JobFailed,
+    Permit,
+    Released,
+    Selected,
+    Tested,
+    roll_out,
+)
+from autonode_core.contracts import (
+    DatasetVersion,
+    Evaluation,
+    Method,
+    Provenance,
+    Selection,
+    Split,
+    Trial,
+    TrialStatus,
+)
+from autonode_core.contracts.base import digest_of
+from autonode_core.environments import Case, Receipt
+from autonode_core.errors import ContractError
+from autonode_core.evaluation import CaseScore, compare, grade_all, judge, retained
+from autonode_core.loop.deployment import UNTRAINED, Deployment
+from autonode_core.loop.evidence import Lived
+from autonode_core.loop.examples import record_examples
+from autonode_core.loop.platform import Asked, Questions
+from autonode_core.loop.workflow import Worked
+from autonode_core.models import Decoding, Generation, ModelManifest, opening_messages
+from autonode_core.models.engine import Message
+from autonode_core.policy import Use
+from autonode_core.release import Bundle, Rollout, RolloutPolicy, Shadow, ShadowPolicy, quarantined
+from autonode_core.selection import (
+    Cause,
+    CorrectionEvidence,
+    Decision,
+    EnvironmentEvidence,
+    Failure,
+    Past,
+    Range,
+    Recipe,
+    Repair,
+    Supervision,
+    TeacherEvidence,
+    TrialFailed,
+    TrialResult,
+    Tried,
+    Writer,
+    diagnose,
+    eligible,
+    order_by_experience,
+    repair,
+    select,
+    tune,
+)
+from autonode_core.training import JOBS, Demonstration, Lesson, TrainingJob
+from autonode_core.workflows import TaskSpec
+
+LOOP = Provenance(source="autonode", producer="loop")
+# What an attempt shows, besides the request.
+ATTEMPT_FIELDS = (
+    "event.tool_call.tool_name",
+    "event.tool_call.tool_args",
+    "event.tool_result.status",
+    "event.tool_result.result",
+    "event.model_response.text",
+)
+# What tuning looks through, for every method alike.
+SETTINGS = {"learning_rate": Range(low=1e-5, high=3e-4, log=True)}
+TRAINING_SHARE = 0.85
+# How often two ways of looking at the same attempts may differ before a person must look.
+MAXIMUM_DISAGREEMENT = 0.05
+MAXIMUM_LENIENCE = 0.01
+MAXIMUM_MISMATCH = 0.02
+NOTHING = "none"
+
+# One for each method and a sequence, all with the methods' own settings. A method with more
+# versions than the others would have more chances to be lucky.
+RECIPES: tuple[Recipe, ...] = (
+    Recipe(name="supervised", stages=(Method.SFT,)),
+    Recipe(name="teacher", stages=(Method.DISTILLATION,)),
+    Recipe(name="corrections", stages=(Method.SELF_DISTILLATION,)),
+    Recipe(name="practice", stages=(Method.REINFORCEMENT,)),
+    Recipe(name="supervised_then_practice", stages=(Method.SFT, Method.REINFORCEMENT)),
+)
+
+
+@dataclass(frozen=True)
+class Material:
+    """What one cycle learns from. Every method gets the same requests."""
+
+    dataset_id: str
+    # In a fixed random order, so that a share of them is as varied as the whole.
+    worked: tuple[Worked, ...]
+    # The answers as training examples, by the message that opens the request.
+    answers: dict[str, Demonstration]
+
+    @property
+    def origins(self) -> dict[str, str]:
+        return {w.case.case_id: w.origin for w in self.worked if w.origin is not None}
+
+    def share(self, effort: float) -> tuple[Worked, ...]:
+        return self.worked[: max(1, round(effort * len(self.worked)))]
+
+
+class Steps:
+    recipes = RECIPES
+
+    def __init__(self, deployment: Deployment) -> None:
+        self.deployment, self.plan = deployment, deployment.plan
+        self._workflow = deployment.workflow
+        self._permit: Permit = Always()
+
+    @property
+    def maximum_compute(self) -> float:
+        tuning = self.plan.tuning
+        tuned = tuning.total_compute * len(self.recipes) if tuning else 0
+        return self.plan.trials.total_compute + self.plan.preparation + tuned
+
+    def parent(self) -> str:
+        return self.deployment.in_use()
+
+    def policies(self) -> dict[str, str]:
+        return self.deployment.policies()
+
+    def _parent_model(self) -> str:
+        return self.deployment.model_in(self.parent())
+
+    def _write(self, name: str, content: str) -> Path:
+        path = self.deployment.folder / name
+        unfinished = path.with_name(f"{path.name}.{uuid4().hex[:8]}")
+        unfinished.write_text(content)
+        unfinished.replace(path)
+        return path
+
+    # Learning material
+
+    def curate(self, key: str, frozen: Frozen) -> Curated:
+        """Worked requests: the live ones up to the cutoff, and the workflow's own supply."""
+        there, workflow = self.deployment, self._workflow
+        lived = there.lived(frozen.cutoff)
+        about = {
+            "live": len(lived),
+            "worked": sum(one.worked is not None for one in lived),
+            "skipped": _counted(one.skipped for one in lived if one.worked is None),
+        }
+        found = [one.worked for one in lived if one.worked is not None]
+        found += workflow.practice(self.plan.practice)
+        kept, unique = there.exams.kept(workflow), {}
+        for worked in reversed(found):
+            request, group = workflow.request_of(worked.case), workflow.group_of(worked.case)
+            # Without anything that is used for measuring, now or later.
+            if (
+                request not in kept.requests
+                and group not in kept.groups
+                and not there.is_reserved(group)
+            ):
+                unique[request] = worked
+        chosen = sorted(unique.values(), key=lambda worked: worked.case.case_id)
+        random.Random(0).shuffle(chosen)
+        about["used"] = len(chosen)
+        self._write(f"{there.name}-gathered.json", json.dumps(about, indent=2))
+        if not chosen:
+            return Curated(dataset_id=NOTHING)
+        there.remember(there.learned().and_also(workflow, [worked.case for worked in chosen]))
+        origins = {w.case.case_id: w.origin for w in chosen if w.origin is not None}
+        attempts = [(worked.case, worked.answer) for worked in chosen]
+        dataset_id, answers = self._examples(attempts, _made_by("expert"), origins)
+        stored = {
+            "worked": [worked.to_json() for worked in chosen],
+            "answers": [vars(demo) for demo in answers],
+        }
+        self._write(f"{dataset_id}.json", json.dumps(stored))
+        return Curated(dataset_id=dataset_id)
+
+    def _examples(
+        self,
+        attempts: Sequence[tuple[Case, Receipt]],
+        made_by: Provenance,
+        origins: Mapping[str, str],
+    ) -> tuple[str, list[Demonstration]]:
+        there, workflow = self.deployment, self._workflow
+        made = record_examples(
+            there.ledger,
+            there.access,
+            there.folder / "rows",
+            (workflow.spec, workflow.simulator, workflow.reward),
+            workflow.duplicate_on,
+            attempts,
+            made_by,
+            # Work that died halfway stays in the ledger under its own tag and is never used.
+            f"#{uuid4().hex[:12]}",
+            origins,
+        )
+        return made.dataset.record_id, made.demonstrations
+
+    def material(self, dataset_id: str) -> Material:
+        found = json.loads((self.deployment.folder / f"{dataset_id}.json").read_text())
+        answers = [Demonstration(**demo) for demo in found["answers"]]
+        worked = tuple(Worked.from_json(one) for one in found["worked"])
+        return Material(dataset_id, worked, {_opening(demo): demo for demo in answers})
+
+    def verified(
+        self, material: Material, cases: Sequence[Case], receipts: Sequence[Receipt], producer: str
+    ) -> tuple[str, list[Demonstration]]:
+        """Only the attempts that turn out right when they are taken again. Kept, so that a restart
+        leads to the same dataset and so to the same training job."""
+        name = digest_of([material.dataset_id, producer, *(r.model_dump_json() for r in receipts)])
+        path = self.deployment.folder / f"examples-{name[7:19]}.json"
+        if not path.exists():
+            by_case = {case.case_id: case for case in cases}
+            attempts = [(by_case[receipt.case_id], receipt) for receipt in receipts]
+            made = self._examples(attempts, _made_by(producer), material.origins)
+            self._write(path.name, json.dumps([made[0], [vars(demo) for demo in made[1]]]))
+        dataset_id, stored = json.loads(path.read_text())
+        return dataset_id, [Demonstration(**demo) for demo in stored]
+
+    # Deciding what to do
+
+    def diagnose(self, key: str, data: Curated, frozen: Frozen, permit: Permit) -> Diagnosed:
+        """Why did the latest work fail, and would better instructions be enough?"""
+        self._permit = permit
+        # Only what the model in use did. The one before it may have failed at other things.
+        there = self.deployment
+        lived = [
+            one
+            for one in there.lived(frozen.cutoff)
+            if there.handled(one.task.record_id, frozen.parent)
+        ]
+        periods = sorted({self._period(one) for one in lived})[-self.plan.trigger.sustained :]
+        failed = [o for o in lived if not o.outcome.success and self._period(o) in periods]
+        workable = [one for one in failed if one.worked is not None and not one.causes]
+        repaired: dict[str, bool] = {}
+        best = None
+        if len(workable) >= self.plan.diagnosis.minimum_failures:
+            repaired, best = self._repaired([w.worked for w in workable if w.worked], lived)
+        found = diagnose(
+            [
+                Failure(
+                    case_id=one.task.record_id,
+                    found=one.causes,
+                    solvable=True if one.worked is not None else None,
+                    repaired=repaired.get(one.task.record_id),
+                )
+                for one in failed
+            ],
+            self.plan.diagnosis,
+        )
+        told = {
+            "next_step": found.next_step,
+            "reason": found.reason,
+            "causes": {str(cause): count for cause, count in found.causes.items()},
+            "unexplained": found.unexplained,
+            "skipped": _counted(one.skipped for one in failed if one.skipped),
+            "best_repair": best.model_dump(mode="json") if best else None,
+        }
+        self._write(f"{self.deployment.name}-diagnosis.json", json.dumps(told, indent=2))
+        why = ", ".join(f"{count} {str(cause).replace('_', ' ')}" for cause, count in _most(found))
+        reason = f"{found.reason} ({why})" if why else found.reason
+        missing = sum(one.skipped == _UNCORRECTED for one in failed)
+        if found.unexplained and missing:
+            reason += f"; {missing} failures wait for an expert's correction"
+        return Diagnosed(next_step=found.next_step, reason=reason)
+
+    def _period(self, one: Lived) -> int:
+        since = one.task.decision_at - self.plan.observation.origin
+        return int(since.total_seconds() // self.plan.observation.period_seconds)
+
+    def _repaired(
+        self, failed: Sequence[Worked], lived: Sequence[Lived]
+    ) -> tuple[dict[str, bool], Repair | None]:
+        """Which of the failures the best change of instructions solves, by live task."""
+        there, workflow = self.deployment, self._workflow
+        failed = failed[: self.plan.qualify]
+        right = [
+            one.worked for one in lived if one.outcome.success and one.worked and not one.causes
+        ]
+        # Among them some that went well, so that a repair which breaks those does not look good.
+        chosen = [*failed, *right[: len(failed) // 2]]
+        cases = {worked.case.case_id: worked.case for worked in chosen}
+        parent, solved = self._parent_model(), {}
+        versions = {workflow.spec.digest(): None}
+
+        def attempt(spec: TaskSpec, on: Sequence[Case]) -> Tried:
+            asked = self.asked(parent, on, retry=False, repair=versions[spec.digest()])
+            receipts, _ = there.ask(asked, self._permit)
+            scores = grade_all(workflow.grader, receipts)
+            # How fast it is does not matter here: a person decides about instructions.
+            return Tried(scores, receipts, 0)
+
+        def tuning(spec: TaskSpec) -> Tried:
+            tried = attempt(spec, list(cases.values()))
+            solved[spec.digest()] = {
+                score.case_id for score in tried.scores if score.success and not score.errors
+            }
+            return tried
+
+        def proof(spec: TaskSpec) -> Tried:
+            [first, *_] = there.exams.validation.sets.values()
+            return attempt(spec, first)
+
+        known: dict[str, Repair] = {}
+
+        def remembered(options: Sequence[Repair]) -> Sequence[Repair]:
+            for option in options:
+                known[option.name] = option
+                versions[option.apply(workflow.spec).digest()] = option  # type: ignore[assignment]
+            return options
+
+        writer = self._writer(cases)
+
+        def suggest(spec: TaskSpec, wrong: list[Receipt]) -> Sequence[Repair]:
+            try:
+                return remembered([] if writer is None else writer(workflow.spec, wrong))
+            except JobFailed:
+                return []
+
+        found = repair(
+            workflow.spec, remembered(workflow.repairs), tuning, proof, there.acceptance, suggest
+        )
+        best = found.repair
+        spec = best.apply(workflow.spec) if best else workflow.spec
+        told = {
+            "best": best.model_dump(mode="json") if best else None,
+            "accepted": found.accepted,
+            "reasons": found.reasons,
+            "solved": found.tuning,
+        }
+        self._write(f"{there.name}-repair.json", json.dumps(told, indent=2))
+        done = solved[spec.digest()]
+        return {w.origin: w.case.case_id in done for w in failed if w.origin}, best
+
+    def _writer(self, cases: Mapping[str, Case]) -> Writer | None:
+        teacher, access = self.deployment.platform.teacher, self.deployment.access
+        shown = self._shown()
+        if teacher is None or not all(access.allows(name, Use.TEACHER) for name in shown):
+            return None
+        requests = {name: case.inputs for name, case in cases.items()}
+        return Writer(_ByJob(self, teacher), access, shown, requests)
+
+    def _shown(self) -> tuple[str, ...]:
+        inputs = tuple(f"input.{field.name}" for field in self._workflow.spec.inputs)
+        return inputs + ATTEMPT_FIELDS
+
+    def evidence(self, material: Material) -> tuple[Supervision, float]:
+        """What each method needs, found out instead of assumed. Also the compute that took."""
+        there, spent, shown = self.deployment, 0.0, self._shown()
+        worked = material.worked[: self.plan.qualify]
+        cases = [one.case for one in worked]
+        judged: list[tuple[CaseScore, CaseScore]] = []
+
+        def scores(asked: Asked) -> list[CaseScore]:
+            nonlocal spent
+            receipts, seconds = there.ask(asked, self._permit)
+            spent += seconds
+            found = grade_all(self._workflow.grader, receipts)
+            judged.extend(zip(found, grade_all(self._workflow.reward, receipts), strict=True))
+            return found
+
+        # One job that breaks costs only the methods that needed its answer.
+        try:
+            now = scores(self.asked(self._parent_model(), cases, retry=False))
+        except JobFailed:
+            now = None
+
+        def gain(asked: Asked) -> float | None:
+            if now is None:
+                return None
+            try:
+                return compare(now, scores(asked), there.acceptance.confidence).interval[0]
+            except JobFailed:
+                return None
+
+        teacher = None
+        if there.platform.teacher is not None:
+            # A teacher that may not see the work is not asked. eligible says why.
+            allowed = all(there.access.allows(name, Use.TEACHER) for name in shown)
+            proven = gain(self.to_teacher(cases, retry=False)) if allowed else 0.0
+            teacher = TeacherEvidence(
+                fields=shown, proven_gain=proven or 0.0, available=proven is not None
+            )
+        helped = gain(self.with_notes(UNTRAINED, worked, retry=False))
+        supervision = Supervision(
+            demonstrations=len(material.answers),
+            minimum_demonstrations=self.plan.minimum_examples,
+            trained_fields=shown,
+            teacher=teacher,
+            corrections=CorrectionEvidence(
+                verified=len(material.worked),
+                proven_gain=helped or 0.0,
+                available=helped is not None,
+            ),
+            environment=self._environment(judged),
+        )
+        return supervision, spent
+
+    def _environment(self, judged: list[tuple[CaseScore, CaseScore]]) -> EnvironmentEvidence:
+        """Does the simulator do what the real systems did, and can the judges be trusted?"""
+        workflow, lived = self._workflow, self.deployment.lived()
+        broken = sum(Cause.TOOL_FAILURE in one.causes for one in lived)
+        recordings = [(o, o.receipt) for o in lived if o.receipt is not None]
+        settled = [(one, r) for one, r in recordings if one.worked and not one.causes]
+        receipts = [receipt for _, receipt in settled]
+        first, again = (grade_all(workflow.grader, receipts) for _ in range(2))
+        judged = judged + list(zip(first, grade_all(workflow.reward, receipts), strict=True))
+        # The source system says how each request ended without looking at any grader.
+        differ = sum(
+            _good(score) != one.outcome.success
+            for score, (one, _) in zip(first, settled, strict=True)
+        )
+        return EnvironmentEvidence(
+            reproduces_recordings=bool(recordings)
+            and broken <= MAXIMUM_MISMATCH * (broken + len(recordings)),
+            grader_reliable=bool(settled)
+            and first == again
+            and differ <= MAXIMUM_DISAGREEMENT * len(settled)
+            and _agree(judged) is None,
+            interactive=getattr(workflow.simulator, "interactive", False),
+        )
+
+    # Attempts to learn from
+
+    def asked(self, model: str, cases: Sequence[Case], retry: bool = True, **told: Any) -> Asked:
+        """The first try is the model's best guess. With retry, failed cases are tried again."""
+        again = [Decoding(temperature=0.7, seed=seed) for seed in (1, 2)] if retry else []
+        return Asked(
+            work=self.deployment.work,
+            model=model,
+            decodings=(Decoding(), *again),
+            cases=tuple(cases),
+            **told,
+        )
+
+    def to_teacher(self, cases: Sequence[Case], retry: bool = True) -> Asked:
+        teacher = self.deployment.platform.teacher
+        assert teacher is not None
+        return self.asked(teacher, cases, retry, instructions=self._workflow.teacher_advice)
+
+    def with_notes(self, model: str, worked: Sequence[Worked], retry: bool = True) -> Asked:
+        notes = {opening(one.case): one.note for one in worked}
+        return self.asked(model, [one.case for one in worked], retry, notes=notes)
+
+    # Choosing
+
+    def select(self, key: str, data: Curated, maximum_compute: float, permit: Permit) -> Selected:
+        self._permit = permit
+        if data.dataset_id == NOTHING:
+            return Selected(candidate=None, compute=0, reason="there is nothing to learn from yet")
+        there, material = self.deployment, self.material(data.dataset_id)
+        supervision, spent = self.evidence(material)
+        eligibility = eligible(self.recipes, supervision, there.access)
+        runner = _Trainer(self, material, permit)
+        policy = self.plan.trials
+        if self.plan.tuning is not None:
+            found = [tune(r, SETTINGS, runner, self.plan.tuning) for r in eligibility.recipes]
+            spent += sum(setting.compute for tuned in found for setting in tuned.tried)
+            eligibility = eligibility.model_copy(
+                update={"recipes": tuple(tuned.recipe for tuned in found)}
+            )
+        if maximum_compute - spent < policy.total_compute:
+            policy = policy.model_copy(update={"total_compute": max(maximum_compute - spent, 1)})
+        # Only matters if the compute is too little for all of them.
+        scope = there.spec.scope_id
+        eligibility = order_by_experience(eligibility, self._past(), policy, {scope})
+        # The incumbent takes part as it is: a candidate has to beat it.
+        validation = there.exams.validation
+        together: dict[str, str] = {}
+        for name in validation.sets:
+            together |= there.exams.together(there.exams.VALIDATION, name, self._workflow)
+        incumbent, *_ = there.measured(self._parent_model(), validation.sets, permit)
+        decision = select(
+            eligibility,
+            incumbent,
+            runner,
+            there.acceptance,
+            policy,
+            family_of=lambda score: together[score.case_id],
+            parallel=self.plan.parallel_trials,
+        )
+        path = self._write(self._decision(decision.digest()[7:19]), decision.model_dump_json())
+        path.with_suffix(".evidence").write_text(supervision.model_dump_json(indent=2))
+        trainer = there.session("trainer")
+        trials = {t.candidate_model: t.record_id for t in trainer.all(Trial)}
+        behind = [trials[n.candidate] for n in decision.trials if n.candidate in trials]
+        trainer.append(
+            Selection(
+                scope_id=scope,
+                provenance=LOOP,
+                incumbent=decision.incumbent,
+                candidate_model=decision.candidate,
+                trial_ids=tuple(dict.fromkeys(behind)),
+                decision=decision.digest(),
+                reason=decision.reason,
+            )
+        )
+        return Selected(
+            candidate=decision.candidate,
+            compute=decision.compute + spent,
+            reason=decision.reason,
+        )
+
+    def _decision(self, name: str) -> str:
+        return f"decision-{self.deployment.name}-{name}.json"
+
+    def _past(self) -> list[Past]:
+        scope, name = self.deployment.spec.scope_id, self.deployment.name
+        found = sorted(self.deployment.folder.glob(self._decision("*")))
+        return [Past(Decision.model_validate_json(path.read_text()), scope, name) for path in found]
+
+    # Testing
+
+    def test(self, key: str, candidate: str, holdout: str, permit: Permit) -> Tested:
+        self._permit = permit
+        there, workflow = self.deployment, self._workflow
+        parent, new_name = self._parent_model(), there.model(candidate)[0]
+        reasons, gains, cases = [], [], 0
+        kept = self._kept(new_name)
+        retention = {"earlier_releases": all(kept.values())}
+        judged: list[tuple[CaseScore, CaseScore]] = []
+        chosen = there.exams.usable(holdout, workflow, there.learned())
+        for name, asked in chosen.items():
+            old, *_ = there.measured(parent, {name: asked}, permit)
+            new, receipts, slowest = there.measured(new_name, {name: asked}, permit)
+            judged += zip(new, grade_all(workflow.reward, receipts), strict=True)
+            together = there.exams.together(holdout, name, workflow)
+            comparison = compare(old, new, there.acceptance.confidence, family_of=_lookup(together))
+            verdict = judge(there.acceptance, comparison, slowest, retention)
+            reasons += [f"{name}: {reason}" for reason in verdict.reasons]
+            gains.append(comparison.gain)
+            cases += comparison.cases
+        reasons += [f"lost what {name} could do" for name, still in kept.items() if not still]
+        uncertain = _agree(judged)
+        curator, evaluator = there.session("curator"), there.session("evaluator")
+        snapshot = curator.take_snapshot([], LOOP)
+        about: dict[str, Any] = {"scope_id": there.spec.scope_id, "provenance": LOOP}
+        data = DatasetVersion(
+            **about,
+            snapshot_id=snapshot.record_id,
+            split=Split.RELEASE,
+            content=there.exams.load(holdout).digest(),
+            row_count=cases,
+        )
+        curator.append(data)
+        evaluation = Evaluation(
+            **about,
+            model=candidate,
+            dataset_id=data.record_id,
+            split=Split.RELEASE,
+            grader_version=workflow.grader.version,
+            case_count=cases,
+            metrics={
+                "accepted": float(not reasons and uncertain is None),
+                "smallest_gain": min(gains),
+            },
+            acceptance_policy_digest=there.acceptance.digest(),
+        )
+        evaluator.append(evaluation)
+        gained = ", ".join(f"{gain:+.3f}" for gain in gains)
+        return Tested(
+            # A model that fails is refused, whatever the judges think of each other.
+            accepted=False if reasons else None if uncertain else True,
+            evaluation_id=evaluation.record_id,
+            reason="; ".join(reasons) or uncertain or f"passed, gains {gained}",
+        )
+
+    def _kept(self, candidate: str) -> dict[str, bool]:
+        """Compared with every model that was ever released, not only with the last one. Otherwise a
+        skill could fade a little each time."""
+        there = self.deployment
+        released = sorted(there.released())
+        if not released:
+            return {}
+        [(name, cases), *_] = there.exams.validation.sets.items()
+        limit = there.acceptance.maximum_slice_loss
+        new, *_ = there.measured(candidate, {name: cases}, self._permit)
+        skills = {
+            old: (there.measured(old, {name: cases}, self._permit)[0], new) for old in released
+        }
+        return retained(skills, 0.02 if limit is None else limit, there.acceptance.confidence)
+
+    # Releasing
+
+    def _shadow(self, new: Bundle, guard: Guard) -> tuple[str, ...]:
+        """The candidate gets copies of requests while the model in use answers them."""
+        there, plan = self.deployment, self.plan
+        old = there.engine_of(self.parent())
+        shadow = Shadow(old, there.engine_of(new.digest()), there.spec, 10_000, plan.parallel)
+        there.router.shadow, began = shadow, time.monotonic()
+        try:
+            while (
+                shadow.report.compared + shadow.report.failed < plan.shadowed
+                and time.monotonic() - began < plan.release_seconds
+                and guard() is None
+            ):
+                there.wait()
+        finally:
+            there.router.shadow = None
+            report = shadow.finish()
+        obstacles = report.obstacles(
+            ShadowPolicy(
+                minimum_compared=max(20, plan.shadowed),
+                maximum_dropped=0,
+                maximum_failed=0.01,
+                maximum_invalid=there.acceptance.maximum_invalid_output_rate,
+                maximum_latency_ms=there.acceptance.maximum_latency_ms,
+            )
+        )
+        told = {
+            "compared": report.compared,
+            "same_action": report.same_action,
+            "invalid": report.invalid,
+            "failed": report.failed,
+            "obstacles": obstacles,
+        }
+        self._write(f"shadow-{new.digest()[7:19]}.json", json.dumps(told, indent=2))
+        return obstacles
+
+    def release(self, key: str, candidate: str, tested: Tested, guard: Guard) -> Released:
+        """On live work: first copies, then a share of the requests, then all."""
+        there = self.deployment
+        new = there.bundle(there.model(candidate)[1], tested.evaluation_id)
+        since = there.session("reader").position()
+        rollouts: list[Rollout] = []
+
+        def prepare(guard: Guard) -> Rollout:
+            old = there.find_bundle(self.parent())
+            rollout = Rollout(
+                there.session("releaser"),
+                (old, there.engine_of(old.digest())),
+                (new, there.engine_of(new.digest())),
+                there.acceptance,
+                self._rollout_policy(),
+                there.router.note,
+                objection=guard,
+            )
+            rollouts.append(rollout)
+            there.router.rollout = rollout
+            return rollout
+
+        def wait() -> None:
+            there.wait()
+            there.tell(rollouts[-1], since)
+
+        try:
+            released = roll_out(
+                there.session("releaser"),
+                there.acceptance,
+                there.original,
+                new.digest(),
+                guard,
+                prepare,
+                wait,
+                lambda: self._shadow(new, guard),
+            )
+        finally:
+            there.router.rollout = None
+        if rollouts and rollouts[-1].receipt is not None:
+            self._write("rollback.json", rollouts[-1].receipt.model_dump_json(indent=2))
+        return released
+
+    def _rollout_policy(self) -> RolloutPolicy:
+        plan, acceptance = self.plan, self.deployment.acceptance
+        return RolloutPolicy(
+            share=plan.rollout_share,
+            minimum_outcomes=plan.minimum_outcomes,
+            maximum_wait_seconds=plan.release_seconds,
+            pace_after_seconds=plan.pace_after_seconds,
+            critical_errors=acceptance.unacceptable_errors,
+            maximum_latency_ms=acceptance.maximum_latency_ms,
+            maximum_recovery_seconds=30,
+            minimum_live_gain=plan.minimum_live_gain,
+        )
+
+
+class _ByJob:
+    """A model that is asked through the platform, one job for all questions."""
+
+    def __init__(self, steps: Steps, model: str) -> None:
+        self._steps, self._model = steps, model
+
+    def generate_all(self, asked: list[tuple[list[Message], Decoding]]) -> list[Generation]:
+        questions = Questions(
+            model=self._model, asked=tuple((tuple(messages), how) for messages, how in asked)
+        )
+        replies = self._steps.deployment.question(questions, self._steps._permit)
+        return [Generation(**{**r, "calls": tuple(map(tuple, r["calls"]))}) for r in replies]
+
+
+class _Trainer:
+    """Runs any recipe, stage by stage. All of them get the same requests and the same limit."""
+
+    def __init__(self, steps: Steps, material: Material, permit: Permit) -> None:
+        self._steps, self._there, self._material = steps, steps.deployment, material
+        self._permit = permit
+        self._withdrawn = quarantined(self._there.session("evaluator"))
+
+    def run(self, recipe: Recipe, effort: float, seed: int, compute: float) -> TrialResult:
+        there, spent = self._there, 0.0
+        model, manifest = UNTRAINED, there.base
+        for number, stage in enumerate(recipe.stages, 1):
+            dataset_id, lesson, seconds = self._lesson(stage, model, effort, spent)
+            # Making the examples is part of what the method costs.
+            spent += seconds
+            if spent >= compute:
+                raise TrialFailed(f"preparing for {stage} took all the compute", spent)
+            settings: dict[str, Any] = dict(recipe.settings) if number == len(recipe.stages) else {}
+            if stage is Method.REINFORCEMENT:
+                steps = max(1, round(effort * there.plan.reinforcement_steps))
+                settings = {"steps": steps, **settings}
+            job = JOBS[stage](
+                base=manifest.digest(),
+                dataset_id=dataset_id,
+                seed=seed,
+                # Loading and saving count too, and need their share of the time.
+                max_minutes=TRAINING_SHARE * (compute - spent) / 60,
+                **({} if stage is Method.REINFORCEMENT else {"epochs": 1}),
+                **settings,
+            )
+            model, manifest, seconds = self._teach(stage, job, lesson, model, compute - spent)
+            spent += seconds
+        if manifest.digest() in self._withdrawn:
+            raise TrialFailed("this very model was withdrawn from use before", spent)
+        try:
+            scores, _, slowest = there.measured(model, there.exams.validation.sets, self._permit)
+        except JobFailed as failed:
+            raise TrialFailed(f"measuring failed: {failed.message}", spent) from failed
+        return TrialResult(manifest.digest(), scores, slowest, spent)
+
+    def _lesson(
+        self, method: Method, model: str, effort: float, spent: float
+    ) -> tuple[str, Lesson, float]:
+        """The dataset, what this method takes from it, and the seconds that took."""
+        steps, material = self._steps, self._material
+        worked = material.share(effort)
+        cases = [one.case for one in worked]
+        if method is Method.REINFORCEMENT:
+            return material.dataset_id, Lesson(cases=cases), 0
+        if method is Method.SFT:
+            openings = [opening(case) for case in cases]
+            answers = [material.answers[o] for o in openings if o in material.answers]
+            return material.dataset_id, Lesson(answers), 0
+        by_teacher = method is Method.DISTILLATION
+        asked = steps.to_teacher(cases) if by_teacher else steps.with_notes(model, worked)
+        try:
+            receipts, seconds = self._there.ask(asked, self._permit)
+        except JobFailed as failed:
+            raise TrialFailed(failed.message, spent) from failed
+        try:
+            made_by = f"{method}/{asked.model}"
+            dataset_id, demos = steps.verified(material, cases, receipts, made_by)
+        except ContractError as problem:
+            if problem.code != "no_demonstrations":
+                raise
+            raise TrialFailed(problem.message, spent + seconds) from problem
+        return dataset_id, Lesson(demos, asked.notes or {}), seconds
+
+    def _teach(
+        self, method: Method, job: TrainingJob, lesson: Lesson, start: str, limit: float
+    ) -> tuple[str, ModelManifest, float]:
+        there = self._there
+        # Named after everything that decides the result, so the same training is the same job.
+        name = f"cycle-{digest_of([method, job.digest(), lesson.to_json()])[7:19]}"
+        key = f"train/{name}"
+        about: dict[str, Any] = {
+            "scope_id": there.spec.scope_id,
+            "provenance": LOOP,
+            "method": method,
+            "parent_model": job.base,
+            "dataset_id": job.dataset_id,
+            "recipe": {
+                **job.model_dump(mode="json"),
+                "examples": len(lesson.demonstrations),
+                "cases": len(lesson.cases),
+            },
+            "seed": job.seed,
+        }
+        trainer = there.session("trainer")
+        try:
+            metrics, manifest_json = there.teach(
+                key,
+                lambda: there.platform.teach(key, name, there.work, method, job, lesson, start),
+                self._permit,
+            )
+        except JobFailed as failed:
+            # One method that breaks must not end the others' chance.
+            trainer.append(Trial(**about, status=TrialStatus.FAILED))
+            raise TrialFailed(f"{method} failed: {failed.message}", limit) from failed
+        manifest = ModelManifest.model_validate_json(manifest_json)
+        there.know(name, manifest)
+        trainer.append(
+            Trial(
+                **about,
+                record_id=f"trial-{name}",
+                status=TrialStatus.COMPLETED,
+                candidate_model=manifest.digest(),
+            )
+        )
+        return name, manifest, float(metrics["seconds"])
+
+
+_UNCORRECTED = "no expert has corrected it yet"
+
+
+def _made_by(producer: str) -> Provenance:
+    return Provenance(source=LOOP.source, producer=producer)
+
+
+def _good(score: CaseScore) -> bool:
+    return score.success and not score.errors
+
+
+def _agree(judged: Sequence[tuple[CaseScore, CaseScore]]) -> str | None:
+    """Why the judge of the tests and the judge of the training cannot both be right. A training
+    judge that lets more pass would teach a model to please it."""
+    lenient = sum(_good(reward) and not _good(score) for score, reward in judged)
+    differ = sum(_good(reward) != _good(score) for score, reward in judged)
+    if lenient > MAXIMUM_LENIENCE * len(judged):
+        return f"the training judge passed {lenient} of {len(judged)} attempts that fail the test"
+    if differ > MAXIMUM_DISAGREEMENT * len(judged):
+        return f"the two judges differ on {differ} of {len(judged)} attempts"
+    return None
+
+
+def _lookup(groups: Mapping[str, str]) -> Callable[[CaseScore], str]:
+    return lambda score: groups[score.case_id]
+
+
+def _counted(reasons: Any) -> dict[str, int]:
+    found: dict[str, int] = {}
+    for reason in reasons:
+        found[str(reason)] = found.get(str(reason), 0) + 1
+    return found
+
+
+def _most(found: Any) -> list[tuple[Cause, int]]:
+    outside = [(c, n) for c, n in found.causes.items() if c is not Cause.MODEL_BEHAVIOUR]
+    return sorted(outside, key=lambda item: -item[1])
+
+
+def opening(case: Case) -> str:
+    """The message a model is shown first, which is all that an engine can see of a case."""
+    return str(opening_messages({"instructions": ""}, case.inputs)[1]["content"])
+
+
+def _opening(demo: Demonstration) -> str:
+    return str(demo.messages[1]["content"])

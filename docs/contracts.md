@@ -20,7 +20,7 @@
 
 | Role | Writes | Cannot read |
 | --- | --- | --- |
-| reader | tasks, events, outcomes, revocations | private evidence, training and release records |
+| reader | tasks, events, outcomes, corrections, revocations | private evidence, training and release records |
 | curator | snapshots, datasets | private evidence, trials, evaluations, releases |
 | trainer | trials, selections | tasks, events, outcomes, private evidence, release and retention data, releases |
 | evaluator | private evidence, evaluations | nothing |
@@ -66,14 +66,20 @@ Event version 1 exists only to prove this mechanism. No system ever produced it.
 - A rollout starts only with an accepted evaluation of that very model under the current pass
   marks, and only if the pass marks allow automatic rollback. The approved helpdesk marks do not
   allow it yet, so no rollout can start until a person approves that.
+- A promotion also needs proof that the candidate solves more live work than the model in use
+  (`minimum_live_gain`). Both handle live requests at the same time, and one that is clearly worse
+  is withdrawn early.
 - One critical error, more than 5% slow replies, a broken engine, too little feedback in the time
-  allowed, or a restart of the process restores the incumbent. A withdrawn bundle cannot be rolled
-  out again.
+  allowed, or a restart of the process restores the incumbent. A model withdrawn
+  for its own faults cannot be rolled out again, whatever test it passes next.
 - A few clean outcomes prove little. After n of them, up to about 3 in n cases may still go wrong
   (95% confidence), so 30 outcomes can miss an error in one case out of ten. Set `minimum_outcomes`
   with that in mind. Outcomes that arrive after a promotion can still undo it.
 - Going back does not undo what the withdrawn model already did. The receipt lists the work it had
   started.
+- After a promotion `withdraw` does the same. `loop.Service` calls it when the source system reports a
+  serious error.
+- Several workflows may share a ledger. Their releases are told apart by the bundle each began with.
 - `in_use` reads the serving bundle from the ledger without changing anything.
 - `Shadow` lets a candidate answer copies of live requests before a rollout. Its answers are never
   used and no tool runs. It reports speed, failures, invalid actions and how often the choice was the
@@ -126,8 +132,8 @@ Event version 1 exists only to prove this mechanism. No system ever produced it.
 - A cycle ends in promote, retain, quarantine, pause or rollback. It pauses for a person when the
   cause lies outside the model, grading is uncertain, a policy changed or the authority is missing.
 - `autonode control <journal> <workflow> --set stopped --by <name> --reason <why>` works from any
-  process. It ends the open cycle, withdraws a rollout in progress and prevents new cycles. It does
-  not undo a promotion that is already complete.
+  process. It ends the open cycle, cancels its jobs, withdraws a rollout in progress and prevents new
+  cycles. It does not undo a promotion that is already complete.
 - A cycle needs new known outcomes since the last one, and its own sealed cases. When those run out,
   it pauses.
 - The journal and its lock are files on one machine. Several machines need Temporal, which the plan
@@ -136,14 +142,35 @@ Event version 1 exists only to prove this mechanism. No system ever produced it.
   them every cycle pauses before the release. The tests use a copy that allows both.
 - `JobBook` and `run_once` start each outside job once. The first remembers it on this side, the
   second on the worker's, for a crash between starting a job and noting it down.
-- `autonode_testbench.full_cycle` runs the whole cycle on simulated work, helpdesk or invoices. It
-  tries supervised training, distillation from the teacher, self-distillation from corrections,
+
+## The loop at a customer
+
+- `loop.Deployment` is one workflow at one customer, and `loop.Service` looks after it. It tries
+  supervised training, distillation from the teacher, self-distillation from corrections,
   reinforcement learning, and supervised training followed by reinforcement learning.
-- It learns from live requests that arrived before the cycle started, as well as from practice.
-  A release first answers copies of live requests, and must keep what earlier releases could do.
-- `jobs/full_cycle.py` gives it real training, measuring and serving. Its sealed cases use sentences
-  seen while building, so it proves the cycle and not the model.
-- With every method, that job has only run with stand-ins for the GPUs (`tests/test_cycle_job.py`).
+- It learns from recorded work: an expert's correction, or a request that the source system says went
+  well. A workflow can also bring practice requests of its own (`practice`). Both are repeated in the simulator first. If the systems answered differently from the
+  simulator, that counts as a broken tool and not as the model's fault.
+- A correction that makes the same change twice is left out, unless its steps say which tool did not
+  answer in time.
+- Two experts who disagree make a policy conflict, for a person to settle.
+- A few of all kinds of request (`reserved_share`) are never learned from. When there are enough of
+  them they become a new sealed test.
+- A sealed test counts only if its requests are of kinds that neither training nor the choice between
+  methods has seen, and each is used for one cycle. Without one, no cycle starts.
+- Training and the test have different judges. If the training judge passes more than 1% of attempts
+  that fail the test, reinforcement learning is left out, and a candidate is not released.
+- A preparation job that breaks costs only the methods that need its answer.
+- Every cycle trains from the base model on everything learned so far. A release first answers copies
+  of live requests, and must keep what earlier releases could do.
+- A person who can write to the ledger as an expert can teach the model. Give that identity out with
+  care.
+- The router's log and the model names are files next to the ledger. One process serves a workflow.
+- `jobs/full_cycle.py` gives it real training, measuring and serving. It takes its sealed tests from
+  the Modal volume `autonode-exams`, because this repository and its output are public, and does not
+  start without two of them.
+- All of this has only run with stand-ins for the GPUs and the experts (`tests/test_live_loop.py`,
+  `tests/test_cycle_job.py`).
 
 ## Handing a release to a customer
 

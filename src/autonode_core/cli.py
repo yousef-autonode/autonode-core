@@ -1,8 +1,11 @@
-"""Command line for checking definitions and records, and for stopping automatic training."""
+"""Command line for checking definitions and records, and for running and stopping the loop."""
 
 import argparse
+import importlib
 import json
+import signal
 import sys
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TypeVar
@@ -15,6 +18,7 @@ from autonode_core.contracts.migrations import ParsedRecord, parse_record
 from autonode_core.contracts.records import RECORD_TYPES, Task
 from autonode_core.data.lineage import affected_by
 from autonode_core.errors import AutoNodeError, ContractError
+from autonode_core.loop.service import Service
 from autonode_core.policy.acceptance import AcceptancePolicy
 from autonode_core.policy.access import AccessPolicy, Identity, Role
 from autonode_core.portability.package import verify_package
@@ -179,6 +183,29 @@ def _affected(args: argparse.Namespace) -> int:
     return 0
 
 
+def _serve(args: argparse.Namespace) -> int:
+    """The customer's settings are code, because the simulator and the graders are."""
+    module, _, name = args.service.partition(":")
+    sys.path.insert(0, str(Path.cwd()))
+    try:
+        make = getattr(importlib.import_module(module), name)
+    except (ImportError, AttributeError, ValueError) as error:
+        raise ContractError("no_such_service", f"{args.service}: {error}") from None
+    service: Service = make()
+    try:
+        if args.once:
+            service.tick()
+        else:
+            stop = threading.Event()
+            for number in (signal.SIGINT, signal.SIGTERM):
+                signal.signal(number, lambda *_: stop.set())
+            service.run(args.every, stop)
+        print(service.summary())
+    finally:
+        service.deployment.close()
+    return 0
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="autonode", description=__doc__)
     commands = parser.add_subparsers(required=True, metavar="command")
@@ -223,6 +250,14 @@ def _parser() -> argparse.ArgumentParser:
     affected.add_argument("--policy", type=Path, required=True)
     affected.add_argument("--identity", required=True, help="name of an evaluator")
     affected.set_defaults(run=_affected)
+
+    serve = commands.add_parser(
+        "serve", help="look after a deployment: watch, learn, test, release and withdraw"
+    )
+    serve.add_argument("service", help="module:function, which returns a loop.Service")
+    serve.add_argument("--every", type=float, default=60, help="seconds between two looks")
+    serve.add_argument("--once", action="store_true", help="do what is due now, then stop")
+    serve.set_defaults(run=_serve)
 
     schema = commands.add_parser("schema", help="print the JSON schema of a contract")
     schema.add_argument("kind", choices=sorted({**RECORD_TYPES, **DEFINITIONS}))

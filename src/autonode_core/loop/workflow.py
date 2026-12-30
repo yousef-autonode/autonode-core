@@ -1,0 +1,86 @@
+"""All that a new kind of work supplies: a definition, its systems in miniature, and two judges.
+
+Everything else in this folder is the same for every workflow.
+"""
+
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+from pydantic import JsonValue
+
+from autonode_core.data.dataset import near_key
+from autonode_core.environments import Case, Receipt, Simulator
+from autonode_core.environments.simulator import State
+from autonode_core.errors import ContractError
+from autonode_core.evaluation import Grader
+from autonode_core.selection import Repair
+from autonode_core.workflows import TaskSpec
+
+
+@dataclass(frozen=True)
+class Worked:
+    """A request with a way to handle it that an expert gave or the source system confirmed."""
+
+    case: Case
+    answer: Receipt
+    # What a reviewer would say about it. Shown to a model that corrects itself.
+    note: str
+    # The live task it comes from.
+    origin: str | None = None
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "case": self.case.model_dump(mode="json"),
+            "answer": self.answer.model_dump(mode="json"),
+            "note": self.note,
+            "origin": self.origin,
+        }
+
+    @classmethod
+    def from_json(cls, stored: Mapping[str, Any]) -> "Worked":
+        case, answer = Case.model_validate(stored["case"]), Receipt.model_validate(stored["answer"])
+        return cls(case, answer, stored["note"], stored["origin"])
+
+
+# From the inputs, and the systems before and after correct handling: which requests rise and fall
+# together, such as those of one person, and the kinds of case it belongs to.
+Describe = Callable[[Mapping[str, JsonValue], State, State], tuple[str, tuple[str, ...]]]
+
+
+def _by_family(case: Case) -> str:
+    return case.family
+
+
+def _no_practice(count: int) -> Sequence[Worked]:
+    return ()
+
+
+@dataclass(frozen=True)
+class Workflow:
+    spec: TaskSpec
+    simulator: Simulator
+    # Judges tests and releases. Training never sees its marks.
+    grader: Grader
+    # Judges practice. It must reach its verdict in another way, so that a model that learns to
+    # please it does not also please the first.
+    reward: Grader
+    # The inputs that make two tasks the same request.
+    duplicate_on: tuple[str, ...]
+    describe: Describe
+    # What must be new in a test: the sentence a request is written with, or the person it is about.
+    group_of: Callable[[Case], str] = _by_family
+    # What to try before training anything.
+    repairs: tuple[Repair, ...] = ()
+    # Told to the teacher only. The student has to learn to do without.
+    teacher_advice: str = ""
+    # More worked requests, besides the live ones. Fewer may come back than asked for.
+    practice: Callable[[int], Sequence[Worked]] = field(default=_no_practice)
+
+    def __post_init__(self) -> None:
+        if self.grader.version == self.reward.version:
+            raise ContractError("one_judge", "training and testing need separate graders")
+
+    def request_of(self, case: Case) -> tuple[str, ...]:
+        """Equal for two cases that ask the same."""
+        return tuple(near_key(case.inputs.get(name)) for name in self.duplicate_on)

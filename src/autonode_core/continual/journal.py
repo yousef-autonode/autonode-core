@@ -269,6 +269,10 @@ class Journal:
                 (result, cycle_id, step),
             )
 
+    def used_holdouts(self) -> frozenset[str]:
+        with self._lock:
+            return frozenset(row[0] for row in self._db.execute("SELECT holdout FROM holdouts"))
+
     def take_holdout(self, cycle_id: str, prepared: tuple[str, ...]) -> str | None:
         """Sealed cases are used for one cycle only. None when all of them are used."""
         with self._writing():

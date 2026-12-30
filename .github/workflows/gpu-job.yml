@@ -1,4 +1,6 @@
 # Pushing a branch named run/<job> runs jobs/<job>.py on Modal, which spends credits.
+# A machine lasts six hours. A job that needs longer leaves output/unfinished, and the next part
+# carries on from its files.
 name: gpu-job
 on:
   push:
@@ -8,37 +10,56 @@ permissions:
   actions: read
 concurrency: gpu-job-${{ github.ref_name }}
 jobs:
-  run:
+  part1:
+    uses: ./.github/workflows/gpu-part.yml
+    with:
+      part: 1
+    secrets: inherit
+  part2:
+    needs: part1
+    if: needs.part1.outputs.unfinished == 'yes'
+    uses: ./.github/workflows/gpu-part.yml
+    with:
+      part: 2
+      carries_on: output-1
+    secrets: inherit
+  part3:
+    needs: part2
+    if: needs.part2.outputs.unfinished == 'yes'
+    uses: ./.github/workflows/gpu-part.yml
+    with:
+      part: 3
+      carries_on: output-2
+    secrets: inherit
+  part4:
+    needs: part3
+    if: needs.part3.outputs.unfinished == 'yes'
+    uses: ./.github/workflows/gpu-part.yml
+    with:
+      part: 4
+      carries_on: output-3
+    secrets: inherit
+  part5:
+    needs: part4
+    if: needs.part4.outputs.unfinished == 'yes'
+    uses: ./.github/workflows/gpu-part.yml
+    with:
+      part: 5
+      carries_on: output-4
+    secrets: inherit
+  part6:
+    needs: part5
+    if: needs.part5.outputs.unfinished == 'yes'
+    uses: ./.github/workflows/gpu-part.yml
+    with:
+      part: 6
+      carries_on: output-5
+    secrets: inherit
+  too_long:
+    needs: part6
+    if: needs.part6.outputs.unfinished == 'yes'
     runs-on: ubuntu-latest
-    timeout-minutes: 330
-    env:
-      MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
-      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
-      BRANCH: ${{ github.ref_name }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-      - run: pip install modal==1.7.1 -e .
-      # A job that was cut off carries on from its files if jobs/carry_on.txt holds its run number.
-      - name: Fetch the files of an earlier run
-        if: hashFiles('jobs/carry_on.txt') != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          read -r number < jobs/carry_on.txt
-          [[ "$number" =~ ^[0-9]+$ ]] || { echo "::error::not a run number"; exit 1; }
-          gh run download "$number" --name output --dir output
-      - name: Run the job
-        run: |
-          job="${BRANCH#run/}"
-          [[ "$job" =~ ^[a-z_]+$ && -f "jobs/$job.py" ]] || { echo "::error::no such job"; exit 1; }
-          modal run "jobs/$job.py"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: output
-          path: output/
-          if-no-files-found: ignore
-          retention-days: 30
+      - run: |
+          echo "::error::still not finished. Put this run's number in jobs/carry_on.txt and push."
+          exit 1

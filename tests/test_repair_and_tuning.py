@@ -10,6 +10,7 @@ from autonode_core.errors import ContractError
 from autonode_core.models import Decoding, Generation
 from autonode_core.policy import AccessPolicy
 from autonode_core.selection import (
+    AtOnce,
     Options,
     Range,
     Recipe,
@@ -170,7 +171,7 @@ def test_a_model_writes_advice_without_seeing_the_answers(policy: AccessPolicy) 
         ("<think>still going", "stop"),
     )
     requests = {f"c{i}": {"message": f"please {i}"} for i in range(5)}
-    writer = Writer(author, policy, FIELDS, requests, examples=2, options=4)
+    writer = Writer(AtOnce(author), policy, FIELDS, requests, examples=2, options=4)
     found = writer(SPEC, [receipt(name) for name in requests])
     assert found == [Repair(name="written_1", advice="Look first.")]
     assert "please 0" in author.prompts[0] and "please 4" in author.prompts[0]
@@ -182,7 +183,7 @@ def test_a_model_writes_advice_without_seeing_the_answers(policy: AccessPolicy) 
 
 def test_a_model_that_may_not_see_the_requests_is_never_asked(policy: AccessPolicy) -> None:
     with pytest.raises(ContractError, match="may not see"):
-        Writer(Author(), policy, (*FIELDS, "input.salary"), {})
+        Writer(AtOnce(Author()), policy, (*FIELDS, "input.salary"), {})
 
 
 # Settings

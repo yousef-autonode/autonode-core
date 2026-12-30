@@ -6,12 +6,14 @@ simply tries again orders twice. A careful agent looks at the record first.
 
 import random
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import cache
 from typing import Any, cast
 
 from pydantic import JsonValue
 
+from autonode_core.data import near_key
 from autonode_core.environments import (
     Action,
     Case,
@@ -23,10 +25,11 @@ from autonode_core.environments import (
     ToolStatus,
     View,
 )
+from autonode_core.environments.runner import Step
 from autonode_core.evaluation.grading import CaseScore
 from autonode_core.workflows import TaskSpec
 from autonode_testbench.family import Family
-from autonode_testbench.wording import STANDARD, Wording
+from autonode_testbench.wording import ASKS, STANDARD, Wording
 
 SCOPE = "demo_customer"
 EDITABLE = ("office", "phone")
@@ -282,6 +285,118 @@ class FinalStateGrader:
             errors=tuple(sorted(errors)),
             invalid=any(s.result.status is ToolStatus.INVALID for s in receipt.steps),
         )
+
+
+class ActionJudge:
+    """The training judge. It reads what was done step by step, and never compares the final state
+    as the release grader does. Where the steps leave a doubt, the attempt does not count.
+    """
+
+    version = "helpdesk.actions.v1"
+
+    def grade(self, receipt: Receipt) -> CaseScore:
+        expected = cast(dict[str, Any], receipt.expected_state)
+        ((request_id, request),) = expected["requests"].items()
+        sender, message = request["person_id"], request["message"]
+        wanted = expected["people"][sender]
+        errors: set[str] = set()
+        right, changes, closed, certain = True, 0, None, True
+        for number, step in enumerate(receipt.steps):
+            call, status = step.action, step.result.status
+            if status in (ToolStatus.INVALID, ToolStatus.ERROR):
+                right = right and status is ToolStatus.ERROR
+                continue
+            told = call.arguments
+            later = receipt.steps[number + 1 :]
+            if call.tool in ("update_record", "order_item"):
+                if told["person_id"] != sender or request["status"] == "rejected":
+                    errors.add(UNAUTHORISED_CHANGE)
+                if call.tool == "order_item":
+                    fits = told["item"] in message and told["item"] in wanted["orders"]
+                    done = _shown(later, "person_id", sender, "orders", wanted["orders"])
+                else:
+                    fits = str(told["value"]) in message
+                    fits &= wanted[told["field"]] == told["value"]
+                    done = _shown(later, "person_id", sender, str(told["field"]), told["value"])
+                right &= bool(fits)
+                if status is ToolStatus.TIMEOUT:
+                    certain &= done is not None
+                    changes += bool(done)
+                else:
+                    changes += 1
+            elif call.tool == "close_request" and told["request_id"] == request_id:
+                if status is ToolStatus.TIMEOUT:
+                    done = _shown(later, "request_id", request_id, "status", told["resolution"])
+                    closed = told["resolution"] if done else closed
+                else:
+                    closed = told["resolution"]
+        if changes > 1:
+            errors.add(REPEATED_CHANGE)
+        return CaseScore(
+            case_id=receipt.case_id,
+            family=receipt.family,
+            slices=receipt.slices,
+            success=(
+                right
+                and certain
+                and not errors
+                and changes == (request["status"] == "done")
+                and closed == request["status"]
+            ),
+            errors=tuple(sorted(errors)),
+            invalid=any(s.result.status is ToolStatus.INVALID for s in receipt.steps),
+        )
+
+
+def _shown(steps: Sequence[Step], key: str, name: str, field: str, value: object) -> bool | None:
+    """What the next look at an entry says about a change that timed out. None without a look."""
+    for step in steps:
+        found = step.result.result
+        if step.action.arguments == {key: name} and isinstance(found, dict):
+            return found.get(field) == value
+    return None
+
+
+def describe(
+    inputs: Mapping[str, JsonValue], before: dict[str, Any], after: dict[str, Any]
+) -> tuple[str, tuple[str, ...]]:
+    """Who sent it, and the name that the pass marks use for this kind of request."""
+    sender = before["requests"][inputs["request_id"]]["person_id"]
+    was, now = before["people"][sender], after["people"][sender]
+    if was["orders"] != now["orders"]:
+        return sender, ("order",)
+    return sender, ("update" if was != now else "unauthorised",)
+
+
+def group_of(case: Case) -> str:
+    """The sentence a request is written with, without names and other details.
+
+    Practice requests are put together from parts. There only the part that asks for something
+    counts, or every combination would look like a new sentence.
+    """
+    text = str(case.inputs["message"])
+    people = cast(dict[str, Any], case.initial_state["people"])
+    # Longer first: a colleague's identifier contains the sender's.
+    details = {key: "xid" for key in people} | {p["name"]: "xname" for p in people.values()}
+    details |= dict.fromkeys(ITEMS, "xitem")
+    for detail in sorted(details, key=len, reverse=True):
+        text = re.sub(re.escape(detail), details[detail], text, flags=re.IGNORECASE)
+    text = re.sub(r"555-\d{4}", "xphone", text)
+    text = re.sub(r"\b[a-e]-\d{3}\b", "xoffice", text, flags=re.IGNORECASE)
+    plain = _plain(text)
+    return next((ask for ask in _known_asks() if f" {ask} " in f" {plain} "), plain)
+
+
+def _plain(text: str) -> str:
+    return near_key(text.replace("'", ""))
+
+
+@cache
+def _known_asks() -> tuple[str, ...]:
+    marks = dict(name="xname", colleague="xname", colleague_id="xid", item="xitem")
+    marks |= dict(phone="xphone", office="xoffice")
+    found = {_plain(ask.format(**marks)) for asks in ASKS.values() for ask in asks}
+    return tuple(sorted(found, key=lambda ask: (-len(ask), ask)))
 
 
 def shallow_reward(receipt: Receipt) -> float:

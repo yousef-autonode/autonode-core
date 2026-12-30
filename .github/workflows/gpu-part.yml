@@ -1,0 +1,65 @@
+# One machine's share of a GPU job. gpu-job.yml calls it.
+name: gpu-part
+on:
+  workflow_call:
+    inputs:
+      part:
+        type: number
+        required: true
+      carries_on:
+        description: The files of the part before, if there was one.
+        type: string
+        default: ""
+    outputs:
+      unfinished:
+        description: Whether another machine must carry on.
+        value: ${{ jobs.run.outputs.unfinished }}
+permissions:
+  contents: read
+  actions: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    outputs:
+      unfinished: ${{ steps.job.outputs.unfinished }}
+    env:
+      MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+      BRANCH: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install modal==1.7.1 -e .
+      # A job that was cut off carries on from its files if jobs/carry_on.txt holds its run number.
+      - name: Fetch the files of an earlier run
+        if: inputs.carries_on == '' && hashFiles('jobs/carry_on.txt') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          read -r number < jobs/carry_on.txt
+          [[ "$number" =~ ^[0-9]+$ ]] || { echo "::error::not a run number"; exit 1; }
+          gh run download "$number" --pattern 'output*' --dir earlier
+          mv "$(ls -d earlier/output* | sort -V | tail -1)" output
+      - name: Fetch the files of the part before
+        if: inputs.carries_on != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.carries_on }}
+          path: output
+      - name: Run the job
+        id: job
+        run: |
+          job="${BRANCH#run/}"
+          [[ "$job" =~ ^[a-z_]+$ && -f "jobs/$job.py" ]] || { echo "::error::no such job"; exit 1; }
+          modal run "jobs/$job.py"
+          if [[ -f output/unfinished ]]; then echo "unfinished=yes" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: output-${{ inputs.part }}
+          path: output/
+          if-no-files-found: ignore
+          retention-days: 30

@@ -1,0 +1,453 @@
+"""One workflow at one customer: its records, its models, and the work that comes in.
+
+Everything it knows is on disk, so after a crash a new one carries on where the last one was.
+"""
+
+import json
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from autonode_core.continual import (
+    Always,
+    AutonomyPolicy,
+    Cycle,
+    Frozen,
+    JobBook,
+    Journal,
+    ObservationPolicy,
+    Pace,
+    Permit,
+    Reading,
+    Trigger,
+    TriggerPolicy,
+    Work,
+    detect,
+    observe,
+    run_cycle,
+)
+from autonode_core.contracts import Evaluation, Outcome, Release, ReleaseDecision, Task
+from autonode_core.contracts.base import digest_of, utc_now
+from autonode_core.data import Affected, affected_by
+from autonode_core.environments import Receipt
+from autonode_core.evaluation import CaseScore, grade_all
+from autonode_core.loop.evidence import Lived, relive
+from autonode_core.loop.exams import CaseSets, Exams, Seen, reserved
+from autonode_core.loop.platform import Asked, Platform, Questions, Sets, pause
+from autonode_core.loop.router import Router
+from autonode_core.loop.workflow import Workflow
+from autonode_core.models import Decoding, Engine, ModelManifest
+from autonode_core.policy import AcceptancePolicy, AccessPolicy
+from autonode_core.release import Bundle, Rollout, in_use, recover, withdraw
+from autonode_core.selection import DiagnosisPolicy, TrialPolicy, TuningPolicy
+from autonode_core.store import Ledger, Session
+
+UNTRAINED = "untrained"
+
+
+@dataclass(frozen=True)
+class Plan:
+    """What people decide for one deployment before anything runs."""
+
+    observation: ObservationPolicy
+    trigger: TriggerPolicy
+    trials: TrialPolicy
+    pace: Pace = field(
+        default_factory=lambda: Pace(minimum_seconds_between=86_400, minimum_new_outcomes=50)
+    )
+    diagnosis: DiagnosisPolicy = field(
+        default_factory=lambda: DiagnosisPolicy(
+            minimum_failures=20, maximum_outside_share=0.3, enough_repaired=0.9
+        )
+    )
+    # Looks for the best settings of each method first, all under the same limits.
+    tuning: TuningPolicy | None = None
+    # The compute for finding out which methods can be tried at all.
+    preparation: float = 3600
+    # Worked requests from the workflow's own supply, on top of the live ones.
+    practice: int = 1200
+    # How many requests show whether advice, the teacher and the corrections help.
+    qualify: int = 200
+    minimum_examples: int = 20
+    # At full effort. Reinforcement learning is measured in steps, the others in requests.
+    reinforcement_steps: int = 150
+    parallel_trials: int = 1
+    # Copied to a candidate before it handles anything itself.
+    shadowed: int = 100
+    rollout_share: float = 0.5
+    # Outcomes that each of the two models needs during a release, and how long they may take.
+    minimum_outcomes: int = 300
+    release_seconds: float = 3600
+    pace_after_seconds: float | None = 600
+    minimum_live_gain: float = 0.0
+    # Live requests of this share of all kinds are kept for tests.
+    reserved_share: float = 0.1
+    # How many kinds of request a test needs at least.
+    minimum_groups: int = 20
+    # How many attempts and copies run at once.
+    parallel: int = 4
+
+
+class Deployment:
+    def __init__(
+        self,
+        folder: Path,
+        platform: Platform,
+        work: str,
+        workflow: Workflow,
+        access: AccessPolicy,
+        acceptance: AcceptancePolicy,
+        base: ModelManifest,
+        environment: dict[str, str],
+        plan: Plan,
+        exams: Path,
+        name: str | None = None,
+        ledger: Ledger | None = None,
+        now: Callable[[], datetime] = utc_now,
+        wait: Callable[[], None] | None = None,
+    ) -> None:
+        """work is the name under which workers know this workflow, and name this deployment's.
+
+        wait passes the time while a release waits for live work. By default five seconds.
+        """
+        folder.mkdir(parents=True, exist_ok=True)
+        self.folder, self.platform, self.work, self.workflow = folder, platform, work, workflow
+        self.name = name or work
+        self.access, self.acceptance, self.plan = access, acceptance, plan
+        self.base, self.environment = base, environment
+        self.now, self.wait = now, wait or pause(5)
+        self.ledger = ledger or Ledger(folder / f"{self.name}.sqlite")
+        self.journal = Journal(folder / "journal.sqlite", clock=lambda: self.now().timestamp())
+        self.book = JobBook(folder / "jobs.sqlite")
+        self.exams = Exams(exams)
+        self.spec = workflow.spec
+        self._lock = threading.Lock()
+        # Held while deciding which bundle is in use, so that two do not go back at once.
+        self._releasing = threading.RLock()
+        self.original = self.bundle(base, None).digest()
+        self._models = folder / "models.json"
+        if not self._models.exists():
+            self._models.write_text("{}")
+            self.know(UNTRAINED, base)
+        self._engines: dict[str, Engine] = {}
+        self._deciding = threading.Lock()
+        self._current: str | None = None
+        self._read_to = 0
+        self._ours: set[str] = set()
+        self._tasks_to = 0
+        self.router = Router(self._serving, folder / f"{self.name}-served.jsonl")
+        self._relived: tuple[tuple[int, int | None], list[Lived]] | None = None
+
+    def session(self, role: str) -> Session:
+        who = next(i for i in self.access.identities if i.role == role)
+        return self.ledger.session(self.access, who)
+
+    def close(self) -> None:
+        self.ledger.close()
+        self.journal.close()
+        self.book.close()
+
+    # Which model is which. Bundles are named by digest, folders by name.
+
+    def know(self, name: str, manifest: ModelManifest) -> None:
+        with self._lock:
+            known = json.loads(self._models.read_text())
+            known[manifest.digest()] = [name, manifest.model_dump_json()]
+            unfinished = self._models.with_suffix(".part")
+            unfinished.write_text(json.dumps(known))
+            unfinished.replace(self._models)
+
+    def model(self, digest: str) -> tuple[str, ModelManifest]:
+        name, manifest = json.loads(self._models.read_text())[digest]
+        return name, ModelManifest.model_validate_json(manifest)
+
+    def bundle(self, model: ModelManifest, evaluation_id: str | None) -> Bundle:
+        return Bundle(
+            scope_id=self.spec.scope_id,
+            model=model,
+            task_spec_digest=self.spec.digest(),
+            decoding=Decoding(),
+            environment=self.environment,
+            evaluation_id=evaluation_id,
+        )
+
+    def find_bundle(self, digest: str) -> Bundle:
+        return next(bundle for bundle in self.bundles() if bundle.digest() == digest)
+
+    def bundles(self) -> list[Bundle]:
+        """Rebuilt from what is on record."""
+        evaluations = self.session("evaluator").all(Evaluation)
+        known = json.loads(self._models.read_text())
+        return [self.bundle(self.base, None)] + [
+            self.bundle(self.model(e.model)[1], e.record_id)
+            for e in evaluations
+            if e.model in known
+        ]
+
+    def model_in(self, bundle: str) -> str:
+        """The name of the model inside a bundle."""
+        return self.model(self.find_bundle(bundle).model.digest())[0]
+
+    def engine_of(self, bundle: str) -> Engine:
+        if bundle not in self._engines:
+            self._engines[bundle] = self.platform.engine(self.model_in(bundle))
+        return self._engines[bundle]
+
+    def in_use(self) -> str:
+        return in_use(self.session("releaser"), self.original)
+
+    def _serving(self) -> tuple[str, Engine]:
+        """Asked for every reply, so everything is read again only after a new release record,
+        whichever process wrote it."""
+        with self._deciding:
+            releaser = self.session("releaser")
+            now = releaser.position()
+            if self._current is None or releaser.all(Release, after=self._read_to):
+                self._current = self.in_use()
+            self._read_to, bundle = now, self._current
+        return bundle, self.engine_of(bundle)
+
+    # What happened to the work
+
+    def lived(self, cutoff: int | None = None) -> list[Lived]:
+        """Live requests with a trusted outcome, and what can be learned from each."""
+        reader = self.session("reader")
+        # A withdrawal counts at once, whatever the cutoff, so any new record means looking again.
+        when = reader.position(), cutoff
+        if self._relived is None or self._relived[0] != when:
+            sessions = reader, self.session("evaluator"), self.session("curator")
+            found = relive(*sessions, self.workflow, self.plan.observation, cutoff)
+            self._relived = when, found
+        return self._relived[1]
+
+    def is_reserved(self, group: str) -> bool:
+        return reserved(group, self.plan.reserved_share, self.name)
+
+    def look(self) -> Reading:
+        """Does recent work by the model in use show a lasting problem?"""
+        active = self.in_use()
+
+        def by(task: Task) -> str:
+            return "in_use" if self.handled(task.record_id, active) else "earlier_model"
+
+        specs = {self.spec.version: self.spec.digest()}
+        reader, family = self.session("reader"), self.spec.task_family
+        observation = self.plan.observation
+        windows = observe(reader, self.now(), observation, specs, by, family=family)
+        ours = [window for window in windows if window.cohort == "in_use"]
+        found = detect(ours, self.spec.digest(), self.plan.trigger)
+        serious = self._serious_errors(active)
+        if serious and active == self.original:
+            # There is nothing to go back to, so the way out is a better model.
+            alarm = Trigger(cohort="in_use", miss_rate=0, reason=f"serious errors: {serious[0]}")
+            found = found.model_copy(update={"triggers": (alarm, *found.triggers)})
+        return found
+
+    def handled(self, task_id: str, bundle: str) -> bool:
+        """Whether this bundle had a part in the task. Work from before there was a router counts as
+        done by whatever is in use."""
+        served = self.router.served_by(task_id)
+        return bundle in served or not served
+
+    def outcomes(self, after: int = 0) -> dict[str, Outcome]:
+        """The latest trusted result of each live task of this workflow."""
+        reader, sources = self.session("reader"), self.plan.observation
+        found = [
+            outcome
+            for outcome in reader.all(Outcome, after=after)
+            if outcome.provenance.source in sources.outcome_sources
+        ]
+        with self._deciding:
+            # Tasks come before their outcomes, and other workflows may share the ledger.
+            now = reader.position()
+            self._ours |= {
+                task.record_id
+                for task in reader.all(Task, after=self._tasks_to)
+                if task.task_family == self.spec.task_family
+                and task.provenance.source in sources.task_sources
+            }
+            self._tasks_to = now
+        return {outcome.task_id: outcome for outcome in found if outcome.task_id in self._ours}
+
+    def _serious_errors(self, bundle: str) -> list[str]:
+        critical = set(self.acceptance.unacceptable_errors)
+        return [
+            f"{', '.join(sorted(serious))} on {task_id}"
+            for task_id, outcome in self.outcomes().items()
+            if (serious := critical & set(errors_in(outcome)))
+            and bundle in self.router.served_by(task_id)
+        ]
+
+    def tell(self, rollout: Rollout, after: int) -> None:
+        """Tell a rollout how the work it shared out has ended so far."""
+        for task_id, outcome in self.outcomes(after).items():
+            if self.router.begun_in_rollout(task_id):
+                served = self.router.served_by(task_id)
+                candidate = rollout.candidate in served
+                bundle = rollout.candidate if candidate else rollout.incumbent
+                rollout.report_outcome(task_id, bundle, errors_in(outcome), outcome.success)
+
+    def watch(self) -> str | None:
+        """Take the model in use out of use after a serious error, however long ago it was
+        promoted. Returns the reason. Safe to call at any time, also during a cycle."""
+        with self._releasing:
+            active = self.in_use()
+            serious = self._serious_errors(active)
+            if not serious or active == self.original:
+                return None
+            if self.router.rollout is not None:
+                # Its incumbent is about to go, so there is nothing left to compare with.
+                self.router.rollout.cancel("the model in use made a serious error")
+            withdraw(self.session("releaser"), self.acceptance, self.original, serious[0])
+            return serious[0]
+
+    def recover(self) -> None:
+        """A rollout that a crash cut short is withdrawn, because what it had seen is lost."""
+        recover(self.session("releaser"), self.acceptance, self.original)
+
+    def released(self) -> frozenset[str]:
+        """The names of every model that was ever promoted."""
+        known = {bundle.digest() for bundle in self.bundles()}
+        return frozenset(
+            self.model_in(release.model)
+            for release in self.session("releaser").all(Release)
+            if release.decision is ReleaseDecision.PROMOTE and release.model in known
+        )
+
+    def affected(self, task_id: str) -> Affected:
+        return affected_by(self.session("evaluator"), task_id)
+
+    # Cycles
+
+    def policies(self) -> dict[str, str]:
+        return {
+            "access": self.access.digest(),
+            "acceptance": self.acceptance.digest(),
+            "task": self.spec.digest(),
+            "trials": self.plan.trials.digest(),
+        }
+
+    def freeze(self, trigger: str) -> Frozen:
+        """The same evidence always gives the same cycle, also after a restart."""
+        return Frozen(
+            workflow=self.name,
+            parent=self.in_use(),
+            cutoff=self.session("reader").position(),
+            outcomes=len(self.outcomes()),
+            trigger=trigger,
+            policies=self.policies(),
+        )
+
+    def run(self, frozen: Frozen, steps: Work, maximum_compute: float) -> Cycle:
+        policy = AutonomyPolicy(
+            workflow=self.name,
+            pace=self.plan.pace,
+            maximum_compute=maximum_compute,
+            holdouts=self.ready_exams(),
+            approved_by=self.acceptance.approved_by or "nobody",
+        )
+        return run_cycle(self.journal, frozen, steps, policy, self.acceptance)
+
+    # Tests
+
+    @property
+    def _learned(self) -> Path:
+        return self.folder / f"{self.name}-learned.json"
+
+    def learned(self) -> Seen:
+        path = self._learned
+        return Seen.model_validate_json(path.read_text()) if path.exists() else Seen()
+
+    def remember(self, seen: Seen) -> None:
+        unfinished = self._learned.with_suffix(".part")
+        unfinished.write_text(seen.model_dump_json())
+        unfinished.replace(self._learned)
+
+    def exam_problems(self, name: str) -> tuple[str, ...]:
+        cases, groups = self.acceptance.minimum_cases, self.plan.minimum_groups
+        return self.exams.problems(name, self.workflow, self.learned(), cases, groups)
+
+    def ready_exams(self) -> tuple[str, ...]:
+        """The tests that would prove enough, whether used before or not."""
+        return tuple(name for name in self.exams.names() if not self.exam_problems(name))
+
+    def exams_left(self) -> int:
+        return len(set(self.ready_exams()) - self.journal.used_holdouts())
+
+    def make_exam(self) -> str | None:
+        """Turn the reserved live requests into a test, once there are enough of them."""
+        used = self.exams.kept(self.workflow).requests | self.learned().requests
+        known = self.learned().and_also(
+            self.workflow, [c for cases in self.exams.validation.sets.values() for c in cases]
+        )
+        cases, requests = [], set(used)
+        for one in self.lived():
+            if one.worked is None:
+                continue
+            case, request = one.worked.case, self.workflow.request_of(one.worked.case)
+            group = self.workflow.group_of(case)
+            if self.is_reserved(group) and group not in known.groups and request not in requests:
+                requests.add(request)
+                cases.append(case)
+        enough = len({self.workflow.group_of(case) for case in cases}) >= self.plan.minimum_groups
+        if len(cases) < self.acceptance.minimum_cases or not enough:
+            return None
+        name = f"live-{digest_of([case.case_id for case in cases])[7:19]}"
+        sets = CaseSets(written_by="live_work", sets={"live": tuple(cases)}, unfamiliar=("live",))
+        self.exams.add(name, sets)
+        return name
+
+    # Jobs
+
+    def measured(
+        self, model: str, sets: Sets, permit: Permit | None = None
+    ) -> tuple[list[CaseScore], list[Receipt], float]:
+        """Scored here, from the receipts alone. Each model does each set once."""
+        known = digest_of(
+            {n: [c.model_dump(mode="json") for c in cases] for n, cases in sets.items()}
+        )
+        key = f"measure/{self.work}/{model}/{'+'.join(sets)}/{known[7:19]}"
+        found = self._result(
+            key, lambda: self.platform.measure(key, self.work, model, sets), permit
+        )
+        receipts = [
+            Receipt.model_validate_json(line) for name in sets for line in found[name]["receipts"]
+        ]
+        slowest = max(found[name]["ms"] for name in sets)
+        return grade_all(self.workflow.grader, receipts), receipts, slowest
+
+    def ask(self, asked: Asked, permit: Permit | None = None) -> tuple[list[Receipt], float]:
+        """A model's attempts, and the seconds they took."""
+        key = f"attempt/{asked.model}/{asked.digest()[7:19]}"
+        found = self._result(key, lambda: self.platform.attempt(key, asked), permit)
+        receipts = [Receipt.model_validate_json(line) for line in found["receipts"]]
+        return receipts, float(found["seconds"])
+
+    def question(self, questions: Questions, permit: Permit | None = None) -> list[dict[str, Any]]:
+        key = f"question/{questions.model}/{questions.digest()[7:19]}"
+        found = self._result(key, lambda: self.platform.question(key, questions), permit)
+        return list(found)
+
+    def teach(self, key: str, start: Callable[[], Any], permit: Permit | None = None) -> Any:
+        return self._result(key, start, permit)
+
+    def _result(self, key: str, start: Callable[[], Any], permit: Permit | None) -> Any:
+        """Every job starts here, so none starts after someone said stop."""
+        allowed = permit or Always()
+
+        def begin() -> Any:
+            allowed.require()
+            return start()
+
+        return self.book.result(
+            key, begin, self.platform.attach, lambda call: self.platform.wait(call, allowed)
+        )
+
+
+def errors_in(outcome: Outcome) -> tuple[str, ...]:
+    """The serious errors that the source system found, listed in the outcome as errors."""
+    told = outcome.details.get("errors")
+    return tuple(str(error) for error in told) if isinstance(told, list) else ()

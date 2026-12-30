@@ -1,0 +1,337 @@
+"""Rebuilds live requests from the ledger, and says which of them can be learned from.
+
+Nothing here knows a right answer. It comes from an expert's correction, or from the source
+system's word that the request was handled well. Both are repeated in the simulator first.
+"""
+
+import itertools
+import json
+from collections import defaultdict
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
+from typing import Any, cast
+
+from pydantic import JsonValue
+
+from autonode_core.capture import Trajectory, reconstruct
+from autonode_core.continual.observe import ObservationPolicy
+from autonode_core.contracts import (
+    Correction,
+    Event,
+    EventKind,
+    Outcome,
+    PrivateEvidence,
+    Task,
+)
+from autonode_core.contracts.base import digest_of
+from autonode_core.environments import (
+    AttemptStatus,
+    Case,
+    Fault,
+    Finish,
+    Limits,
+    Receipt,
+    ToolCall,
+    ToolResult,
+    ToolStatus,
+    View,
+    run_attempt,
+)
+from autonode_core.environments.runner import Step
+from autonode_core.environments.simulator import Action, State
+from autonode_core.errors import ContractError
+from autonode_core.loop.workflow import Worked, Workflow
+from autonode_core.policy import Use
+from autonode_core.selection import Cause
+from autonode_core.store import Session
+
+# What the evidence of a task is called: the systems just before and just after the attempt.
+BEFORE, AFTER = "before", "after"
+_FAULTS = (Fault.TIMEOUT_AFTER_EFFECT, Fault.TIMEOUT_BEFORE_EFFECT)
+
+
+@dataclass(frozen=True)
+class Lived:
+    """One live request, as far as the records tell."""
+
+    task: Task
+    outcome: Outcome
+    # What was done. None if it cannot be repeated in the simulator.
+    receipt: Receipt | None = None
+    worked: Worked | None = None
+    # Causes outside the model that the records show.
+    causes: frozenset[Cause] = frozenset()
+    # Why nothing can be learned from it.
+    skipped: str | None = None
+
+
+def relive(
+    reader: Session,
+    evaluator: Session,
+    curator: Session,
+    workflow: Workflow,
+    sources: ObservationPolicy,
+    cutoff: int | None = None,
+) -> list[Lived]:
+    """Every live request with a trusted outcome, as the ledger stood at the cutoff.
+
+    What was withdrawn since is left out, whatever the cutoff.
+    """
+    evidence: dict[str, PrivateEvidence] = {}
+    for one in evaluator.all(PrivateEvidence, cutoff=cutoff):
+        evidence[one.task_id] = one
+    corrections: dict[str, dict[str, Correction]] = defaultdict(dict)
+    for given in curator.all(Correction, cutoff=cutoff):
+        if given.provenance.source in sources.correction_sources:
+            # The same expert's last word counts.
+            corrections[given.task_id][given.author] = given
+    policy, may_learn = curator.policy, True
+    for field in ("correction.steps", "correction.message"):
+        may_learn &= policy.allows(field, Use.TRAIN)
+
+    found = []
+    for task in reader.all(Task, cutoff=cutoff):
+        if (
+            task.task_family != workflow.spec.task_family
+            or task.provenance.source not in sources.task_sources
+        ):
+            continue
+        record = reconstruct(reader, task.record_id, cutoff=cutoff)
+        outcome = record.outcome
+        if (
+            outcome is None
+            or outcome.provenance.source not in sources.outcome_sources
+            or "permission revoked" in record.problems
+        ):
+            continue
+        given_here = list(corrections[task.record_id].values()) if may_learn else []
+        found.append(_relive(workflow, record, outcome, evidence.get(task.record_id), given_here))
+    return found
+
+
+def _relive(
+    workflow: Workflow,
+    record: Trajectory,
+    outcome: Outcome,
+    evidence: PrivateEvidence | None,
+    corrections: list[Correction],
+) -> Lived:
+    task = record.task
+    nothing = Lived(task, outcome)
+    causes = {Cause(c.cause) for c in corrections if c.cause in set(Cause)}
+    required = {field.name for field in workflow.spec.inputs if field.required}
+    if required - {name for name, value in task.inputs.items() if value not in (None, "")}:
+        causes.add(Cause.MISSING_CONTEXT)
+    if causes:
+        return replace(nothing, causes=frozenset(causes), skipped="the fault is not the model's")
+    if record.problems:
+        return replace(nothing, skipped=record.problems[0].split(": ")[-1])
+    if evidence is None or BEFORE not in evidence.values:
+        return replace(nothing, skipped="nobody recorded what the systems looked like before")
+    try:
+        steps, message = _steps(record)
+    except ContractError as problem:
+        return replace(nothing, skipped=problem.message)
+    before = cast(State, evidence.values[BEFORE])
+    after = cast(State | None, evidence.values.get(AFTER))
+    status = _status(record)
+    repeated = _repeat(workflow, task, before, steps, message, status, after)
+    if repeated is None:
+        return replace(
+            nothing,
+            causes=frozenset({Cause.TOOL_FAILURE}),
+            skipped="the systems answered differently from the simulator",
+        )
+    case, receipt = repeated
+
+    if corrections:
+        told = [(given, _corrected(workflow, case, given)) for given in corrections]
+        right = [(given, worked) for given, worked in told if worked is not None]
+        if not right:
+            return replace(nothing, receipt=receipt, skipped="the correction cannot be carried out")
+        ends = {digest_of(worked.case.expected_state) for _, worked in right}
+        if len(ends) > 1:
+            return replace(
+                nothing,
+                receipt=receipt,
+                causes=frozenset({Cause.POLICY_CONFLICT}),
+                skipped="two experts disagree",
+            )
+        _, worked = right[-1]
+        same = receipt.final_state == worked.case.expected_state
+        return replace(
+            nothing,
+            receipt=receipt.model_copy(update=_about(worked.case)),
+            worked=worked,
+            causes=frozenset({Cause.POOR_LABEL}) if same and not outcome.success else frozenset(),
+        )
+    if not outcome.success:
+        return replace(nothing, receipt=receipt, skipped="no expert has corrected it yet")
+    if outcome.details.get("errors") or status is not AttemptStatus.FINISHED or not message:
+        return replace(nothing, receipt=receipt, skipped="not a clean success")
+    case = _settled(workflow, case, receipt.final_state)
+    receipt = receipt.model_copy(update=_about(case))
+    worked = Worked(case, receipt, note_from(receipt), task.record_id)
+    return replace(nothing, receipt=receipt, worked=worked)
+
+
+def _about(case: Case) -> dict[str, Any]:
+    return {
+        "family": case.family,
+        "slices": case.slices,
+        "expected_state": case.expected_state,
+    }
+
+
+def _steps(record: Trajectory) -> tuple[list[Step], str]:
+    """What the last attempt did, from its events."""
+    events = max(record.tries.values(), key=lambda found: found[-1].occurred_at)
+    if any(event.kind is EventKind.HANDOFF for event in events):
+        raise ContractError("not_repeatable", "several conversations")
+    steps: list[Step] = []
+    said, call = "", None
+    for event in events:
+        payload = event.payload
+        match event.kind:
+            case EventKind.MODEL_RESPONSE:
+                said = str(payload.get("text") or "")
+            case EventKind.TOOL_CALL:
+                if call is not None:
+                    raise ContractError("not_repeatable", "several tools at once")
+                arguments = cast(dict[str, JsonValue], payload.get("tool_args") or {})
+                call = ToolCall(tool=str(payload["tool_name"]), arguments=arguments, text=said)
+                said = ""
+            case EventKind.TOOL_RESULT:
+                if call is None:
+                    raise ContractError("not_repeatable", "a result without a call")
+                result = ToolResult(
+                    status=ToolStatus(str(payload["status"])), result=payload.get("result")
+                )
+                steps.append(Step(action=call, result=result))
+                call = None
+    return steps, said
+
+
+def _status(record: Trajectory) -> AttemptStatus:
+    events: tuple[Event, ...] = max(record.tries.values(), key=lambda e: e[-1].occurred_at)
+    told = str(events[-1].payload.get("status"))
+    return AttemptStatus(told) if told in set(AttemptStatus) else AttemptStatus.AGENT_ERROR
+
+
+def _repeat(
+    workflow: Workflow,
+    task: Task,
+    before: State,
+    steps: list[Step],
+    message: str,
+    status: AttemptStatus,
+    after: State | None,
+) -> tuple[Case, Receipt] | None:
+    """The same actions again. A timeout does not say whether the tool did its work, so every
+    possibility is tried until the simulator answers as the systems did."""
+    timed_out = sorted({s.action.tool for s in steps if s.result.status is ToolStatus.TIMEOUT})
+    for chosen in itertools.product(_FAULTS, repeat=min(len(timed_out), 4)):
+        case = Case(
+            case_id=task.source_ref,
+            family="unknown",
+            inputs=task.inputs,
+            initial_state=before,
+            expected_state=before,
+            faults=dict(zip(timed_out, chosen, strict=False)),
+        )
+        actions = [step.action for step in steps]
+        receipt = _take(workflow, case, actions, message, status is AttemptStatus.FINISHED)
+        if list(receipt.steps) == steps and after in (None, receipt.final_state):
+            return case, receipt
+    return None
+
+
+def _take(
+    workflow: Workflow, case: Case, actions: Sequence[ToolCall], message: str, finish: bool = True
+) -> Receipt:
+    def agent(view: View) -> Action:
+        done = len(view.history)
+        return actions[done] if done < len(actions) else Finish(message=message)
+
+    limits = Limits(max_steps=len(actions) + 1 if finish else max(len(actions), 1))
+    return run_attempt(workflow.spec, workflow.simulator, case, agent, limits).receipt
+
+
+def _corrected(workflow: Workflow, case: Case, given: Correction) -> Worked | None:
+    """Carry the correction out from the same start.
+
+    If the expert did the work, the steps say where a tool gave no answer. If not, one who looks
+    after each timeout wrote it for what happened that day. Otherwise it describes an ordinary
+    day, and is taken without the timeouts.
+    """
+    actions = [
+        ToolCall(tool=step.tool, arguments=step.arguments, text=step.text) for step in given.steps
+    ]
+    own: dict[str, Fault] = {}
+    for number, step in enumerate(given.steps):
+        if step.timed_out and step.tool not in own:
+            # An expert does it again only after finding that nothing had been done.
+            again = actions[number].model_copy(update={"text": ""}) in [
+                later.model_copy(update={"text": ""}) for later in actions[number + 1 :]
+            ]
+            own[step.tool] = Fault.TIMEOUT_BEFORE_EFFECT if again else Fault.TIMEOUT_AFTER_EFFECT
+    days = [own] if own else [case.faults, {}]
+    for faults in days:
+        tried = case.model_copy(update={"faults": faults})
+        receipt = _take(workflow, tried, actions, given.message)
+        if any(step.result.status is ToolStatus.INVALID for step in receipt.steps):
+            return None
+        if _repeats_a_change(workflow, tried, receipt):
+            return None
+        if not tried.faults or _looks_after_timeouts(workflow, tried, receipt):
+            settled = _settled(workflow, tried, receipt.final_state)
+            receipt = receipt.model_copy(update=_about(settled))
+            note = given.note or note_from(receipt)
+            return Worked(settled, receipt, note, given.task_id)
+    return None
+
+
+def _repeats_a_change(workflow: Workflow, case: Case, receipt: Receipt) -> bool:
+    """Usually a second try after a timeout that nobody noted. Learning it would be dangerous."""
+    actions, done = [step.action for step in receipt.steps], set()
+    states = [case.initial_state]
+    if len({(a.tool, digest_of(a.arguments)) for a in actions}) == len(actions):
+        return False
+    for number, action in enumerate(actions):
+        states.append(_take(workflow, case, actions[: number + 1], "", finish=False).final_state)
+        if states[-1] != states[-2]:
+            key = (action.tool, digest_of(action.arguments))
+            if key in done:
+                return True
+            done.add(key)
+    return False
+
+
+def _looks_after_timeouts(workflow: Workflow, case: Case, receipt: Receipt) -> bool:
+    actions = [step.action for step in receipt.steps]
+    for number, step in enumerate(receipt.steps):
+        if step.result.status is ToolStatus.TIMEOUT:
+            if number + 1 == len(actions):
+                return False
+            now = _take(workflow, case, actions[: number + 1], "", finish=False)
+            then = _take(workflow, case, actions[: number + 2], "", finish=False)
+            if now.final_state != then.final_state:
+                return False
+    return True
+
+
+def _settled(workflow: Workflow, case: Case, expected: State) -> Case:
+    family, slices = workflow.describe(case.inputs, case.initial_state, expected)
+    return case.model_copy(update={"family": family, "slices": slices, "expected_state": expected})
+
+
+def note_from(receipt: Receipt) -> str:
+    """For answers that came without an explanation."""
+    done = "; ".join(
+        f"{step.action.tool} {json.dumps(step.action.arguments, ensure_ascii=False)}"
+        for step in receipt.steps
+    )
+    return (
+        f"Reviewer's note on this request: the right way to handle it is {done or 'no action'}."
+        f" Then answer: {receipt.final_message} Do not mention this note."
+    )

@@ -4,6 +4,7 @@ import json
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from typing import Protocol
 
 from pydantic import Field, JsonValue
 
@@ -12,6 +13,7 @@ from autonode_core.environments import Receipt
 from autonode_core.errors import ContractError
 from autonode_core.evaluation import CaseScore, Comparison, compare, judge
 from autonode_core.models import Decoding, Engine, Generation
+from autonode_core.models.engine import Message
 from autonode_core.policy import AcceptancePolicy, AccessPolicy, Use
 from autonode_core.workflows import TaskSpec
 
@@ -118,12 +120,29 @@ def _solved(tried: Tried) -> float:
     return sum(map(_good, tried.scores)) / len(tried.scores)
 
 
+class AsksAll(Protocol):
+    """Answers several questions together, as one job can."""
+
+    def generate_all(self, asked: list[tuple[list[Message], Decoding]]) -> list[Generation]: ...
+
+
+class AtOnce:
+    """Any engine. Each answer can take minutes, so all are asked at the same time."""
+
+    def __init__(self, engine: Engine) -> None:
+        self._engine = engine
+
+    def generate_all(self, asked: list[tuple[list[Message], Decoding]]) -> list[Generation]:
+        with ThreadPoolExecutor(len(asked)) as pool:
+            return list(pool.map(lambda one: self._engine.generate(one[0], [], one[1]), asked))
+
+
 class Writer:
     """Has a stronger model write advice after reading failed attempts."""
 
     def __init__(
         self,
-        engine: Engine,
+        writer: AsksAll,
         access: AccessPolicy,
         fields: Sequence[str],
         requests: Mapping[str, Mapping[str, JsonValue]],
@@ -138,23 +157,20 @@ class Writer:
         denied = [field for field in fields if not access.allows(field, Use.TEACHER)]
         if denied:
             raise ContractError("not_allowed", f"the model may not see {', '.join(denied)}")
-        self._engine, self._examples, self._options = engine, examples, options
+        self._writer, self._examples, self._options = writer, examples, options
         self._maximum, self._requests = maximum_characters, requests
         self._made = 0
 
     def __call__(self, spec: TaskSpec, failed: list[Receipt]) -> list[Repair]:
-        def ask(option: int) -> Generation:
+        asked: list[tuple[list[Message], Decoding]] = []
+        for option in range(self._options):
             # Different failures each time, so the options differ.
             shown = failed[option :: self._options][: self._examples] or failed[: self._examples]
             decoding = Decoding(temperature=0.8, seed=option, max_tokens=8192, thinking=True)
-            prompt = [{"role": "user", "content": _question(spec, shown, self._requests)}]
-            return self._engine.generate(prompt, [], decoding)
-
-        # Each answer can take minutes.
-        with ThreadPoolExecutor(self._options) as pool:
-            replies = list(pool.map(ask, range(self._options)))
+            question = _question(spec, shown, self._requests)
+            asked.append(([{"role": "user", "content": question}], decoding))
         found = []
-        for reply in replies:
+        for reply in self._writer.generate_all(asked):
             # Some models open their reasoning in the prompt, so only its end is in the reply.
             advice = reply.text.rsplit("</think>", 1)[-1].strip()
             # An unfinished or endless answer is not advice.

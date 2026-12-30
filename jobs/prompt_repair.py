@@ -32,12 +32,12 @@ def search() -> dict[str, Any]:
     from autonode_core.evaluation import CaseScore, compare, grade_all, judge
     from autonode_core.models import ALONE, Decoding, ModelManifest, fetch, run_cases, serve
     from autonode_core.policy import AcceptancePolicy, AccessPolicy
-    from autonode_core.selection import Repair, Tried, Writer, repair
+    from autonode_core.selection import AtOnce, Tried, Writer, repair
     from autonode_core.workflows import TaskSpec
-    from autonode_testbench.full_cycle import ADVICE
     from autonode_testbench.helpdesk import HELPDESK, sentence_of
     from autonode_testbench.measure import DEVELOPMENT, DEVELOPMENT_REWORDED
     from autonode_testbench.practice import practice_cases
+    from autonode_testbench.workplace import WORKFLOWS
 
     print(f"started on {gpu_name()}", flush=True)
     examples = Path("/app/examples/helpdesk")
@@ -93,12 +93,12 @@ def search() -> dict[str, Any]:
             return sentence_of(score.case_id)
 
         writer = Writer(
-            engine,
+            AtOnce(engine),
             access,
             ("input.message", "event.tool_call.tool_args", "event.tool_result.result"),
             {case.case_id: case.inputs for case in tuning_cases},
         )
-        by_hand = [Repair(name="by_hand", advice=ADVICE.strip())]
+        by_hand = list(WORKFLOWS["helpdesk"].repairs)
         found = repair(
             spec, by_hand, tuning, proof("standard"), acceptance, suggest=writer, rounds=3
         )

@@ -5,17 +5,19 @@ import sys
 from collections.abc import Iterator
 from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from test_full_cycle import BASE, Laptop, careless, made, skilled
+from laptop import BASE, MADE_UP, Laptop, careless, made, skilled
 from test_models import ScriptedModel
 from test_progress import shared as shared_fixture
 
-from autonode_core.continual import JobFailed
-from autonode_core.models import Decoding
-from autonode_testbench.full_cycle import UNTRAINED, Asked
+from autonode_core.continual import Always, JobFailed, Permit, Stopped
+from autonode_core.loop import UNTRAINED, Asked, Questions
+from autonode_core.models import Decoding, Generation
 from autonode_testbench.helpdesk import generate_cases
+from autonode_testbench.workplace import write_exam
 
 shared = shared_fixture
 POOR = "distill-d3cadccccd30"
@@ -35,45 +37,77 @@ def job(shared: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterato
 
 
 class Rented(Laptop):
-    """Dies once while it waits for training, as the job asks."""
+    """Dies once while it waits for training, as the job asks, and can run out of time."""
 
     die_at: str | None = None
-    death: type[BaseException]
+    job: Any
+    out_of_time_at: str | None = None
 
-    def wait(self, call: Any) -> Any:
+    def _done(self, key: str, result: Any) -> Any:
+        if self.out_of_time_at and key.startswith(self.out_of_time_at):
+            self.out_of_time_at = None
+            raise self.job.OutOfTime
+        return super()._done(key, result)
+
+    def wait(self, call: Any, permit: Permit) -> Any:
         if self.die_at and call.object_id.startswith(self.die_at):
             self.die_at = None
-            raise self.death
-        return super().wait(call)
+            raise self.job.Death
+        return super().wait(call, permit)
 
     def times_run(self) -> dict[str, int]:
         return dict(self.jobs)
 
+    def lost(self, call_id: str) -> bool:
+        return call_id not in self.results
 
-def test_the_whole_job_from_the_first_failure_to_the_stop(
-    job: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+    def do_again(self, keys: list[str]) -> None:
+        assert not keys
+
+
+@pytest.fixture
+def rented(job: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Rented:
+    """The whole job, on machines that are not there."""
     laptop = Rented(tmp_path)
-    laptop.death = job.Death
+    laptop.job = job
     laptop.agents[POOR] = careless
-    examples = tmp_path / "root"
-    examples.mkdir()
+    root = tmp_path / "root"
+    root.mkdir()
     for name in ("examples", "models"):
-        (examples / name).symlink_to(job.ROOT / name)
-    monkeypatch.setattr(job, "ROOT", examples)
+        (root / name).symlink_to(job.ROOT / name)
+    monkeypatch.setattr(job, "ROOT", root)
     monkeypatch.setattr(job, "Modal", lambda run: laptop)
-    monkeypatch.setattr(
-        job, "manifest_of", type("Known", (), {"remote": lambda name: made(name).model_dump_json()})
-    )
+    known = type("Known", (), {"remote": lambda name: made(name).model_dump_json()})
+    monkeypatch.setattr(job, "manifest_of", known)
+
+    def fetch(folder: Path) -> None:
+        for number in (1, 2):
+            write_exam(folder, f"exam-{number}", MADE_UP, 900 + number, 60, "a_stand_in")
+
+    monkeypatch.setattr(job, "fetch_exams", fetch)
+    return laptop
+
+
+def test_the_whole_job_from_the_first_failure_to_the_stop(job: Any, rented: Rented) -> None:
+    output = job.ROOT / "output"
+    # The machine is taken away before the test, and the next one carries on.
+    rented.out_of_time_at = "measure/helpdesk/untrained/reworded"
     job.run(small=True)
-    report = json.loads((examples / "output/summary.json").read_text())
-    assert "missed over" in report["trigger"] and report["restarted_during"]
+    assert (output / "unfinished").exists()
+    assert "drill" not in json.loads((output / "summary.json").read_text())
+    rented.out_of_time_at = None
+    job.run(small=True)
+    assert not (output / "unfinished").exists()
+
+    report = json.loads((output / "summary.json").read_text())
+    assert "missed over" in report["noticed"][0] and report["restarted_during"]
+    assert report["exams"] == {"exam-1": "a_stand_in", "exam-2": "a_stand_in"}
     assert report["first_cycle"]["ending"] == "promote", report["first_cycle"]
-    assert report["second_cycle"]["ending"] == "retain" and not report["noticed_later"]
+    assert report["later"] == "nothing to do"
     assert "stopped" in report["after_stop"]
     assert report["drill"]["ending"] in ("rollback", "promote")
     assert max(report["jobs"].values()) == 1
-    [path] = (examples / "output").glob("decision-helpdesk-*.json")
+    [path] = output.glob("decision-helpdesk-*.json")
     decision = json.loads(path.read_text())
     assert {trial["recipe"] for trial in decision["trials"]} == {
         "supervised",
@@ -83,12 +117,51 @@ def test_the_whole_job_from_the_first_failure_to_the_stop(
         "supervised_then_practice",
     }
     assert not decision["excluded"]
+    # Anyone can download what is in output/, so no sealed test may be there.
+    assert not list(output.glob("**/exam-*.json"))
 
 
-def test_there_is_enough_compute_for_every_method_and_a_repeat(job: Any) -> None:
-    rules = job.Test(small=False).trials
-    assert rules.efforts == (1,)
+def test_it_does_not_start_without_two_sealed_tests(
+    job: Any, rented: Rented, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(job, "fetch_exams", lambda folder: None)
+    with pytest.raises(SystemExit, match="two sealed tests are needed"):
+        job.run(small=True)
+    assert not rented.jobs
+
+
+def test_the_sealed_tests_come_from_a_place_of_their_own(
+    job: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    class Kept:
+        def listdir(self, path: str) -> list[Any]:
+            return [SimpleNamespace(path=name) for name in ("exam-1.json", "notes.txt")]
+
+        def read_file(self, path: str) -> Iterator[bytes]:
+            yield from (b"{", b"}")
+
+    monkeypatch.setattr(job.modal, "Volume", SimpleNamespace(from_name=lambda name: Kept()))
+    job.fetch_exams(tmp_path / "exams")
+    assert [path.name for path in (tmp_path / "exams").iterdir()] == ["exam-1.json"]
+
+
+def test_there_is_enough_compute_for_every_method_and_a_repeat(job: Any, rented: Rented) -> None:
+    rules = job.Test(small=False).plan.trials
+    assert rules.efforts == (1,) and rules.close == 0.01
     assert rules.total_compute >= 7 * rules.most_per_recipe
+
+
+def test_nothing_is_begun_that_cannot_end_in_time(job: Any) -> None:
+    now = [0.0]
+    platform = job.Modal("run", clock=lambda: now[0])
+    platform.engine("untrained")
+    now[0] = job.BEGIN_SECONDS + 1
+    for begin in (
+        lambda: platform.engine("untrained"),
+        lambda: platform.measure("key", "helpdesk", "untrained", {}),
+    ):
+        with pytest.raises(job.OutOfTime):
+            begin()
 
 
 class Answers:
@@ -108,16 +181,24 @@ def test_a_broken_job_and_a_broken_line_are_told_apart(
     job: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     platform = job.Modal("run")
-    assert platform.wait(Answers("done")) == "done"
+    assert platform.wait(Answers("done"), Always()) == "done"
     with pytest.raises(JobFailed, match="out of memory"):
-        platform.wait(Answers(RuntimeError("out of memory")))
+        platform.wait(Answers(RuntimeError("out of memory")), Always())
     lost = type("ConnectionError", (Exception,), {})("gone")
     with pytest.raises(type(lost)):
-        platform.wait(Answers(lost))
+        platform.wait(Answers(lost), Always())
     monkeypatch.setattr(job, "GIVE_UP_SECONDS", -1)
     stuck = Answers(TimeoutError())
     with pytest.raises(JobFailed, match="too long"):
-        platform.wait(stuck)
+        platform.wait(stuck, Always())
+    assert stuck.cancelled
+
+
+def test_a_stop_cancels_the_job_under_way(job: Any) -> None:
+    stuck = Answers(TimeoutError())
+    stopped = SimpleNamespace(ended=lambda: True)
+    with pytest.raises(Stopped):
+        job.Modal("run").wait(stuck, stopped)
     assert stuck.cancelled
 
 
@@ -140,6 +221,13 @@ def test_a_worker_makes_and_measures_attempts(job: Any, monkeypatch: pytest.Monk
     asked = Asked(work="helpdesk", model=UNTRAINED, decodings=(Decoding(),), cases=cases)
     found = job.attempt_once.local("attempt", asked.model_dump_json())
     assert len(found["receipts"]) == 5 and found["right"] == [5] and found["seconds"] > 0
-    sets = ("holdout-2-standard",)
-    measured = job.measure_once.local("measure", "helpdesk", UNTRAINED, sets, 8)
-    assert len(measured["holdout-2-standard"]["receipts"]) == 8 and len(served) == 2
+    sent = {"sealed": [case.model_dump(mode="json") for case in cases]}
+    measured = job.measure_once.local("measure", "helpdesk", UNTRAINED, sent)
+    assert len(measured["sealed"]["receipts"]) == 5 and measured["sealed"]["ms"] >= 0
+    message = {"role": "user", "content": "What went wrong?"}
+    questions = Questions(model="teacher", asked=(((message,), Decoding()),))
+    monkeypatch.setattr(
+        ScriptedModel, "generate", lambda *_: Generation("Look.", (), "stop", 1, 1, 1)
+    )
+    [said] = job.question_once.local("question", questions.model_dump_json())
+    assert said["text"] == "Look." and len(served) == 3

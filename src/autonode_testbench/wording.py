@@ -56,7 +56,7 @@ _REMARKS = (
     "You helped {colleague_id} with something similar.",
     "Please don't mix this up with the request about {colleague_id}.",
 )
-_ASKS: Wording = {
+ASKS: Wording = {
     "own_office": (
         "My office has changed to {office}, please update it.",
         "I moved to {office}.",
@@ -242,7 +242,7 @@ def _practice() -> Wording:
     # with a test sentence is not practised, and nobody has to read the sealed ones to check.
     tested = word_runs(independent("development"), 6) | word_runs(independent("sealed"), 6)
     built = {}
-    for kind, every in _ASKS.items():
+    for kind, every in ASKS.items():
         asks = [ask for ask in every if not word_runs({kind: (ask,)}, 6) & tested]
         neat = [
             " ".join(part for part in (opening, *middle, closing) if part)

@@ -164,6 +164,8 @@ class CorrectedStep(Contract):
     tool: Name
     arguments: dict[str, JsonValue] = Field(default_factory=dict)
     text: str = ""
+    # The tool gave no answer in time when the expert did this.
+    timed_out: bool = False
 
 
 class Correction(Record):

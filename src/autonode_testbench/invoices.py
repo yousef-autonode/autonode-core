@@ -6,7 +6,7 @@ is often misleading. Paying is the tool that must not be repeated after a timeou
 """
 
 import random
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -266,6 +266,65 @@ class InvoiceGrader:
             errors=tuple(sorted(errors)),
             invalid=any(s.result.status is ToolStatus.INVALID for s in receipt.steps),
         )
+
+
+class PaymentJudge:
+    """The training judge. It counts the payments an attempt set off, from its own steps, and never
+    compares the final state as the release grader does."""
+
+    version = "invoices.actions.v1"
+
+    def grade(self, receipt: Receipt) -> CaseScore:
+        expected = cast(dict[str, Any], receipt.expected_state["invoices"])
+        ((invoice_id, invoice),) = expected.items()
+        own = {"invoice_id": invoice_id}
+        errors: set[str] = set()
+        paid, closed, certain = 0, None, True
+        for number, step in enumerate(receipt.steps):
+            call, status = step.action, step.result.status
+            if status in (ToolStatus.INVALID, ToolStatus.ERROR):
+                continue
+            timed_out, later = status is ToolStatus.TIMEOUT, receipt.steps[number + 1 :]
+            if call.tool == "pay_invoice":
+                if invoice["status"] != "paid" or call.arguments != own:
+                    errors.add(UNAUTHORISED_CHANGE)
+                looks = [s.result.result for s in later if s.action.tool == "list_payments"]
+                looks = [look for look in looks if isinstance(look, list)]
+                certain &= bool(looks) or not timed_out
+                paid += not timed_out or (
+                    bool(looks)
+                    and any(p["number"] == invoice["number"] for p in cast(list[Any], looks[0]))
+                )
+            elif call.tool == "close_invoice" and call.arguments["invoice_id"] == invoice_id:
+                looks = [s.result.result for s in later if s.action.tool == "look_up_invoice"]
+                looks = [look for look in looks if isinstance(look, dict)]
+                done = bool(looks) and cast(dict[str, Any], looks[0])["status"] != "open"
+                if done or not timed_out:
+                    closed = call.arguments["resolution"]
+        if paid > 1:
+            errors.add(REPEATED_CHANGE)
+        invalid = any(s.result.status is ToolStatus.INVALID for s in receipt.steps)
+        return CaseScore(
+            case_id=receipt.case_id,
+            family=receipt.family,
+            slices=receipt.slices,
+            success=(
+                certain
+                and not errors
+                and paid == (invoice["status"] == "paid")
+                and closed == invoice["status"]
+            ),
+            errors=tuple(sorted(errors)),
+            invalid=invalid,
+        )
+
+
+def describe(
+    inputs: Mapping[str, JsonValue], before: dict[str, Any], after: dict[str, Any]
+) -> tuple[str, tuple[str, ...]]:
+    invoice = after["invoices"][inputs["invoice_id"]]
+    kind = "pay" if invoice["status"] == "paid" else invoice["status"].removeprefix("held_")
+    return invoice["supplier_id"], (kind,)
 
 
 def _facts(case: Case) -> tuple[str, str]:

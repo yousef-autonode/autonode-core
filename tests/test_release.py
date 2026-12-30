@@ -208,7 +208,7 @@ def test_a_good_candidate_is_staged_then_promoted(releaser: Session, evaluation_
     assert all(run.rollout.bundle_for(str(n)) == run.rollout.candidate for n in range(50))
     served = {entry.bundle for entry in run.log}
     assert served == {run.rollout.incumbent, run.rollout.candidate}
-    assert recover(releaser, APPROVED, "original") == run.rollout.candidate
+    assert recover(releaser, APPROVED, run.rollout.incumbent) == run.rollout.candidate
 
 
 def test_a_unit_keeps_its_bundle_and_the_share_is_respected(
@@ -289,7 +289,7 @@ def test_a_late_bad_outcome_undoes_a_promotion(releaser: Session, evaluation_id:
     assert run.rollout.decision is ReleaseDecision.ROLLBACK
     assert run.rollout.receipt is not None
     assert len(run.rollout.receipt.unfinished_units) == 5
-    assert recover(releaser, APPROVED, "original") == run.rollout.incumbent
+    assert recover(releaser, APPROVED, run.rollout.incumbent) == run.rollout.incumbent
 
 
 def test_missing_feedback_keeps_the_incumbent(releaser: Session, evaluation_id: str) -> None:
@@ -321,9 +321,9 @@ def test_an_interrupted_rollout_is_withdrawn(releaser: Session, evaluation_id: s
     run = make(releaser, evaluation_id)
     run.rollout.start(approved_by="yousef")
     # The process dies here, so nothing is left but the ledger.
-    assert recover(releaser, APPROVED, "original") == run.rollout.incumbent
+    assert recover(releaser, APPROVED, run.rollout.incumbent) == run.rollout.incumbent
     assert run.decisions() == [ReleaseDecision.STAGE, ReleaseDecision.ROLLBACK]
-    assert recover(releaser, APPROVED, "original") == run.rollout.incumbent
+    assert recover(releaser, APPROVED, run.rollout.incumbent) == run.rollout.incumbent
     assert len(run.decisions()) == 2, "recovering twice changes nothing"
 
 

@@ -34,8 +34,13 @@ class Gateway(ThreadingHTTPServer):
         capture: Capture,
         versions: dict[str, str] | None = None,
         timeout_seconds: float = 600,
+        forward_task: bool = False,
     ) -> None:
-        """versions names what serves the model, such as the bundle and tokenizer digests."""
+        """versions names what serves the model, such as the bundle and tokenizer digests.
+
+        forward_task tells upstream which task a request belongs to. Only a loop.Door needs it.
+        """
+        self.forward_task = forward_task
         parts = urlsplit(upstream)
         if parts.scheme not in ("http", "https") or not parts.hostname:
             raise ValueError("upstream must be an http or https address")
@@ -72,7 +77,9 @@ class _Handler(BaseHTTPRequestHandler):
         up = self.server.upstream
         kind = http.client.HTTPSConnection if up.scheme == "https" else http.client.HTTPConnection
         connection = kind(up.hostname or "", up.port, timeout=self.server.timeout_seconds)
-        own = {TASK.lower(), ATTEMPT.lower(), SEQUENCE.lower(), "content-length", "accept-encoding"}
+        own = {ATTEMPT.lower(), SEQUENCE.lower(), "content-length", "accept-encoding"}
+        if not self.server.forward_task:
+            own.add(TASK.lower())
         headers = {k: v for k, v in self.headers.items() if k.lower() not in _HOP | own}
         started, answering = time.perf_counter(), False
         try:

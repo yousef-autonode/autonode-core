@@ -4,13 +4,15 @@ The engine that finds where a model fails on a workflow, trains a specialised op
 releases it only when independent evidence supports it.
 
 All 14 packages of the engineering plan have code. The automatic loop notices a problem, trains a
-candidate with every method that is allowed, compares them on the same cases, releases the best and
-withdraws it if it errs.
+candidate with every method that is allowed, compares them on the same cases, tests the best on a
+sealed exam and releases it if it also solves more live work. A serious error takes it out of use,
+however long ago it was released.
 
 Not proven yet:
 
-- The loop with every method has run only with stand-ins for the GPUs. On real GPUs it has run with
-  supervised training alone.
+- The loop with every method, learning from corrections of recorded work, has run only with stand-ins
+  for the GPUs and the experts. On real GPUs an earlier version has run with supervised training
+  alone.
 - No real model has stayed in use after an automatic release.
 - Everything so far is simulated work. Nothing has been recorded from a real workflow.
 - Never run on GPUs: word-by-word distillation, a second round of self-distillation, reinforcement
@@ -21,7 +23,7 @@ Not proven yet:
 ```sh
 python -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]"
-pytest
+pytest -n auto
 ```
 
 ## Try it
@@ -51,12 +53,30 @@ autonode dry-run valid/*.json --policy access_policy.json --identity capture --s
 | `training/` | Four methods: supervised, distillation, self-distillation, reinforcement learning |
 | `selection/` | Explains failures, tries every permitted method and picks one, or keeps the model |
 | `continual/` | Decides when to train again and runs the cycle, with a journal that survives crashes |
+| `loop/` | Joins all of this at one customer: learns from corrections, routes live work, runs as a service |
 | `portability/` | Packages a release for a customer and compares base models |
 | `release/` | Bundles what was tested, rolls it out to a limited share and goes back if needed |
 | `examples/helpdesk/` | Definitions and sample records for a helpdesk workflow |
 
 All but the examples are in `src/autonode_core`, which contains no workflow logic. The simulated
 helpdesk used to test them is separate, in `src/autonode_testbench`.
+
+## Run the loop
+
+`autonode serve module:function` looks after one deployment until it is stopped. The function is
+code, because a workflow's simulator and judges are, and returns a `loop.Service`. It needs:
+
+- a `Workflow`: the task definition, a simulator, one judge for tests and another for training, and
+  how to tell kinds of request apart;
+- a `Platform`, which starts the training and measuring jobs (`jobs/cycle_on_gpus.py` has one for
+  Modal);
+- the access and acceptance policies, and a folder of sealed tests written by someone with no part
+  in the training.
+
+Point the agent at a `Gateway` with a `Door` behind it. The gateway records the work, and the door
+answers with whichever model is in use. `Intake` takes what the customer's systems add: how each
+request ended, what the systems held before and after, and what their experts would have done.
+`tests/test_live_loop.py` puts all of it together.
 
 ## Without a GPU
 
@@ -68,7 +88,8 @@ minute. A real model needs far more memory and time.
 ## GPU jobs
 
 Files in `jobs/` run on Modal, started from GitHub Actions. Pushing a branch named `run/<job>` runs
-`jobs/<job>.py` and spends credits. Each job has a time limit that caps its cost.
+`jobs/<job>.py` and spends credits. Each job has a time limit that caps its cost. A full cycle takes
+longer than one GitHub machine lasts, so the next one carries on from its files.
 
 Measured results are in [docs/results.md](docs/results.md).
 

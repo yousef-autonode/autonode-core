@@ -17,7 +17,7 @@ from autonode_core.selection.eligible import (
     eligible,
 )
 from autonode_core.selection.experience import Past, order_by_experience
-from autonode_core.selection.repair import Repair, RepairResult, Tried, Writer, repair
+from autonode_core.selection.repair import AtOnce, Repair, RepairResult, Tried, Writer, repair
 from autonode_core.selection.trials import (
     Decision,
     Runner,
@@ -30,6 +30,7 @@ from autonode_core.selection.trials import (
 from autonode_core.selection.tune import Options, Range, Tuned, TuningPolicy, tune
 
 __all__ = [
+    "AtOnce",
     "Cause",
     "Choice",
     "CorrectionEvidence",

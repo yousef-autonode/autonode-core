@@ -37,6 +37,8 @@ class CorrectionEvidence(Contract):
     verified: int = Field(ge=0)
     # The incumbent's gain when it sees them, as the lower end of the interval.
     proven_gain: float
+    # Whether that could be found out at all.
+    available: bool = True
 
 
 class EnvironmentEvidence(Contract):
@@ -102,6 +104,8 @@ def _obstacles(method: Method, supervision: Supervision, access: AccessPolicy) -
         case Method.SELF_DISTILLATION:
             if corrections is None or corrections.verified < supervision.minimum_demonstrations:
                 found.append("too few verified corrections")
+            elif not corrections.available:
+                found.append("it could not be tested whether corrections help")
             elif corrections.proven_gain <= 0:
                 found.append("corrections are not proven to help")
         case Method.REINFORCEMENT:
