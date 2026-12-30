@@ -8,6 +8,24 @@ from autonode_core.policy.access import Role
 from autonode_core.store.ledger import Session
 
 
+def learned_from(session: Session, model: str) -> frozenset[str]:
+    """Every task behind a model, also through the models it was trained from."""
+    datasets = {d.record_id: d for d in session.all(DatasetVersion)}
+    behind, models, waiting = set[str](), set[str](), [model]
+    trials = session.all(Trial)
+    while waiting:
+        current = waiting.pop()
+        if current in models:
+            continue
+        models.add(current)
+        for trial in trials:
+            if trial.candidate_model == current:
+                waiting.append(trial.parent_model)
+                if trial.dataset_id in datasets:
+                    behind.update(datasets[trial.dataset_id].source_task_ids)
+    return frozenset(behind)
+
+
 @dataclass(frozen=True)
 class Affected:
     datasets: tuple[str, ...]

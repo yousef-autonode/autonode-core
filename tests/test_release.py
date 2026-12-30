@@ -122,6 +122,8 @@ def evaluation_id(curator: Session, evaluator: Session, ledger: Ledger) -> str:
         case_count=600,
         metrics={"gain": 0.4, "accepted": 1},
         acceptance_policy_digest=APPROVED.digest(),
+        configuration=bundle().configuration(),
+        record_id="evaluation-1",
     )
     evaluator.append(evaluation)
     return evaluation.record_id
@@ -380,7 +382,7 @@ def test_starting_needs_authority_and_evidence(
     releaser: Session, curator: Session, evaluator: Session, evaluation_id: str
 ) -> None:
     def start(policy: AcceptancePolicy, evaluated: str | None, approved_by: str | None) -> None:
-        old, new = (bundle(), Engine()), (bundle(evaluated, environment={"vllm": "x"}), Engine())
+        old, new = (bundle(environment={"vllm": "x"}), Engine()), (bundle(evaluated), Engine())
         Rollout(releaser, old, new, policy, ROLLOUT, print).start(approved_by)
 
     no_rollback = APPROVED.model_copy(update={"allowed_automation": frozenset()})
@@ -406,11 +408,23 @@ def test_starting_needs_authority_and_evidence(
     for code, change in (
         ("not_accepted", {"metrics": {"accepted": 0}}),
         ("wrong_evidence", {"model": "another"}),
+        ("wrong_evidence", {"configuration": None, "case_count": 1, "metrics": {"accepted": 1}}),
         ("wrong_evidence", {"split": Split.VALIDATION, "dataset_id": validation}),
     ):
         other = first.model_copy(update={"record_id": f"{code}-{len(change)}", **change})
         evaluator.append(other)
         refused(code, APPROVED, other.record_id, "yousef")
+    # The same model with anything else around it was never tested.
+    for change in (
+        {"environment": {"vllm": "x"}},
+        {"task_spec_digest": "sha256:" + "1" * 64},
+        {"decoding": Decoding(temperature=1)},
+    ):
+        changed = bundle(evaluation_id, **change)
+        with pytest.raises(AutoNodeError, match="wrong_evidence"):
+            Rollout(
+                releaser, (bundle(), Engine()), (changed, Engine()), APPROVED, ROLLOUT, print
+            ).start("yousef")
     assert releaser.all(Release) == []
 
 

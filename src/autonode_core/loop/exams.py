@@ -6,7 +6,8 @@ or about people, that neither training nor the choice between methods ever saw.
 """
 
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Self
 
@@ -25,6 +26,8 @@ class CaseSets(Contract):
     sets: dict[Identifier, tuple[Case, ...]] = Field(min_length=1)
     # The sets whose requests are new in kind.
     unfamiliar: tuple[Identifier, ...] = Field(min_length=1)
+    # The live task behind a case, by case, for tests made from live work.
+    origins: dict[Identifier, Identifier] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _sets_exist(self) -> Self:
@@ -48,6 +51,19 @@ class Seen(Contract):
             requests=self.requests | {workflow.request_of(case) for case in found},
             groups=self.groups | {workflow.group_of(case) for case in found},
         )
+
+
+@dataclass(frozen=True)
+class Spent:
+    """What a test can no longer use."""
+
+    # The requests of every test that was used, by its name.
+    tests: Mapping[str, frozenset[tuple[str, ...]]] = field(default_factory=dict)
+    # Live tasks whose permission was withdrawn.
+    withdrawn: frozenset[str] = frozenset()
+
+
+_NOTHING_SPENT = Spent()
 
 
 class Exams:
@@ -95,21 +111,37 @@ class Exams:
                     groups |= {workflow.group_of(case) for case in cases}
         return Seen(requests=frozenset(requests), groups=frozenset(groups))
 
-    def usable(self, name: str, workflow: Workflow, learned: Seen) -> dict[str, tuple[Case, ...]]:
+    def usable(
+        self, name: str, workflow: Workflow, learned: Seen, spent: Spent = _NOTHING_SPENT
+    ) -> dict[str, tuple[Case, ...]]:
         """The cases without the few that happen to repeat a request seen elsewhere."""
-        seen = learned.and_also(workflow, self._chosen_on())
+        seen, exam = learned.and_also(workflow, self._chosen_on()).requests, self.load(name)
+        # A test that was used counts as used under any other name too.
+        for other, requests in spent.tests.items():
+            seen |= requests if other != name else frozenset()
         return {
-            of: tuple(case for case in cases if workflow.request_of(case) not in seen.requests)
-            for of, cases in self.load(name).sets.items()
+            of: tuple(
+                case
+                for case in cases
+                if workflow.request_of(case) not in seen
+                and exam.origins.get(case.case_id) not in spent.withdrawn
+            )
+            for of, cases in exam.sets.items()
         }
 
     def problems(
-        self, name: str, workflow: Workflow, learned: Seen, cases: int, groups: int
+        self,
+        name: str,
+        workflow: Workflow,
+        learned: Seen,
+        cases: int,
+        groups: int,
+        spent: Spent = _NOTHING_SPENT,
     ) -> tuple[str, ...]:
         """Why this test would prove too little."""
         exam, found = self.load(name), []
         seen = learned.and_also(workflow, self._chosen_on())
-        for of, chosen in self.usable(name, workflow, learned).items():
+        for of, chosen in self.usable(name, workflow, learned, spent).items():
             if len(chosen) < cases:
                 found.append(f"{of} has {len(chosen)} of {cases} cases")
             if of not in exam.unfamiliar:

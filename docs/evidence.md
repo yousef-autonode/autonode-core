@@ -32,15 +32,19 @@
 - Tasks sharing a link (a person, or the same request text) form one family. A whole family goes
   to one split, and so does anything derived from it.
 - If new data joins families in a way that would move one between splits, its tasks are excluded
-  and counted as `family moved split`.
+  and counted as `family moved split`. Each dataset records digests of what ties its tasks to others,
+  so this also holds for the same person or the same request in a later batch.
 - `screen` sets aside doubtful tasks: planted instructions, the same work judged both ways,
   outdated outcomes, floods of one request and too much from one source.
 - When a task has several attempts, its row holds the most recent one.
 - `affected_by` lists every dataset, trial, model and release that depends on a task.
+  `learned_from` lists the tasks behind a model.
 
 ## Evaluation
 
-- Scores come from stored receipts, so they can be repeated without running a model.
+- Scores come from stored receipts, so they can be repeated without running a model. A receipt also
+  holds what the systems looked like after each change, so the release judge sees a wrong change that
+  was undone afterwards. `helpdesk.final_state.v3` does this. Earlier results used v2.
 - Both models are scored on the same cases. The interval resamples whole families.
 - `retained` checks older skills against a fixed reference model. Name each skill in the acceptance
   policy's `retention_checks`, and a release without a passing check is refused.
@@ -65,7 +69,8 @@
   through, so a person should still look at samples.
 - Rows are JSONL files. The role check is in `RowStore`, not in the file system, so trainers must
   not be given the directory.
-- `affected_by` reports what to withdraw. It does not delete rows or stop a release.
+- `affected_by` reports what to withdraw. It does not delete rows. The learning loop stops using a
+  withdrawn request, but a model already in use stays until a person decides.
 - The simulator runs in the same process as the agent. That is safe for models that only choose
   tool calls, not for agents that run their own code.
 - Helpdesk cases are generated from a few templates. Results on them show that the engine works,

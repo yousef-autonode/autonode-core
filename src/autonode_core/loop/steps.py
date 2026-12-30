@@ -6,7 +6,7 @@ It holds nothing that a restart may lose, and it decides nothing about the kind 
 import json
 import random
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -22,6 +22,7 @@ from autonode_core.continual import (
     Permit,
     Released,
     Selected,
+    Stopped,
     Tested,
     roll_out,
 )
@@ -42,6 +43,7 @@ from autonode_core.evaluation import CaseScore, compare, grade_all, judge, retai
 from autonode_core.loop.deployment import UNTRAINED, Deployment
 from autonode_core.loop.evidence import Lived
 from autonode_core.loop.examples import record_examples
+from autonode_core.loop.exams import Seen
 from autonode_core.loop.platform import Asked, Questions
 from autonode_core.loop.workflow import Worked
 from autonode_core.models import Decoding, Generation, ModelManifest, opening_messages
@@ -83,6 +85,9 @@ ATTEMPT_FIELDS = (
     "event.tool_result.result",
     "event.model_response.text",
 )
+# Instead of an evaluation, for a candidate that was refused before its test began.
+NOT_TESTED = "not_tested"
+WITHDRAWN = "it learned from a request for which permission was withdrawn"
 # What tuning looks through, for every method alike.
 SETTINGS = {"learning_rate": Range(low=1e-5, high=3e-4, log=True)}
 TRAINING_SHARE = 0.85
@@ -119,6 +124,25 @@ class Material:
 
     def share(self, effort: float) -> tuple[Worked, ...]:
         return self.worked[: max(1, round(effort * len(self.worked)))]
+
+
+class _While:
+    """A permit that also ends when permission for any of the live tasks in use is taken back. The
+    step is then done again without them."""
+
+    def __init__(self, permit: Permit, there: Deployment, tasks: Iterable[str]) -> None:
+        self._permit, self._there, self._tasks = permit, there, frozenset(tasks)
+
+    def _lost(self) -> bool:
+        return bool(self._tasks & self._there.withdrawn())
+
+    def require(self) -> None:
+        self._permit.require()
+        if self._lost():
+            raise Stopped("permission for some of the requests was withdrawn")
+
+    def ended(self) -> bool:
+        return self._permit.ended() or self._lost()
 
 
 class Steps:
@@ -166,14 +190,8 @@ class Steps:
         found += workflow.practice(self.plan.practice)
         kept, unique = there.exams.kept(workflow), {}
         for worked in reversed(found):
-            request, group = workflow.request_of(worked.case), workflow.group_of(worked.case)
-            # Without anything that is used for measuring, now or later.
-            if (
-                request not in kept.requests
-                and group not in kept.groups
-                and not there.is_reserved(group)
-            ):
-                unique[request] = worked
+            if self._free(worked, kept):
+                unique[workflow.request_of(worked.case)] = worked
         chosen = sorted(unique.values(), key=lambda worked: worked.case.case_id)
         random.Random(0).shuffle(chosen)
         about["used"] = len(chosen)
@@ -181,6 +199,9 @@ class Steps:
         if not chosen:
             return Curated(dataset_id=NOTHING)
         there.remember(there.learned().and_also(workflow, [worked.case for worked in chosen]))
+        return Curated(dataset_id=self._gather(chosen))
+
+    def _gather(self, chosen: Sequence[Worked]) -> str:
         origins = {w.case.case_id: w.origin for w in chosen if w.origin is not None}
         attempts = [(worked.case, worked.answer) for worked in chosen]
         dataset_id, answers = self._examples(attempts, _made_by("expert"), origins)
@@ -189,7 +210,17 @@ class Steps:
             "answers": [vars(demo) for demo in answers],
         }
         self._write(f"{dataset_id}.json", json.dumps(stored))
-        return Curated(dataset_id=dataset_id)
+        return dataset_id
+
+    def _free(self, worked: Worked, kept: Seen) -> bool:
+        """Whether nothing of it is used for measuring, now or later."""
+        workflow = self._workflow
+        group = workflow.group_of(worked.case)
+        return (
+            workflow.request_of(worked.case) not in kept.requests
+            and group not in kept.groups
+            and not self.deployment.is_reserved(group)
+        )
 
     def _examples(
         self,
@@ -212,10 +243,21 @@ class Steps:
         )
         return made.dataset.record_id, made.demonstrations
 
-    def material(self, dataset_id: str) -> Material:
+    def material(self, dataset_id: str) -> Material | None:
+        """Without what was withdrawn since it was gathered. None if nothing is left."""
         found = json.loads((self.deployment.folder / f"{dataset_id}.json").read_text())
-        answers = [Demonstration(**demo) for demo in found["answers"]]
         worked = tuple(Worked.from_json(one) for one in found["worked"])
+        lost = {one.origin for one in worked if one.origin} & self.deployment.withdrawn()
+        if lost:
+            worked = tuple(one for one in worked if one.origin not in lost)
+            if not worked:
+                return None
+            # The same rest leads to the same dataset, so a restart finds its jobs again.
+            path = self.deployment.folder / f"rest-{digest_of([dataset_id, *sorted(lost)])[7:19]}"
+            if not path.exists():
+                self._write(path.name, self._gather(worked))
+            return self.material(path.read_text())
+        answers = [Demonstration(**demo) for demo in found["answers"]]
         return Material(dataset_id, worked, {_opening(demo): demo for demo in answers})
 
     def verified(
@@ -289,13 +331,24 @@ class Steps:
     ) -> tuple[dict[str, bool], Repair | None]:
         """Which of the failures the best change of instructions solves, by live task."""
         there, workflow = self.deployment, self._workflow
-        failed = failed[: self.plan.qualify]
+        kept = there.exams.kept(workflow)
+        failed = [worked for worked in failed if self._free(worked, kept)][: self.plan.qualify]
+        if not failed:
+            return {}, None
         right = [
-            one.worked for one in lived if one.outcome.success and one.worked and not one.causes
+            one.worked
+            for one in lived
+            if one.outcome.success
+            and one.worked
+            and not one.causes
+            and self._free(one.worked, kept)
         ]
         # Among them some that went well, so that a repair which breaks those does not look good.
         chosen = [*failed, *right[: len(failed) // 2]]
         cases = {worked.case.case_id: worked.case for worked in chosen}
+        # Advice that was written for a request makes it as familiar as training on it does.
+        there.remember(there.learned().and_also(workflow, cases.values()))
+        self._permit = _While(self._permit, there, [w.origin for w in chosen if w.origin])
         parent, solved = self._parent_model(), {}
         versions = {workflow.spec.digest(): None}
 
@@ -465,6 +518,10 @@ class Steps:
         if data.dataset_id == NOTHING:
             return Selected(candidate=None, compute=0, reason="there is nothing to learn from yet")
         there, material = self.deployment, self.material(data.dataset_id)
+        if material is None:
+            why = "permission for everything that was gathered has been withdrawn"
+            return Selected(candidate=None, compute=0, reason=why)
+        self._permit = permit = _While(permit, there, material.origins.values())
         supervision, spent = self.evidence(material)
         eligibility = eligible(self.recipes, supervision, there.access)
         runner = _Trainer(self, material, permit)
@@ -531,11 +588,16 @@ class Steps:
         self._permit = permit
         there, workflow = self.deployment, self._workflow
         parent, new_name = self._parent_model(), there.model(candidate)[0]
+        there.spend(holdout)
+        behind = there.learned_from(candidate)
+        self._permit = permit = _While(permit, there, behind | self._behind(holdout))
         reasons, gains, cases = [], [], 0
+        if behind & there.withdrawn():
+            return Tested(accepted=False, evaluation_id=NOT_TESTED, reason=WITHDRAWN)
         kept = self._kept(new_name)
         retention = {"earlier_releases": all(kept.values())}
         judged: list[tuple[CaseScore, CaseScore]] = []
-        chosen = there.exams.usable(holdout, workflow, there.learned())
+        chosen = there.usable(holdout)
         for name, asked in chosen.items():
             old, *_ = there.measured(parent, {name: asked}, permit)
             new, receipts, slowest = there.measured(new_name, {name: asked}, permit)
@@ -571,8 +633,10 @@ class Steps:
                 "smallest_gain": min(gains),
             },
             acceptance_policy_digest=there.acceptance.digest(),
+            configuration=there.bundle(there.model(candidate)[1], None).configuration(),
         )
         evaluator.append(evaluation)
+        there.keep(there.bundle(there.model(candidate)[1], evaluation.record_id))
         gained = ", ".join(f"{gain:+.3f}" for gain in gains)
         return Tested(
             # A model that fails is refused, whatever the judges think of each other.
@@ -580,6 +644,11 @@ class Steps:
             evaluation_id=evaluation.record_id,
             reason="; ".join(reasons) or uncertain or f"passed, gains {gained}",
         )
+
+    def _behind(self, holdout: str) -> frozenset[str]:
+        """The live tasks a test was made from, without those that it already leaves out."""
+        there = self.deployment
+        return frozenset(there.exams.load(holdout).origins.values()) - there.withdrawn()
 
     def _kept(self, candidate: str) -> dict[str, bool]:
         """Compared with every model that was ever released, not only with the last one. Otherwise a
@@ -636,6 +705,11 @@ class Steps:
     def release(self, key: str, candidate: str, tested: Tested, guard: Guard) -> Released:
         """On live work: first copies, then a share of the requests, then all."""
         there = self.deployment
+        behind, others = there.learned_from(candidate), guard
+
+        def objection() -> str | None:
+            return others() or (WITHDRAWN if behind & there.withdrawn() else None)
+
         new = there.bundle(there.model(candidate)[1], tested.evaluation_id)
         since = there.session("reader").position()
         rollouts: list[Rollout] = []
@@ -665,10 +739,10 @@ class Steps:
                 there.acceptance,
                 there.original,
                 new.digest(),
-                guard,
+                objection,
                 prepare,
                 wait,
-                lambda: self._shadow(new, guard),
+                lambda: self._shadow(new, objection),
             )
         finally:
             there.router.rollout = None

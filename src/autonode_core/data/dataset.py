@@ -144,12 +144,21 @@ def build_datasets(
             del kept[task_id]
         seen.add(same[task_id])
 
-    # A family already used for training must never turn up in a sealed test, or the reverse.
-    earlier: dict[str, set[Split]] = defaultdict(set)
+    # A family already used for training must never turn up in a sealed test, or the reverse. The
+    # links find it when other tasks of the same person, or the same request, come in later.
+    ties: dict[str, set[str]] = defaultdict(set)
+    for task_id, family in families.items():
+        ties[family] |= {digest_of(str(link)) for link in (*links.get(task_id, ()), same[task_id])}
+    used: dict[str, set[Split]] = defaultdict(set)
     for old in session.all(DatasetVersion):
-        for task_id in old.source_task_ids:
-            if task_id in families:
-                earlier[families[task_id]].add(old.split)
+        for name in (*old.source_task_ids, *old.links):
+            used[name].add(old.split)
+    earlier = {
+        family: set().union(*(used[tie] for tie in tied if tie in used))
+        for family, tied in ties.items()
+    }
+    for task_id, family in families.items():
+        earlier[family] |= used.get(task_id, set())
     for task_id in list(kept):
         family = families[task_id]
         if earlier[family] - {plan.split_of(family)}:
@@ -177,6 +186,7 @@ def build_datasets(
                 *(origins[row.task_id] for row in chosen if row.task_id in origins),
             ),
             excluded_count=len(excluded),
+            links=tuple(sorted(set().union(*(ties[row.family] for row in chosen)))),
         )
         session.append(dataset)
         datasets[split] = dataset

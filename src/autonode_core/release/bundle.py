@@ -4,7 +4,7 @@ from pathlib import Path
 
 from pydantic import Field
 
-from autonode_core.contracts.base import Contract, Digest, Identifier
+from autonode_core.contracts.base import Contract, Digest, Identifier, digest_of
 from autonode_core.errors import ContractError
 from autonode_core.models.engine import Decoding
 from autonode_core.models.manifest import AdapterManifest, ModelManifest, require_compatible
@@ -25,6 +25,10 @@ class Bundle(Contract):
     environment: dict[str, str] = Field(min_length=1)
     # None only for a model that was in use before releases were recorded.
     evaluation_id: Identifier | None = None
+
+    def configuration(self) -> str:
+        """The same for two bundles that behave the same, whatever test they name."""
+        return digest_of(self.model_dump(mode="json", exclude={"evaluation_id"}))
 
 
 def verify_bundle(

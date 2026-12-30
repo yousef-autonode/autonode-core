@@ -88,6 +88,8 @@ def relive(
     policy, may_learn = curator.policy, True
     for field in ("correction.steps", "correction.message"):
         may_learn &= policy.allows(field, Use.TRAIN)
+    # A note is shown to a model that learns from it, so it needs a permission of its own.
+    may_show = policy.allows("correction.note", Use.TRAIN)
 
     found = []
     for task in reader.all(Task, cutoff=cutoff):
@@ -105,6 +107,8 @@ def relive(
         ):
             continue
         given_here = list(corrections[task.record_id].values()) if may_learn else []
+        if not may_show:
+            given_here = [given.model_copy(update={"note": ""}) for given in given_here]
         found.append(_relive(workflow, record, outcome, evidence.get(task.record_id), given_here))
     return found
 

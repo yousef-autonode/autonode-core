@@ -129,5 +129,5 @@
   "outcome_source": "simulator.final_state",
   "outcome_due_seconds": 3600,
   "success_metric": "Final state equals the expected state",
-  "grader_ref": "helpdesk.final_state.v2"
+  "grader_ref": "helpdesk.final_state.v3"
 }

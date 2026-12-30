@@ -576,6 +576,7 @@ class Bench(Fake):
             case_count=600,
             metrics={"accepted": float(self.accepted)},
             acceptance_policy_digest=AUTOMATIC.digest(),
+            configuration=self.original.configuration(),
         )
         self.evaluator.append(evaluation)
         return Tested(accepted=self.accepted, evaluation_id=evaluation.record_id, reason="test")

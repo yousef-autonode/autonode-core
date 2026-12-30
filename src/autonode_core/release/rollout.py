@@ -153,7 +153,8 @@ class Rollout:
         return (self._bundle.adapter or self._bundle.model).digest()
 
     def _require_accepted(self) -> None:
-        """The evidence must be about this very model, under these very pass marks."""
+        """The evidence must be about this very model with everything around it, under these very
+        pass marks."""
         if self._bundle.evaluation_id is None:
             raise PolicyViolation("missing_evidence", "the bundle names no evaluation")
         evaluation = self._session.get(self._bundle.evaluation_id)
@@ -161,6 +162,7 @@ class Rollout:
             not isinstance(evaluation, Evaluation)
             or evaluation.split is not Split.RELEASE
             or evaluation.model != self._tested()
+            or evaluation.configuration != self._bundle.configuration()
             or evaluation.acceptance_policy_digest != self._acceptance.digest()
         ):
             raise PolicyViolation("wrong_evidence", "the evaluation is not about this release")

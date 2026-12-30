@@ -56,6 +56,8 @@ class Receipt(Contract):
     status: AttemptStatus
     final_state: State
     expected_state: State
+    # What the systems looked like after each change, so that one that was undone still shows.
+    passed: tuple[State, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -95,6 +97,7 @@ def run_attempt(
     initial_digest = digest_of(state)
     public = spec.public_view()
     steps: list[Step] = []
+    passed: list[State] = []
     status, message, error = AttemptStatus.STEP_LIMIT, None, None
 
     def tell(kind: EventKind, payload: dict[str, JsonValue]) -> None:
@@ -122,7 +125,10 @@ def run_attempt(
             for s in steps
         )
         fault = None if used else case.faults.get(action.tool)
+        before = copy.deepcopy(state)
         result = _call(spec, simulator, state, action, fault)
+        if state != before:
+            passed.append(copy.deepcopy(state))
         steps.append(Step(action=action, result=result))
         tell(EventKind.TOOL_RESULT, {"status": result.status.value, "result": result.result})
 
@@ -138,6 +144,7 @@ def run_attempt(
         status=status,
         final_state=state,
         expected_state=case.expected_state,
+        passed=tuple(passed),
     )
     return AttemptResult(status, receipt, error)
 

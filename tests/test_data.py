@@ -16,6 +16,7 @@ from autonode_core.contracts import (
     ReleaseMode,
     Revocation,
     Split,
+    Task,
     Trial,
     TrialStatus,
 )
@@ -256,3 +257,31 @@ def test_a_revocation_finds_every_affected_dataset_trial_and_release(
     assert affected.releases == (release.record_id,)
     with pytest.raises(PolicyViolation, match="role_denied"):
         affected_by(curator, train.source_task_ids[0])
+
+
+@pytest.mark.parametrize("shared", ["request", "person"])
+def test_a_later_batch_does_not_cross_to_another_split(
+    reader: Session, curator: Session, store: RowStore, shared: str
+) -> None:
+    """Another person asks the same, or the same person asks something else, in a second batch."""
+    first = distinct_cases(40)
+    built = build(curator, store, record(reader, first))
+    ref_of = {t.record_id: t.source_ref for t in reader.all(Task)}
+    side = {ref_of[t]: s for s, d in built.datasets.items() for t in d.source_task_ids}
+    links: dict[str, set[Hashable]] = {}
+    for number, case in enumerate(first):
+        about = {"case_id": f"again-{case.case_id}"}
+        said = case.inputs["message"] if shared == "request" else f"something else {number}"
+        inputs = {**case.inputs, "message": said}
+        task, result, _ = capture(
+            reader, case.model_copy(update={**about, "inputs": inputs}), careful_agent
+        )
+        store_outcome(reader, task, succeeded(result))
+        # Each family now also has a link that comes first, and so another name.
+        links[task.record_id] = {f"A-{number}", *({case.family} if shared == "person" else ())}
+    again = build(curator, store, links)
+    assert again.exclusion_counts["family moved split"] > 5
+    refs = {t.record_id: t.source_ref.removeprefix("again-") for t in reader.all(Task)}
+    for split, dataset in again.datasets.items():
+        assert all(side.get(refs[t], split) is split for t in dataset.source_task_ids)
+    assert sum(len(d.source_task_ids) for d in again.datasets.values()) > 5

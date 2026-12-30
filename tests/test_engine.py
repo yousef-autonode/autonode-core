@@ -24,6 +24,7 @@ USAGE = {"prompt_tokens": 3, "completion_tokens": 2}
 
 class Server(ThreadingHTTPServer):
     daemon_threads = True
+    request_queue_size = 128
     received: list[tuple[str, dict[str, Any]]]
     chunks: list[Any]
     endless = False

@@ -29,13 +29,20 @@ from autonode_core.continual import (
     observe,
     run_cycle,
 )
-from autonode_core.contracts import Evaluation, Outcome, Release, ReleaseDecision, Task
+from autonode_core.contracts import (
+    Evaluation,
+    Outcome,
+    Release,
+    ReleaseDecision,
+    Revocation,
+    Task,
+)
 from autonode_core.contracts.base import digest_of, utc_now
-from autonode_core.data import Affected, affected_by
-from autonode_core.environments import Receipt
+from autonode_core.data import Affected, affected_by, learned_from
+from autonode_core.environments import Case, Receipt
 from autonode_core.evaluation import CaseScore, grade_all
 from autonode_core.loop.evidence import Lived, relive
-from autonode_core.loop.exams import CaseSets, Exams, Seen, reserved
+from autonode_core.loop.exams import CaseSets, Exams, Seen, Spent, reserved
 from autonode_core.loop.platform import Asked, Platform, Questions, Sets, pause
 from autonode_core.loop.router import Router
 from autonode_core.loop.workflow import Workflow
@@ -127,7 +134,8 @@ class Deployment:
         self._lock = threading.Lock()
         # Held while deciding which bundle is in use, so that two do not go back at once.
         self._releasing = threading.RLock()
-        self.original = self.bundle(base, None).digest()
+        self._bundles = folder / f"{self.name}-bundles.json"
+        self.original = self.keep(self.bundle(base, None)).digest()
         self._models = folder / "models.json"
         if not self._models.exists():
             self._models.write_text("{}")
@@ -174,14 +182,26 @@ class Deployment:
             evaluation_id=evaluation_id,
         )
 
+    def keep(self, bundle: Bundle) -> Bundle:
+        """Remember it as it is, so that it is still known once the software is another."""
+        with self._lock:
+            known = json.loads(self._bundles.read_text()) if self._bundles.exists() else {}
+            if bundle.digest() not in known:
+                known[bundle.digest()] = bundle.model_dump(mode="json")
+                unfinished = self._bundles.with_suffix(".part")
+                unfinished.write_text(json.dumps(known))
+                unfinished.replace(self._bundles)
+        return bundle
+
     def find_bundle(self, digest: str) -> Bundle:
         return next(bundle for bundle in self.bundles() if bundle.digest() == digest)
 
     def bundles(self) -> list[Bundle]:
-        """Rebuilt from what is on record."""
+        """Those that were kept, and those of tests that a crash cut short."""
         evaluations = self.session("evaluator").all(Evaluation)
         known = json.loads(self._models.read_text())
-        return [self.bundle(self.base, None)] + [
+        kept = json.loads(self._bundles.read_text()).values()
+        return [Bundle.model_validate(one) for one in kept] + [
             self.bundle(self.model(e.model)[1], e.record_id)
             for e in evaluations
             if e.model in known
@@ -222,6 +242,14 @@ class Deployment:
             found = relive(*sessions, self.workflow, self.plan.observation, cutoff)
             self._relived = when, found
         return self._relived[1]
+
+    def withdrawn(self) -> frozenset[str]:
+        """The tasks whose permission was taken back, up to this moment."""
+        return frozenset(r.task_id for r in self.session("reader").all(Revocation))
+
+    def learned_from(self, model: str) -> frozenset[str]:
+        """The tasks behind a model, by its digest."""
+        return learned_from(self.session("evaluator"), model)
 
     def is_reserved(self, group: str) -> bool:
         return reserved(group, self.plan.reserved_share, self.name)
@@ -366,9 +394,30 @@ class Deployment:
         unfinished.write_text(seen.model_dump_json())
         unfinished.replace(self._learned)
 
+    @property
+    def _used(self) -> Path:
+        return self.folder / f"{self.name}-used-tests.json"
+
+    def spent(self) -> Spent:
+        used = json.loads(self._used.read_text()) if self._used.exists() else {}
+        tests = {name: frozenset(map(tuple, requests)) for name, requests in used.items()}
+        return Spent(tests, self.withdrawn())
+
+    def spend(self, name: str) -> None:
+        """Remember what a test asks, before it is used."""
+        used = json.loads(self._used.read_text()) if self._used.exists() else {}
+        cases = [case for cases in self.exams.load(name).sets.values() for case in cases]
+        used[name] = sorted({self.workflow.request_of(case) for case in cases})
+        unfinished = self._used.with_suffix(".part")
+        unfinished.write_text(json.dumps(used))
+        unfinished.replace(self._used)
+
+    def usable(self, name: str) -> dict[str, tuple[Case, ...]]:
+        return self.exams.usable(name, self.workflow, self.learned(), self.spent())
+
     def exam_problems(self, name: str) -> tuple[str, ...]:
         cases, groups = self.acceptance.minimum_cases, self.plan.minimum_groups
-        return self.exams.problems(name, self.workflow, self.learned(), cases, groups)
+        return self.exams.problems(name, self.workflow, self.learned(), cases, groups, self.spent())
 
     def ready_exams(self) -> tuple[str, ...]:
         """The tests that would prove enough, whether used before or not."""
@@ -383,7 +432,9 @@ class Deployment:
         known = self.learned().and_also(
             self.workflow, [c for cases in self.exams.validation.sets.values() for c in cases]
         )
-        cases, requests = [], set(used)
+        cases, requests, origins = [], set(used), {}
+        for spent in self.spent().tests.values():
+            requests |= spent
         for one in self.lived():
             if one.worked is None:
                 continue
@@ -392,11 +443,17 @@ class Deployment:
             if self.is_reserved(group) and group not in known.groups and request not in requests:
                 requests.add(request)
                 cases.append(case)
+                origins[case.case_id] = one.task.record_id
         enough = len({self.workflow.group_of(case) for case in cases}) >= self.plan.minimum_groups
         if len(cases) < self.acceptance.minimum_cases or not enough:
             return None
         name = f"live-{digest_of([case.case_id for case in cases])[7:19]}"
-        sets = CaseSets(written_by="live_work", sets={"live": tuple(cases)}, unfamiliar=("live",))
+        sets = CaseSets(
+            written_by="live_work",
+            sets={"live": tuple(cases)},
+            unfamiliar=("live",),
+            origins=origins,
+        )
         self.exams.add(name, sets)
         return name
 

@@ -63,8 +63,8 @@ Event version 1 exists only to prove this mechanism. No system ever produced it.
 - A bundle ties together the model, adapter, task definition, decoding settings and package
   versions. Its digest is its name. `verify_bundle` refuses anything that differs from what was
   tested.
-- A rollout starts only with an accepted evaluation of that very model under the current pass
-  marks, and only if the pass marks allow automatic rollback. The approved helpdesk marks do not
+- A rollout starts only with an accepted evaluation of that very model, with the same instructions,
+  decoding settings and package versions, under the current pass marks, and only if the pass marks allow automatic rollback. The approved helpdesk marks do not
   allow it yet, so no rollout can start until a person approves that.
 - A promotion also needs proof that the candidate solves more live work than the model in use
   (`minimum_live_gain`). Both handle live requests at the same time, and one that is clearly worse
@@ -153,11 +153,18 @@ Event version 1 exists only to prove this mechanism. No system ever produced it.
   simulator, that counts as a broken tool and not as the model's fault.
 - A correction that makes the same change twice is left out, unless its steps say which tool did not
   answer in time.
+- An expert's note needs a permission of its own (`correction.note` for training). Without it the loop
+  uses a note made from the steps.
+- When permission for a request is withdrawn, jobs that use it are cancelled and started again without
+  it. A candidate that already learned from it is not released, and a release under way goes back. If
+  the model in use learned from it, `loop.Service` tells a person.
 - Two experts who disagree make a policy conflict, for a person to settle.
-- A few of all kinds of request (`reserved_share`) are never learned from. When there are enough of
+- A few of all kinds of request (`reserved_share`) are never learned from, and never used for a
+  diagnosis or for advice. When there are enough of
   them they become a new sealed test.
 - A sealed test counts only if its requests are of kinds that neither training nor the choice between
-  methods has seen, and each is used for one cycle. Without one, no cycle starts.
+  methods has seen, and each is used for one cycle. A copy of a used test under another name does not count. Without one,
+  no cycle starts.
 - Training and the test have different judges. If the training judge passes more than 1% of attempts
   that fail the test, reinforcement learning is left out, and a candidate is not released.
 - A preparation job that breaks costs only the methods that need its answer.

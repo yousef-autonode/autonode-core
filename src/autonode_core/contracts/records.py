@@ -266,6 +266,9 @@ class DatasetVersion(Record):
     row_count: int = Field(ge=0)
     source_task_ids: tuple[Identifier, ...] = ()
     excluded_count: int = Field(default=0, ge=0)
+    # Everything that ties later tasks to these: the people they are about and what they ask. As
+    # digests, so that the record holds no names.
+    links: tuple[Digest, ...] = ()
 
     def references(self) -> list[tuple[str, str]]:
         return [("snapshot", self.snapshot_id)]
@@ -348,6 +351,9 @@ class Evaluation(Record):
     case_count: int = Field(ge=1)
     metrics: dict[Name, float]
     acceptance_policy_digest: Digest
+    # Everything the model was tested with: its instructions, settings and software. A release needs
+    # it (see release.Bundle.configuration).
+    configuration: Digest | None = None
 
     @model_validator(mode="after")
     def _not_on_training_data(self) -> Self:
