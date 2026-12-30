@@ -3,10 +3,18 @@
 The engine that finds where a model fails on a workflow, trains a specialised open model, and
 releases it only when independent evidence supports it.
 
-Built so far, from the engineering plan: contracts and permissions (01), the attempt recorder
-(first half of 03), the environment runner (04), datasets and splits (05), and evaluation (06).
-Package 02, running a real model, is under way.
-Nothing here trains a model yet.
+All 14 packages of the engineering plan have code. The automatic loop notices a problem, trains a
+candidate with every method that is allowed, compares them on the same cases, releases the best and
+withdraws it if it errs.
+
+Not proven yet:
+
+- The loop with every method has run only with stand-ins for the GPUs. On real GPUs it has run with
+  supervised training alone.
+- No real model has stayed in use after an automatic release.
+- Everything so far is simulated work. Nothing has been recorded from a real workflow.
+- Never run on GPUs: word-by-word distillation, a second round of self-distillation, reinforcement
+  learning with separate workers, and a comparison with a second base model.
 
 ## Set up
 
@@ -40,7 +48,10 @@ autonode dry-run valid/*.json --policy access_policy.json --identity capture --s
 | `data/` | Groups related cases, assigns splits, writes datasets, traces a withdrawn task |
 | `evaluation/` | Grades receipts, compares two models on matched cases, applies the thresholds |
 | `models/` | Pins a model's exact files, talks to a chat server, runs a model on many cases |
-| `training/` | Turns successful attempts into training examples and trains an adapter |
+| `training/` | Four methods: supervised, distillation, self-distillation, reinforcement learning |
+| `selection/` | Explains failures, tries every permitted method and picks one, or keeps the model |
+| `continual/` | Decides when to train again and runs the cycle, with a journal that survives crashes |
+| `portability/` | Packages a release for a customer and compares base models |
 | `release/` | Bundles what was tested, rolls it out to a limited share and goes back if needed |
 | `examples/helpdesk/` | Definitions and sample records for a helpdesk workflow |
 

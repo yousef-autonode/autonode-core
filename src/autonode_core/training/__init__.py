@@ -6,6 +6,7 @@ from autonode_core.training.demonstrations import (
     encode,
     segments,
 )
+from autonode_core.training.lesson import JOBS, Lesson, teach
 from autonode_core.training.reinforce import ReinforcementJob, reinforce
 from autonode_core.training.rollouts import (
     Codec,
@@ -39,6 +40,7 @@ from autonode_core.training.workers import (
 
 __all__ = [
     "IGNORED",
+    "JOBS",
     "SERVER_ENVIRONMENT",
     "SERVER_OPTIONS",
     "Codec",
@@ -47,6 +49,7 @@ __all__ = [
     "Demonstration",
     "Encoded",
     "Instructed",
+    "Lesson",
     "ReinforcementJob",
     "RewardWatch",
     "Rollout",
@@ -71,6 +74,7 @@ __all__ = [
     "saved_attempts",
     "segments",
     "self_distill",
+    "teach",
     "teacher_attempts",
     "train",
     "vocabulary_problems",

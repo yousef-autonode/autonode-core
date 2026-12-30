@@ -107,13 +107,17 @@ def build_datasets(
     plan: SplitPlan,
     provenance: Provenance,
     screen: Callable[[Mapping[str, Trajectory]], Mapping[str, str]] = lambda _: {},
+    origins: Mapping[str, str] | None = None,
 ) -> Built:
     """Exclude doubtful tasks, assign whole families to splits, then write one dataset per split.
 
     links names what ties tasks together, for example the person each one is about.
     duplicate_on names the inputs that make two tasks the same request.
     screen says why any of the otherwise usable tasks are doubtful, as screening.screen does.
+    origins names the live task that a task repeats, such as with a correction. The dataset then
+    depends on both, so withdrawing the live task finds it.
     """
+    origins = origins or {}
     excluded: dict[str, str] = {}
     kept: dict[str, Trajectory] = {}
     for task_id in task_ids:
@@ -168,7 +172,10 @@ def build_datasets(
             split=split,
             content=store.put(chosen),
             row_count=len(chosen),
-            source_task_ids=tuple(row.task_id for row in chosen),
+            source_task_ids=(
+                *(row.task_id for row in chosen),
+                *(origins[row.task_id] for row in chosen if row.task_id in origins),
+            ),
             excluded_count=len(excluded),
         )
         session.append(dataset)

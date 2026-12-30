@@ -270,10 +270,36 @@ def test_a_better_average_does_not_excuse_a_failed_requirement(fault: dict[str, 
     assert choose(Scripted(right, **fault), SFT, RL).recipe == "sft"  # type: ignore[arg-type]
 
 
-def test_only_promising_recipes_get_the_full_effort() -> None:
-    runner = Scripted({"sft": GOOD, "rl": GOOD, "teacher": {0.25: 110, 1: 200}})
-    choose(runner, SFT, RL, TEACHER)
-    assert ("teacher", 1, 0) not in runner.ran and ("rl", 1, 0) in runner.ran
+def test_no_method_is_dropped_for_a_slow_start() -> None:
+    runner = Scripted({"sft": GOOD, "teacher": GOOD, "notes": GOOD, "rl": {0.25: 90, 1: 190}})
+    decision = choose(runner, SFT, TEACHER, NOTES, RL)
+    assert decision.recipe == "rl" and {run[0] for run in runner.ran if run[1] == 1} == {
+        "sft",
+        "teacher",
+        "notes",
+        "rl",
+    }
+
+
+def test_the_weaker_version_of_a_method_is_dropped_early() -> None:
+    gentle = Recipe(name="gentle", stages=(Method.SFT,))
+    runner = Scripted({"sft": GOOD, "gentle": {0.25: 110, 1: 200}, "rl": {0.25: 90, 1: 150}})
+    choose(runner, SFT, gentle, RL)
+    assert ("gentle", 1, 0) not in runner.ran and ("rl", 1, 0) in runner.ran
+
+
+def test_from_the_second_effort_on_a_method_that_stands_still_is_dropped() -> None:
+    ahead = {0.1: 140, 0.5: 150, 1: 160}
+    runner = Scripted({"sft": ahead, "notes": ahead, "rl": {0.1: 120, 0.5: 121, 1: 200}})
+    choose(runner, SFT, NOTES, RL, efforts=(0.1, 0.5, 1))
+    assert ("rl", 1, 0) not in runner.ran
+
+
+def test_trials_can_run_at_once_with_the_same_decision() -> None:
+    right = {"sft": GOOD, "rl": {0.25: 140, 1: 185}, "notes": GOOD}
+    one = choose(Scripted(right), SFT, RL, NOTES)
+    many = select(among(SFT, RL, NOTES), INCUMBENT, Scripted(right), ACCEPTANCE, POLICY, parallel=3)
+    assert many == one
 
 
 @pytest.mark.parametrize(("early", "chosen"), [(120, "rl"), (134, "sft")])
@@ -282,9 +308,7 @@ def test_a_slow_method_goes_on_only_while_it_is_climbing(early: int, chosen: str
     runner = Scripted(
         {"sft": ahead | {1: 165}, "notes": ahead, "rl": {0.1: early, 0.5: 135, 1: 190}}
     )
-    others = {"teacher": {0.1: 90}, "sft_then_rl": {0.1: 90}}
-    runner.right |= others
-    assert choose(runner, *EVERY, efforts=(0.1, 0.5, 1)).recipe == chosen
+    assert choose(runner, SFT, NOTES, RL, efforts=(0.1, 0.5, 1)).recipe == chosen
 
 
 def test_close_results_are_repeated_and_a_lucky_one_loses() -> None:
@@ -326,11 +350,22 @@ def test_a_trial_that_used_more_than_the_others_does_not_count() -> None:
     assert decision.recipe == "sft" and ("rl", 1, 0) not in runner.ran
 
 
+def test_with_too_little_compute_fewer_recipes_start_but_all_get_the_same() -> None:
+    gentle = Recipe(name="gentle", stages=(Method.SFT,))
+    right = {"sft": GOOD, "gentle": GOOD, "rl": GOOD}
+    runner = Scripted(right)
+    decision = choose(runner, SFT, gentle, RL, total_compute=250)
+    assert sorted(runner.ran) == [("rl", 0.25, 0), ("rl", 1, 0), ("sft", 0.25, 0), ("sft", 1, 0)]
+    assert list(decision.excluded) == ["gentle"] and decision.candidate is not None
+    none = choose(Scripted(right), SFT, RL, total_compute=100)
+    assert none.candidate is None and set(none.excluded) == {"sft", "rl"} and not none.trials
+
+
 def test_no_trial_starts_beyond_the_total() -> None:
-    runner = Scripted({"sft": GOOD, "rl": GOOD})
-    decision = choose(runner, SFT, RL, total_compute=149)
+    runner = Scripted({"sft": GOOD, "rl": GOOD}, compute={"sft": 3, "rl": 3})
+    decision = choose(runner, SFT, RL, total_compute=250)
     assert [run[1] for run in runner.ran] == [0.25, 0.25]
-    assert decision.candidate is None and "compute ran out" in decision.reason
+    assert decision.candidate is None and decision.compute == 150
 
 
 def test_repeats_happen_for_all_or_none() -> None:

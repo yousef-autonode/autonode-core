@@ -61,11 +61,13 @@ def make_demonstrations(
     family: Family = HELPDESK,
     cases: Sequence[Case] | None = None,
     tag: str = "",
+    origins: Mapping[str, str] | None = None,
 ) -> Practice:
     """The scripted expert's attempts, or those given by case. Only correct ones become examples.
 
     Without cases, that many helpdesk requests are made up. Given attempts are taken again here, so
     a wrong or altered one is caught whoever made it. tag tells apart several rounds in one ledger.
+    origins names, by case, the live task it was first seen as.
     """
     roles = {
         identity.role.value: ledger.session(policy, identity) for identity in policy.identities
@@ -74,6 +76,7 @@ def make_demonstrations(
     spec, simulator, grader = family.spec(), family.simulator(), family.grader()
     now = datetime.now(UTC)
     links: dict[str, set[Hashable]] = {}
+    repeats: dict[str, str] = {}
     rejected: Counter[str] = Counter()
     for case in practice_cases(count) if cases is None else cases:
         if attempts is not None and case.case_id not in attempts:
@@ -112,13 +115,22 @@ def make_demonstrations(
             rejected[reason] += 1
         else:
             links[task.record_id] = {case.family}
+            if origins and case.case_id in origins:
+                repeats[task.record_id] = origins[case.case_id]
     if not links:
         raise ContractError("no_demonstrations", f"every attempt was rejected: {dict(rejected)}")
 
     store = RowStore(rows)
     plan = SplitPlan(salt="helpdesk-practice-1", shares={Split.TRAIN: 1.0})
     built = build_datasets(
-        curator, store, list(links), links, family.duplicate_on, plan, provenance
+        curator,
+        store,
+        list(links),
+        links,
+        family.duplicate_on,
+        plan,
+        provenance,
+        origins=repeats,
     )
     rejected += built.exclusion_counts
     dataset = built.datasets[Split.TRAIN]

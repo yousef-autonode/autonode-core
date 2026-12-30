@@ -90,14 +90,15 @@ def self_distill(
         warmup_steps=job.warmup_steps,
         lr_scheduler_type="cosine",
         seed=job.seed,
-        bf16=True,
+        # Without a graphics card everything still works, only slowly. Used to check the path.
+        bf16=torch.cuda.is_available(),
         gradient_checkpointing=True,
         # The default cuts prompts to 512 tokens without a word, losing the instructions.
         max_prompt_length=None,
         max_completion_length=job.max_reply_tokens,
         # The default writes eight replies to one prompt per step, for eight times the steps.
         num_generations=1,
-        use_vllm=True,
+        use_vllm=torch.cuda.is_available(),
         vllm_mode="colocate",
         vllm_gpu_memory_utilization=0.35,
         vllm_max_model_length=job.max_tokens,
@@ -143,7 +144,9 @@ def self_distill(
         "planned_steps": trainer.state.max_steps,
         "losses": {e["step"]: e["loss"] for e in history if "loss" in e},
         "trained_layers": len(trainable) // 2,
-        "peak_memory_gb": round(torch.cuda.max_memory_allocated() / 1e9, 1),
+        "peak_memory_gb": round(torch.cuda.max_memory_allocated() / 1e9, 1)
+        if torch.cuda.is_available()
+        else None,
         "seconds": round(history[-1].get("train_runtime", 0)),
     }
 

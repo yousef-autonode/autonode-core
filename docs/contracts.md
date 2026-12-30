@@ -87,8 +87,11 @@ Event version 1 exists only to prove this mechanism. No system ever produced it.
   fixed outside the model. A failure counts as the model's only if something trusted solved the same
   case, and training waits until a simple repair has been tried.
 - A method without permission, supervision or proven benefit is excluded, with the reason recorded.
-- Every method gets the same cases and the same compute limit. The better half goes on to a larger
-  trial, and so does a slower one that is still climbing.
+- Every method gets the same cases and the same compute limit. None is dropped after the first trial.
+  From the second, the better half goes on, and so does a slower one that is still climbing.
+- If the compute cannot give every method the same, the ones left out are named before any starts.
+- Time spent on making training material, such as the teacher's attempts, counts as the method's.
+- Trials may run at once. One that fails ends that method, not the comparison.
 - Every requirement for a release applies before ranking. Then the highest proven gain wins, and
   close results are repeated with other seeds and separated by compute.
 - Keeping the current model is a valid decision, and is recorded like any other.
@@ -133,9 +136,14 @@ Event version 1 exists only to prove this mechanism. No system ever produced it.
   them every cycle pauses before the release. The tests use a copy that allows both.
 - `JobBook` and `run_once` start each outside job once. The first remembers it on this side, the
   second on the worker's, for a crash between starting a job and noting it down.
-- `autonode_testbench.full_cycle` runs the whole cycle on simulated work. `jobs/full_cycle.py` gives
-  it real training, measuring and serving. Its sealed cases use sentences seen while building, so it
-  proves the cycle and not the model.
+- `autonode_testbench.full_cycle` runs the whole cycle on simulated work, helpdesk or invoices. It
+  tries supervised training, distillation from the teacher, self-distillation from corrections,
+  reinforcement learning, and supervised training followed by reinforcement learning.
+- It learns from live requests that arrived before the cycle started, as well as from practice.
+  A release first answers copies of live requests, and must keep what earlier releases could do.
+- `jobs/full_cycle.py` gives it real training, measuring and serving. Its sealed cases use sentences
+  seen while building, so it proves the cycle and not the model.
+- With every method, that job has only run with stand-ins for the GPUs (`tests/test_cycle_job.py`).
 
 ## Handing a release to a customer
 

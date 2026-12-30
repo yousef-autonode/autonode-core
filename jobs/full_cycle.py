@@ -1,4 +1,4 @@
-"""One learning cycle without a person, on simulated work with real models. Costs about $6."""
+"""One learning cycle without a person, on simulated work. Costs about $28 to $45."""
 
 from cycle_on_gpus import run
 from training_run import app

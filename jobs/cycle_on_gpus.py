@@ -14,16 +14,23 @@ from shared import (
     gpu_name,
     measure_all,
     serving,
-    training,
+    training_and_serving,
     watched,
     weights,
 )
-from training_run import TRAINING_GPUS, app, common, fit, manifest_of
+from teacher_run import TEACHER_PATH
+from training_run import app, common, manifest_of
 
 # Which call has which step, for calls that nobody noted down before a crash.
 claims = modal.Dict.from_name("autonode-claims", create_if_missing=True)
 CARD = "A10"  # every earlier reply time was measured on it
-GIVE_UP_SECONDS = 100 * 60
+# Every method trains, and makes its attempts, on this one, so their seconds can be compared.
+TRAINER = "A100-80GB"
+TEACHER = "teacher"
+# The most one method may use for one full trial, and a little more to load and save.
+TRIAL_SECONDS = 3 * 60 * 60
+GIVE_UP_SECONDS = 4 * 60 * 60
+ERRORS_ON_THE_WAY = ("ConnectionError", "ServiceError", "InternalError", "ClientClosed")
 
 
 def once(key: str, work: Any) -> Any:
@@ -47,13 +54,65 @@ def once(key: str, work: Any) -> Any:
 
 
 @app.function(
-    image=training.add_local_python_source("cycle_on_gpus"),
-    gpu=TRAINING_GPUS,
-    timeout=100 * 60,
-    **common,
+    image=training_and_serving.add_local_python_source("cycle_on_gpus", "teacher_run"),
+    gpu=TRAINER,
+    timeout=200 * 60,
+    **{**common, "max_containers": 5},
 )
-def train_once(key: str, name: str, job_json: str, demos: list[dict[str, Any]]) -> Any:
-    return once(key, lambda: fit.local(name, job_json, demos))
+@watched(200 * 60)
+def teach_once(
+    key: str,
+    name: str,
+    work: str,
+    method: str,
+    job_json: str,
+    lesson_json: dict[str, Any],
+    start: str,
+) -> Any:
+    from autonode_core.contracts import Method
+    from autonode_core.training import JOBS, Lesson, teach
+    from autonode_testbench.workplace import WORKPLACES
+
+    def do() -> Any:
+        print(f"{method} started on {gpu_name()}", flush=True)
+        folder, manifest = _folder(start)
+        family = WORKPLACES[work].family
+        chosen = Method(method)
+        metrics, exported = teach(
+            chosen,
+            JOBS[chosen].model_validate_json(job_json),
+            Lesson.from_json(lesson_json),
+            (manifest, folder),
+            (family.spec(), family.simulator(), family.grader()),
+            WEIGHTS / "candidates" / name,
+        )
+        weights.commit()
+        return metrics, exported.model_dump_json()
+
+    return once(key, do)
+
+
+@app.function(
+    image=serving.add_local_python_source("cycle_on_gpus", "teacher_run"),
+    gpu=TRAINER,
+    timeout=180 * 60,
+    **{**common, "max_containers": 2},
+)
+@watched(180 * 60)
+def attempt_once(key: str, asked_json: str) -> Any:
+    from autonode_core.models import serve
+    from autonode_testbench.full_cycle import Asked
+
+    def do() -> Any:
+        started = time.monotonic()
+        asked = Asked.model_validate_json(asked_json)
+        print(f"{asked.model} started on {gpu_name()}", flush=True)
+        folder, manifest = _folder(asked.model)
+        with serve(folder, manifest, timeout_seconds=600) as engine:
+            answer = asked.answer(engine, WEIGHTS / "attempts", weights.commit)
+        return {**answer, "seconds": time.monotonic() - started}
+
+    return once(key, do)
 
 
 def _folder(model: str) -> tuple[Path, Any]:
@@ -64,6 +123,10 @@ def _folder(model: str) -> tuple[Path, Any]:
         manifest = ModelManifest.model_validate_json(Path("/app/manifest.json").read_text())
         return fetch(manifest, WEIGHTS), manifest
     weights.reload()
+    if model == TEACHER:
+        manifest = ModelManifest.model_validate_json((Path("/app") / TEACHER_PATH).read_text())
+        # Every file was checked when jobs/qualify_teacher.py downloaded it.
+        return WEIGHTS / manifest.source / manifest.revision, manifest
     home = WEIGHTS / "candidates" / model
     manifest = ModelManifest.model_validate_json((home / "manifest.json").read_text())
     manifest.verify_files(home / "model")
@@ -71,26 +134,29 @@ def _folder(model: str) -> tuple[Path, Any]:
 
 
 @app.function(
-    image=serving.add_local_python_source("cycle_on_gpus"), gpu=CARD, timeout=60 * 60, **common
+    image=serving.add_local_python_source("cycle_on_gpus", "teacher_run"),
+    gpu=CARD,
+    timeout=60 * 60,
+    **{**common, "max_containers": 5},
 )
 @watched(60 * 60)
-def measure_once(key: str, model: str, sets: tuple[str, ...], count: int | None) -> Any:
-    from autonode_testbench.full_cycle import chosen_sets
+def measure_once(key: str, work: str, model: str, sets: tuple[str, ...], count: int | None) -> Any:
+    from autonode_testbench.workplace import WORKPLACES
 
-    def work() -> Any:
+    def do() -> Any:
         print(f"started on {gpu_name()}", flush=True)
         folder, manifest = _folder(model)
-        found = measure_all(folder, manifest, chosen_sets(sets, count))
+        found = measure_all(folder, manifest, WORKPLACES[work].chosen(sets, count), work)
         return {
             name: {"receipts": f["receipts"], "ms": f["summary"]["single_reply_ms_p95"]}
             for name, f in found.items()
         }
 
-    return once(key, work)
+    return once(key, do)
 
 
 @app.cls(
-    image=serving.add_local_python_source("cycle_on_gpus"),
+    image=serving.add_local_python_source("cycle_on_gpus", "teacher_run"),
     gpu=CARD,
     volumes={str(WEIGHTS): weights},
     timeout=15 * 60,
@@ -144,19 +210,35 @@ class Death(BaseException):
 
 
 class Modal:
+    teacher: str | None = TEACHER
+
     def __init__(self, run: str) -> None:
         # Another run of this job must do its own work.
         self._run = run
         self.keys: list[str] = []
+        self._key_of: dict[str, str] = {}
         self.die_at: str | None = None
 
-    def train(self, key: str, name: str, job: Any, demos: list[dict[str, Any]]) -> Any:
+    def _started(self, key: str, call: Any) -> Any:
         self.keys.append(key)
-        return train_once.spawn(f"{self._run}/{key}", name, job.model_dump_json(), demos)
+        self._key_of[call.object_id] = key
+        return call
 
-    def measure(self, key: str, model: str, sets: tuple[str, ...], count: int | None) -> Any:
-        self.keys.append(key)
-        return measure_once.spawn(f"{self._run}/{key}", model, sets, count)
+    def teach(
+        self, key: str, name: str, work: str, method: Any, job: Any, lesson: Any, start: str
+    ) -> Any:
+        about = work, method.value, job.model_dump_json(), lesson.to_json(), start
+        return self._started(key, teach_once.spawn(f"{self._run}/{key}", name, *about))
+
+    def attempt(self, key: str, asked: Any) -> Any:
+        return self._started(key, attempt_once.spawn(f"{self._run}/{key}", asked.model_dump_json()))
+
+    def measure(
+        self, key: str, work: str, model: str, sets: tuple[str, ...], count: int | None
+    ) -> Any:
+        return self._started(
+            key, measure_once.spawn(f"{self._run}/{key}", work, model, sets, count)
+        )
 
     def attach(self, call_id: str) -> Any:
         print("found again:", call_id, flush=True)
@@ -172,7 +254,10 @@ class Modal:
         return False
 
     def wait(self, call: Any) -> Any:
-        if self.die_at and self.keys and self.keys[-1].startswith(self.die_at):
+        from autonode_core.continual import JobFailed
+
+        key = self._key_of.get(call.object_id, call.object_id)
+        if self.die_at and key.startswith(self.die_at):
             self.die_at = None
             raise Death
         started = time.monotonic()
@@ -182,13 +267,18 @@ class Modal:
                 return call.get(timeout=60)
             except TimeoutError:
                 waited = round(time.monotonic() - started)
-                print(f"{waited}s: waiting for {self.keys[-1]}", flush=True)
+                print(f"{waited}s: waiting for {key}", flush=True)
                 if waited > GIVE_UP_SECONDS:
                     call.cancel()
-                    raise SystemExit("a job took too long, so it was cancelled") from None
+                    raise JobFailed("it took too long, so it was cancelled") from None
                 if standstill.reached():
                     call.cancel()
-                    raise SystemExit("a job made no progress, so it was cancelled") from None
+                    raise JobFailed("it made no progress, so it was cancelled") from None
+            except Exception as error:
+                # Without an answer nobody knows how the job went, so it is asked again.
+                if type(error).__name__ in ERRORS_ON_THE_WAY:
+                    raise
+                raise JobFailed(repr(error)[:300]) from error
 
     def engine(self, model: str) -> Any:
         return _Remote(model)
@@ -212,7 +302,7 @@ class Test:
         from autonode_core.models import ModelManifest
         from autonode_core.policy import AcceptancePolicy, AccessPolicy, Automation
         from autonode_core.selection import TrialPolicy
-        from autonode_testbench.full_cycle import Scale
+        from autonode_testbench.full_cycle import Scale, Steps
 
         self.output = ROOT / "output" / folder
         self.output.mkdir(parents=True, exist_ok=True)
@@ -230,12 +320,26 @@ class Test:
         )
         self.base = load_definition(ModelManifest, ROOT / "models/qwen3.5-4b.json")
         self.scale = (
-            Scale(cases_per_period=50, practice=80, traffic=40, minimum_outcomes=40, measured=40)
+            Scale(
+                cases_per_period=50,
+                practice=80,
+                qualify=40,
+                reinforcement_steps=6,
+                shadowed=20,
+                traffic=40,
+                minimum_outcomes=40,
+                measured=40,
+            )
             if small
             else Scale()
         )
+        # Every method gets one full trial. The best ones get another if they are close.
         self.trials = TrialPolicy(
-            efforts=(0.3, 1), compute_per_trial=2700, total_compute=9000, keep=1
+            efforts=(1,),
+            compute_per_trial=TRIAL_SECONDS,
+            total_compute=(len(Steps.recipes) + 2) * TRIAL_SECONDS,
+            close=0.03,
+            seeds=(0, 1),
         )
         self.holdouts = {
             "holdout-1": ("holdout-1-standard", "holdout-1-reworded"),
@@ -251,9 +355,9 @@ class Test:
         self.report |= {"small": small, "marks": self.marks.digest()}
 
     def desk(self, workflow: str) -> Any:
-        from autonode_testbench.full_cycle import Files, Helpdesk
+        from autonode_testbench.full_cycle import Desk, Files
 
-        return Helpdesk(
+        return Desk(
             Files(self.output),
             self.platform,
             self.access,
@@ -277,8 +381,8 @@ def told(cycle: Any) -> dict[str, Any]:
 
 
 def run(small: bool) -> None:
-    """Notice a problem, train, survive a crash, release. Then find nothing to do. Then let a poor
-    model through the test on purpose, and see it withdrawn."""
+    """Notice a problem, try every method, survive a crash, release the best. Then find nothing to
+    do. Then let a poor model through the test on purpose, and see it withdrawn."""
     import json
     import subprocess
     import sys
@@ -307,14 +411,18 @@ def run(small: bool) -> None:
         if "restarted_during" not in report:
             platform.die_at = "train/"
         try:
-            first = main_desk.run(frozen, Steps(main_desk, trials, holdouts), ("holdout-1",))
+            first = main_desk.run(
+                frozen, Steps(main_desk, trials, holdouts, parallel=5), ("holdout-1",)
+            )
         except Death:
             main_desk.close()
             main_desk = desk("helpdesk")
             left = main_desk.journal.unfinished("helpdesk")
             assert left is not None
             note("restarted_during", left.cycle_id)
-            first = main_desk.run(left.frozen, Steps(main_desk, trials, holdouts), ("holdout-1",))
+            first = main_desk.run(
+                left.frozen, Steps(main_desk, trials, holdouts, parallel=5), ("holdout-1",)
+            )
         note("first_cycle", told(first))
         note("in_use_after_first", main_desk.in_use() != main_desk.original)
         note("jobs", platform.times_run())
@@ -344,7 +452,9 @@ def run(small: bool) -> None:
             note("noticed_later", [trigger.reason for trigger in main_desk.look().triggers])
         begun = main_desk.journal.unfinished("helpdesk")
         frozen = begun.frozen if begun else main_desk.freeze("a planned check")
-        second = main_desk.run(frozen, Steps(main_desk, trials, holdouts), ("holdout-2",))
+        second = main_desk.run(
+            frozen, Steps(main_desk, trials, holdouts, parallel=5), ("holdout-2",)
+        )
         note("second_cycle", told(second))
 
     # This model passes on the standard words and makes serious errors in about 1% of others.
@@ -410,7 +520,7 @@ def release_best(name: str, small: bool = False) -> None:
     best = ReadyMade(desk, test.trials, test.holdouts, manifest.digest(), why)
     cycle("release", [711, 712], best, "holdout-3")
     if desk.in_use() != desk.original:
-        steps = Steps(desk, test.trials, test.holdouts)
+        steps = Steps(desk, test.trials, test.holdouts, parallel=5)
         cycle("check", [713, 714], steps, "holdout-2")
     releases = desk.session("releaser").all(Release)
     test.note("releases", [(r.decision, r.mode, r.reason) for r in releases])

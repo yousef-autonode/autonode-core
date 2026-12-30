@@ -4,6 +4,7 @@ import time
 from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from functools import cache
 from typing import Any, Protocol
 
 from autonode_core.data import near_key
@@ -49,9 +50,12 @@ RELEASE_REWORDED = CaseSet(410, lambda: independent("sealed"), 1200)
 MEASURED = (DEVELOPMENT, DEVELOPMENT_REWORDED, RELEASE, RELEASE_REWORDED)
 
 
-def reserved_requests() -> set[str]:
+@cache
+def reserved_requests() -> frozenset[str]:
     """Every request kept for measuring. Names repeat across seeds, so the seed is not enough."""
-    return {near_key(case.inputs["message"]) for chosen in MEASURED for case in chosen.cases()}
+    return frozenset(
+        near_key(case.inputs["message"]) for chosen in MEASURED for case in chosen.cases()
+    )
 
 
 def work_in(chosen: Iterable[Cases], speed_cases: int = SPEED_CASES) -> int:

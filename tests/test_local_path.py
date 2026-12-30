@@ -9,12 +9,15 @@ from typing import Any
 
 import pytest
 
+from autonode_core.contracts import Method
 from autonode_core.errors import ContractError
 from autonode_core.evaluation import grade_all
 from autonode_core.models import Decoding, ModelManifest, run_cases
 from autonode_core.models.local import read_calls
 from autonode_core.progress import Progress, WillNotFinish, watching
 from autonode_core.training import (
+    JOBS,
+    Lesson,
     ReinforcementJob,
     TokenDistillationJob,
     TrainingJob,
@@ -24,6 +27,7 @@ from autonode_core.training import (
     export,
     reinforce,
     renderer,
+    teach,
     train,
     vocabulary_problems,
 )
@@ -231,3 +235,58 @@ def test_models_with_other_words_cannot_be_compared_word_by_word() -> None:
     found = vocabulary_problems(ours, {"a": 0, "b": 1, "<x>": 2}, [([0, 2], [0, 2])])
     assert found == ["1 numbers stand for different words, such as 2"]
     assert "split" in vocabulary_problems(ours, ours, [([0], [1, 0])])[0]
+
+
+def test_every_method_trains_through_the_same_door(ledger, policy, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    pytest.importorskip("trl")
+    from autonode_core.models.local import LocalEngine
+    from autonode_testbench.practice import notes_for
+    from autonode_testbench.tiny import make_tiny_model
+
+    cases = generate_cases(1, 2)
+    demos = make_demonstrations(ledger, policy, tmp_path / "rows", 0, cases=cases).demonstrations
+    notes = notes_for(cases)
+    texts = [json.dumps(vars(d)) for d in demos] + list(notes.values())
+    manifest = make_tiny_model(tmp_path / "base", texts)
+    start = manifest, tmp_path / "base"
+    work = HELPDESK.spec(), HELPDESK.simulator(), HELPDESK.grader()
+    lessons = {
+        Method.SFT: Lesson(demos),
+        Method.DISTILLATION: Lesson(demos),
+        Method.SELF_DISTILLATION: Lesson(demos, notes),
+        Method.REINFORCEMENT: Lesson(cases=cases),
+    }
+    few: dict[Method, dict[str, Any]] = {Method.SELF_DISTILLATION: {"max_reply_tokens": 12}}
+    few[Method.SFT] = few[Method.DISTILLATION] = {}
+    few[Method.REINFORCEMENT] = {
+        "steps": 2,
+        "attempts": 2,
+        "cases_per_step": 1,
+        "batch_size": 2,
+        "max_reply_tokens": 30,
+        "max_turns": 2,
+    }
+    for method, lesson in lessons.items():
+        settings = {"batch_size": 2, "epochs": 1, "warmup_steps": 0, **few[method]}
+        job = JOBS[method](base=manifest.digest(), dataset_id="local", **settings)
+        helpers = [InProcess(tmp_path / "base", manifest)]
+        # Exactly what a worker elsewhere would get.
+        sent = Lesson.from_json(json.loads(json.dumps(lesson.to_json())))
+        workers = helpers if method is Method.REINFORCEMENT else []
+        metrics, new = teach(method, job, sent, start, work, tmp_path / method, workers)
+        assert metrics["steps"] > 0 and metrics["seconds"] > 0
+        assert new.derived_from == manifest.digest()
+        # Attempts by random weights all fail alike, so there practice has nothing to learn from.
+        assert new.files != manifest.files or method is Method.REINFORCEMENT
+        engine = LocalEngine(tmp_path / method / "model", new)
+        assert engine.generate([{"role": "user", "content": "x"}], [], Decoding(max_tokens=2))
+        with pytest.raises(ContractError, match="empty_lesson"):
+            teach(method, job, Lesson(), start, work, tmp_path / "none")
+    # The result of one is where the next goes on, as in a sequence of methods.
+    trained = tmp_path / Method.SFT
+    then = ModelManifest.model_validate_json((trained / "manifest.json").read_text())
+    job = JOBS[Method.DISTILLATION](base=then.digest(), dataset_id="local", warmup_steps=0)
+    _, last = teach(
+        Method.DISTILLATION, job, Lesson(demos), (then, trained / "model"), work, tmp_path / "two"
+    )
+    assert last.derived_from == then.digest()

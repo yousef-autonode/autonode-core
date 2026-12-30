@@ -192,8 +192,8 @@ def test_a_call_that_stands_still_is_cancelled(shared: Any, monkeypatch: Any) ->
 
 
 def test_every_gpu_job_is_watched_for_as_long_as_it_may_run() -> None:
-    # train_once hands over to fit, which is watched. The check of the connection takes seconds.
-    exempt = {"train_once", "connection_check"}
+    # The check of the connection takes seconds.
+    exempt = {"connection_check"}
     found = 0
     for path in JOBS.glob("*.py"):
         for node in ast.parse(path.read_text()).body:

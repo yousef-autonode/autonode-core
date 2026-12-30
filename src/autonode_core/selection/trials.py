@@ -1,7 +1,8 @@
 """Runs small matched trials, gives the promising ones more, and picks one or none."""
 
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from itertools import pairwise
 from typing import Protocol, Self
@@ -49,7 +50,9 @@ class TrialPolicy(Contract):
     # The most compute one trial at full effort may use. The same for every recipe.
     compute_per_trial: float = Field(gt=0)
     total_compute: float = Field(gt=0)
-    # After each effort the better half goes on, and never fewer than this many.
+    # From the second effort on, the better half goes on, and never fewer than this many. After the
+    # first, only versions of the same method are compared: one point says nothing about how fast a
+    # method learns, so no method is dropped for a slow start.
     keep: int = Field(default=2, ge=1)
     # A recipe outside the better half goes on anyway if its last step up gained this much.
     still_improving: float = Field(default=0.05, gt=0)
@@ -57,6 +60,11 @@ class TrialPolicy(Contract):
     # if still this close, separated by compute instead.
     close: float = Field(default=0.01, ge=0)
     seeds: tuple[int, ...] = Field(default=(0,), min_length=1)
+
+    @property
+    def most_per_recipe(self) -> float:
+        """What one recipe can use before any repeat."""
+        return math.fsum(self.efforts) * self.compute_per_trial
 
     @model_validator(mode="after")
     def _efforts_rise_to_the_full_amount(self) -> Self:
@@ -108,19 +116,21 @@ def select(
     acceptance: AcceptancePolicy,
     policy: TrialPolicy,
     family_of: Callable[[CaseScore], str] = lambda score: score.family,
+    parallel: int = 1,
 ) -> Decision:
     """incumbent holds the current model's scores on the validation cases.
 
-    family_of says which cases rise and fall together, as in compare.
+    family_of says which cases rise and fall together, as in compare. parallel is how many trials
+    the runner can take at once.
     """
     names = [recipe.name for recipe in eligibility.recipes]
     if len(set(names)) != len(names):
         raise ContractError("repeated_recipe", "recipe names must differ")
-    trials = _Trials(incumbent, runner, acceptance, policy, family_of)
+    eligibility = affordable(eligibility, policy)
+    trials = _Trials(incumbent, runner, acceptance, policy, family_of, parallel)
     alive = list(eligibility.recipes)
     for effort in policy.efforts:
-        for recipe in alive:
-            trials.run(recipe, effort, policy.seeds[0])
+        trials.run_all((recipe, effort, policy.seeds[0]) for recipe in alive)
         if effort < 1:
             alive = trials.promising(alive, effort)
 
@@ -131,8 +141,7 @@ def select(
     # repeating only some would judge them on different evidence.
     repeated = len(tied) > 1 and trials.can_afford(len(repeats) * policy.compute_per_trial)
     if repeated:
-        for recipe, seed in repeats:
-            trials.run(recipe, 1, seed)
+        trials.run_all((recipe, 1, seed) for recipe, seed in repeats)
         finalists = [r for r in finalists if trials.usable(r)]
 
     chosen: Recipe | None = None
@@ -163,6 +172,27 @@ def select(
     )
 
 
+def affordable(eligibility: Eligibility, policy: TrialPolicy) -> Eligibility:
+    """Leave out what the total cannot pay for before anything starts, so that every recipe that
+    is tried gets the same. Each method keeps one recipe before any gets a second."""
+    room = math.floor(policy.total_compute / policy.most_per_recipe + 1e-9)
+    if room >= len(eligibility.recipes):
+        return eligibility
+    seen: set[tuple[str, ...]] = set()
+    first: list[str] = []
+    more: list[str] = []
+    for recipe in eligibility.recipes:
+        (more if recipe.stages in seen else first).append(recipe.name)
+        seen.add(recipe.stages)
+    kept = set([*first, *more][:room])
+    why = ("too little compute to give it the same chance as the others",)
+    return Eligibility(
+        recipes=tuple(recipe for recipe in eligibility.recipes if recipe.name in kept),
+        excluded=eligibility.excluded
+        | {recipe.name: why for recipe in eligibility.recipes if recipe.name not in kept},
+    )
+
+
 class _Trials:
     def __init__(
         self,
@@ -171,8 +201,9 @@ class _Trials:
         acceptance: AcceptancePolicy,
         policy: TrialPolicy,
         family_of: Callable[[CaseScore], str],
+        parallel: int,
     ) -> None:
-        self._family_of = family_of
+        self._family_of, self._parallel = family_of, parallel
         self._incumbent, self._runner = incumbent, runner
         self._acceptance, self._policy = acceptance, policy
         self.notes: list[TrialNote] = []
@@ -182,63 +213,75 @@ class _Trials:
         spent = math.fsum(note.compute for note in self.notes)
         return spent + compute <= self._policy.total_compute
 
-    def run(self, recipe: Recipe, effort: float, seed: int) -> None:
-        limit = effort * self._policy.compute_per_trial
-        if not self.can_afford(limit):
-            self.out_of_compute = True
-            self._fail(recipe, effort, seed, 0, "not run: no compute left")
-            return
+    def run_all(self, wanted: Iterable[tuple[Recipe, float, int]]) -> None:
+        reserved, start, late = 0.0, [], []
+        for recipe, effort, seed in wanted:
+            limit = effort * self._policy.compute_per_trial
+            if self.can_afford(reserved + limit):
+                reserved += limit
+                start.append((recipe, effort, seed, limit))
+            else:
+                self.out_of_compute = True
+                late.append(_failed(recipe, effort, seed, 0, "not run: no compute left"))
+        with ThreadPoolExecutor(self._parallel) as pool:
+            # In the order they were asked for, whichever ends first.
+            self.notes += pool.map(lambda trial: self._run(*trial), start)
+        self.notes += late
+
+    def _run(self, recipe: Recipe, effort: float, seed: int, limit: float) -> TrialNote:
         try:
             result = self._runner.run(recipe, effort, seed, limit)
         except TrialFailed as failed:
-            self._fail(recipe, effort, seed, failed.compute, failed.message)
-            return
+            return _failed(recipe, effort, seed, failed.compute, failed.message)
         if result.compute > limit:
             # Otherwise a method could win by using more than the others were given.
             why = f"used {result.compute:.0f} of {limit:.0f} compute"
-            self._fail(recipe, effort, seed, result.compute, why)
-            return
+            return _failed(recipe, effort, seed, result.compute, why)
         comparison = compare(
             self._incumbent,
             result.scores,
             self._acceptance.confidence,
             family_of=self._family_of,
         )
-        self.notes.append(
-            TrialNote(
-                recipe=recipe.name,
-                effort=effort,
-                seed=seed,
-                compute=result.compute,
-                candidate=result.candidate,
-                gain=comparison.gain,
-                lower_bound=comparison.interval[0],
-                obstacles=judge(
-                    self._acceptance, comparison, result.latency_ms, result.retention
-                ).reasons,
-            )
-        )
-
-    def _fail(self, recipe: Recipe, effort: float, seed: int, compute: float, why: str) -> None:
-        self.notes.append(
-            TrialNote(
-                recipe=recipe.name, effort=effort, seed=seed, compute=compute, obstacles=(why,)
-            )
+        return TrialNote(
+            recipe=recipe.name,
+            effort=effort,
+            seed=seed,
+            compute=result.compute,
+            candidate=result.candidate,
+            gain=comparison.gain,
+            lower_bound=comparison.interval[0],
+            obstacles=judge(
+                self._acceptance, comparison, result.latency_ms, result.retention
+            ).reasons,
         )
 
     def _of(self, recipe: Recipe, effort: float) -> list[TrialNote]:
         return [n for n in self.notes if n.recipe == recipe.name and n.effort == effort]
 
     def promising(self, recipes: list[Recipe], effort: float) -> list[Recipe]:
-        """Requirements are not applied yet: a small trial is not meant to meet them."""
+        """Requirements are not applied yet: a small trial is not meant to meet them. A failed
+        trial does end a recipe."""
         gains = {
             recipe.name: note.gain
             for recipe in recipes
             for note in self._of(recipe, effort)
             if note.gain is not None
         }
-        places = max(self._policy.keep, math.ceil(len(recipes) / 2))
-        best = sorted(gains, key=lambda name: (-gains[name], name))[:places]
+        ranked = sorted(gains, key=lambda name: (-gains[name], name))
+        if effort == self._policy.efforts[0]:
+            versions: dict[tuple[str, ...], list[str]] = {}
+            for recipe in recipes:
+                versions.setdefault(recipe.stages, []).append(recipe.name)
+            return [
+                recipe
+                for recipe in recipes
+                if recipe.name
+                in [name for name in ranked if name in versions[recipe.stages]][
+                    : math.ceil(len(versions[recipe.stages]) / 2)
+                ]
+            ]
+        best = ranked[: max(self._policy.keep, math.ceil(len(recipes) / 2))]
         return [
             recipe
             for recipe in recipes
@@ -270,3 +313,9 @@ class _Trials:
     def near_best(self, recipes: list[Recipe]) -> list[Recipe]:
         best = max(self.bound(recipe) for recipe in recipes)
         return [r for r in recipes if self.bound(r) >= best - self._policy.close]
+
+
+def _failed(recipe: Recipe, effort: float, seed: int, compute: float, why: str) -> TrialNote:
+    return TrialNote(
+        recipe=recipe.name, effort=effort, seed=seed, compute=compute, obstacles=(why,)
+    )

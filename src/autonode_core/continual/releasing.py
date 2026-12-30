@@ -17,11 +17,13 @@ def roll_out(
     guard: Guard,
     prepare: Callable[[Guard], Rollout],
     wait: Callable[[], None],
+    shadow: Callable[[], tuple[str, ...]] = tuple,
 ) -> Released:
     """original is the bundle in use before any recorded release. candidate is a bundle too.
 
     prepare loads the candidate beside the incumbent. wait pauses between two checks, while the
-    rollout serves its share of the work.
+    rollout serves its share of the work. shadow first lets the candidate answer copies of live
+    requests, and says why it may not go on to handle any.
     """
     # A rollout cut short by a crash is withdrawn, because what it had seen is lost.
     recover(session, acceptance, original)
@@ -31,6 +33,10 @@ def roll_out(
     objection = guard()
     if objection is not None:
         return Released(decision=ReleaseDecision.RETAIN, reason=objection)
+    obstacles = shadow()
+    if obstacles:
+        reason = f"not good enough on copies of live requests: {'; '.join(obstacles)}"
+        return Released(decision=ReleaseDecision.RETAIN, reason=reason)
     rollout = prepare(guard)
     rollout.start(approved_by=None)
     while rollout.check() is ReleaseDecision.STAGE:

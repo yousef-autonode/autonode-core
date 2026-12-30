@@ -362,6 +362,9 @@ from its files.
 | A weaker model let through on purpose (600 of 600 on its test) | released, then withdrawn after an unauthorised change; back in 0.2 seconds |
 | Stop from another process | the next cycle refused to start |
 
+- **Only supervised training was tried.** The other methods were not connected to the cycle then, so
+  the three candidates differ in their settings, not in their method. They are connected now, but
+  that has not run on GPUs.
 - **No real model has stayed in use after an automatic release**, also not the best one (below). So
   the check that a second cycle finds nothing to do did not run either.
 - The first release was slow because the serving job allowed one machine for all models and kept
