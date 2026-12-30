@@ -178,8 +178,13 @@ def test_a_used_test_does_not_count_again_under_another_name(
     assert desk.ready_exams() == ("exam-2",)
 
 
-def test_a_withdrawn_request_leaves_a_test_made_from_live_work(make: Callable[..., Desk]) -> None:
+def test_a_withdrawn_request_leaves_a_test_made_from_live_work(
+    make: Callable[..., Desk], exams: Path, tmp_path: Path
+) -> None:
+    # A folder of its own, because the other tests share theirs and this adds a test to it.
+    own = shutil.copytree(exams, tmp_path / "own")
     desk = make(
+        exams=own,
         acceptance=DRILL.model_copy(update={"minimum_cases": 5}),
         reserved_share=0.6,
         minimum_groups=2,
