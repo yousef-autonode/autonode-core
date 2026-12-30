@@ -22,6 +22,13 @@ def example(name: str) -> dict[str, Any]:
     return raw
 
 
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """There is one PostgreSQL server, so with pytest -n one process must do all its tests."""
+    for item in items:
+        if "postgres" in item.nodeid:
+            item.add_marker(pytest.mark.xdist_group("postgres"))
+
+
 @pytest.fixture
 def policy() -> AccessPolicy:
     return load_definition(AccessPolicy, EXAMPLES / "access_policy.json")

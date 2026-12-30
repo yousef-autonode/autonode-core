@@ -23,7 +23,7 @@ Not proven yet:
 ```sh
 python -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]"
-pytest -n auto
+pytest -n auto --dist loadgroup
 ```
 
 ## Try it
