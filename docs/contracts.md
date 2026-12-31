@@ -170,6 +170,8 @@ Event version 1 exists only to prove this mechanism. No system ever produced it.
 - An expert's words alone do not say what the systems should hold in the end. A correction whose steps
   change nothing is neither learned from nor put in a test until the expert gives the steps, or
   confirms with `no_change` that nothing should change. A person is told.
+- After a serious error the model in use is taken back first, and only then is a person told. A message
+  that cannot be sent, or hangs, holds nothing up and is sent again at the next look.
 - Two experts who disagree make a policy conflict, for a person to settle.
 - A few of all kinds of request (`reserved_share`) are never learned from, and never used for a
   diagnosis or for advice. When there are enough of

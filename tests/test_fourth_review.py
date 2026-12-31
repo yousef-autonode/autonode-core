@@ -1,5 +1,7 @@
 """What the review that was sent on 2026-12-31 found, each as a test that failed before."""
 
+import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -24,7 +26,7 @@ from autonode_core.continual import Always, Ending
 from autonode_core.contracts import Release
 from autonode_core.contracts.base import digest_of
 from autonode_core.environments import Case
-from autonode_core.loop import UNTRAINED, Service, Steps
+from autonode_core.loop import UNTRAINED, Notice, Service, Steps
 from autonode_core.policy import AccessPolicy
 from autonode_testbench.full_cycle import Desk, plan
 from autonode_testbench.helpdesk import generate_cases
@@ -150,3 +152,42 @@ def test_an_expert_can_confirm_that_nothing_should_change(make: Callable[..., De
     assert failed and all(one.worked is not None for one in failed)
     for one in failed:
         assert one.worked and one.worked.case.expected_state == one.worked.case.initial_state
+
+
+@pytest.mark.parametrize("trouble", ["fails", "hangs"])
+def test_a_message_that_does_not_arrive_delays_no_withdrawal(
+    make: Callable[..., Desk], gpu: Laptop, trouble: str
+) -> None:
+    desk = make(ONCE, **SMALL)
+    desk.live([701, 702])
+    assert ready_made(desk, gpu, "good", skilled).ending is Ending.PROMOTE
+    promoted, working, arrived = desk.in_use(), threading.Event(), []
+    in_use_when_told = []
+
+    def tell(notice: Notice) -> None:
+        in_use_when_told.append(desk.in_use())
+        if not working.is_set():
+            if trouble == "fails":
+                raise ConnectionError("the mail server is down")
+            working.wait(60)
+        arrived.append(notice)
+
+    service = Service(desk, tell=tell)
+    service.patience = 0.2
+    desk.engine_of(promoted).agent = careless_everywhere  # type: ignore[attr-defined]
+    desk.live([703])
+    service.watch()
+    assert desk.in_use() == desk.original and not arrived
+    assert set(in_use_when_told) == {desk.original}, "first the withdrawal, then the message"
+    service.watch()  # does not get stuck behind the message
+    # Once messages work again, each arrives once.
+    working.set()
+    service.patience = 30
+    for _ in range(100):
+        service.watch()
+        if len(arrived) == len(service.notices()):
+            break
+        time.sleep(0.05)
+    assert arrived == service.notices()
+    assert [one.about for one in arrived] == ["serious_errors", "in_use"]
+    assert "by the model in use" in arrived[0].text

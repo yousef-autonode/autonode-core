@@ -351,9 +351,11 @@ class Deployment:
             if error not in known
         }
 
-    def serious_errors(self) -> dict[str, str]:
-        """Every request that ended in a serious error, whoever handled it, and what happened."""
-        critical, active = set(self.acceptance.unacceptable_errors), self.in_use()
+    def serious_errors(self, active: str) -> dict[str, str]:
+        """Every request that ended in a serious error, whoever handled it, and what happened.
+
+        active is the bundle that was in use when someone looked."""
+        critical = set(self.acceptance.unacceptable_errors)
         return {
             task_id: f"{', '.join(sorted(serious))} on {task_id}, by "
             + ("the model in use" if self.handled(task_id, active) else "another model")

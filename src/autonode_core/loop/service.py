@@ -30,6 +30,9 @@ class Notice(Contract):
 class Service:
     """Safe to kill at any time. A new one carries on from the files of the deployment."""
 
+    # Seconds to wait for a message to be sent, before going on without it.
+    patience = 5.0
+
     def __init__(
         self,
         deployment: Deployment,
@@ -41,6 +44,11 @@ class Service:
         self._path = deployment.folder / f"{deployment.name}-notices.jsonl"
         self._lock, self._reporting = threading.Lock(), threading.Lock()
         self._recovered = False
+        # How many notices have reached someone. The others are sent again at the next look.
+        self._sent = deployment.folder / f"{deployment.name}-notices-sent.json"
+        self._sending = threading.Lock()
+        if not self._sent.exists():
+            self._sent.write_text(json.dumps(len(self.notices())))
 
     # Telling people
 
@@ -60,20 +68,42 @@ class Service:
             )
             with self._path.open("a") as file:
                 file.write(made.model_dump_json() + "\n")
-        self._tell(made)
+        self._send()
+
+    def _send(self) -> None:
+        """A message that fails or hangs holds up nothing else, and is not lost."""
+        if not self._sending.acquire(blocking=False):
+            return
+
+        def send() -> None:
+            try:
+                while waiting := self.notices()[(sent := json.loads(self._sent.read_text())) :]:
+                    self._tell(waiting[0])
+                    self._sent.write_text(json.dumps(sent + 1))
+            except Exception:
+                _LOG.exception("could not tell anyone, will try again at the next look")
+            finally:
+                self._sending.release()
+
+        sender = threading.Thread(target=send, daemon=True)
+        sender.start()
+        sender.join(self.patience)
 
     # Working
 
     def watch(self) -> None:
-        """The part that must not wait for a cycle to end."""
-        self._tell_of_serious_errors()
+        """The part that must not wait for a cycle to end. A bad model goes first, and only then
+        is anyone told."""
+        active, done = self.deployment.in_use(), None
         try:
-            reason = self.deployment.watch()
+            if (reason := self.deployment.watch()) is not None:
+                done = f"went back to the model before, because of {reason}"
         except PolicyViolation as refused:
-            self.notice("in_use", f"the model in use must be taken back by hand: {refused}")
-            return
-        if reason is not None:
-            self.notice("in_use", f"went back to the model before, because of {reason}")
+            done = f"the model in use must be taken back by hand: {refused}"
+        self._tell_of_serious_errors(active)
+        if done is not None:
+            self.notice("in_use", done)
+        self._send()
         for error in self.deployment.unknown_errors():
             self.notice(
                 f"error_{near_key(error)}",
@@ -81,12 +111,12 @@ class Service:
                 " Nothing is done about it. If it is serious, add it to the pass marks",
             )
 
-    def _tell_of_serious_errors(self) -> None:
+    def _tell_of_serious_errors(self, active: str) -> None:
         """A person hears of each one, whatever is done about it."""
         path = self._path.with_name(f"{self.deployment.name}-serious-errors.json")
         with self._reporting:
             told = json.loads(path.read_text()) if path.exists() else {}
-            found = self.deployment.serious_errors()
+            found = self.deployment.serious_errors(active)
             # A request can turn out worse later, so what happened counts and not only where.
             new = [
                 text
