@@ -12,7 +12,10 @@ from autonode_core.workflows import TaskSpec
 class Family:
     spec: Callable[[], TaskSpec]
     simulator: Callable[[], Simulator]
+    # Judges tests and releases. Nothing that is trained on may pass through it.
     grader: Callable[[], Grader]
+    # Judges practice, and picks the attempts to learn from.
+    reward: Callable[[], Grader]
     # Makes demonstrations, and is told the answer.
     expert: Callable[[Case], Callable[[View], Action]]
     # The note a reviewer would write under a practice case.

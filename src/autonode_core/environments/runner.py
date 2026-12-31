@@ -10,6 +10,7 @@ from pydantic import Field, JsonValue
 
 from autonode_core.contracts.base import Contract, Identifier, digest_of
 from autonode_core.contracts.records import EventKind
+from autonode_core.contracts.rubric import Rubric
 from autonode_core.environments.simulator import (
     Action,
     Case,
@@ -59,6 +60,9 @@ class Receipt(Contract):
     # What the systems looked like at the start and after each change, so that one that was undone
     # still shows. Empty if nothing changed.
     passed: tuple[State, ...] = ()
+    # Only for work with a rubric, whose judge has to know the task.
+    rubric: Rubric | None = None
+    inputs: dict[str, JsonValue] | None = None
 
 
 @dataclass(frozen=True)
@@ -146,6 +150,8 @@ def run_attempt(
         final_state=state,
         expected_state=case.expected_state,
         passed=tuple(passed),
+        rubric=case.rubric,
+        inputs=copy.deepcopy(case.inputs) if case.rubric else None,
     )
     return AttemptResult(status, receipt, error)
 

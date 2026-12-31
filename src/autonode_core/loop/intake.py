@@ -9,6 +9,7 @@ from typing import cast
 from autonode_core.capture import Coverage, SourceOutcome, reconcile_outcomes
 from autonode_core.contracts import CorrectedStep, Correction, PrivateEvidence, Provenance, Task
 from autonode_core.contracts.records import Fields
+from autonode_core.contracts.rubric import Rubric
 from autonode_core.environments.simulator import State
 from autonode_core.errors import ContractError
 from autonode_core.loop.deployment import Deployment
@@ -59,11 +60,13 @@ class Intake:
         note: str = "",
         cause: str | None = None,
         no_change: bool = False,
+        rubric: Rubric | None = None,
     ) -> None:
         """How an expert says a request should have been handled. Their last word counts.
 
         Words alone do not say what the systems should hold in the end. If the right answer changes
-        nothing there, say so with no_change. Otherwise give the steps.
+        nothing there, say so with no_change. Otherwise give the steps. Work that is judged by what
+        it says needs a rubric instead.
         """
         task, reader = self._task(source_ref), self._there.session("reader")
         curator = self._there.session("curator")
@@ -78,6 +81,7 @@ class Intake:
             note=note,
             cause=cause,
             no_change=no_change,
+            rubric=rubric,
             revision=len(earlier) + 1,
             supersedes=earlier[-1].record_id if earlier else None,
         )

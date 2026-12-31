@@ -140,7 +140,8 @@ class Service:
             self._recovered = True
         self.watch()
         self._check_withdrawals()
-        if there.exams_left() <= 1 and there.awaiting_correction():
+        by_rubric = there.workflow.by_rubric
+        if there.exams_left() <= 1 and there.awaiting_correction() and not by_rubric:
             self.notice(
                 "corrections",
                 "no new test can be made from live requests until an expert has corrected the"

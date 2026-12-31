@@ -4,7 +4,10 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Protocol
 
+from pydantic import Field
+
 from autonode_core.contracts.base import Contract, Identifier, Name
+from autonode_core.contracts.rubric import Finding
 from autonode_core.environments.runner import AttemptStatus, Receipt
 
 
@@ -15,6 +18,11 @@ class CaseScore(Contract):
     success: bool
     errors: tuple[Name, ...] = ()
     invalid: bool = False
+    # The share of a rubric's points. None for work that is only right or wrong.
+    points: float | None = Field(default=None, ge=0, le=1)
+    # How much of that nobody could decide.
+    doubt: float = Field(default=0, ge=0, le=1)
+    findings: tuple[Finding, ...] = ()
 
 
 class Grader(Protocol):

@@ -36,7 +36,7 @@ def learn(
         folder,
         work_on.family.spec(),
         work_on.family.simulator(),
-        work_on.family.grader(),
+        work_on.family.reward(),
         work_on.practice(ATTEMPTED_CASES),
         work,
     )

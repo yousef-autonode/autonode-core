@@ -184,7 +184,7 @@ class _ModelHandler(_Base):
         if self.server.fail:
             self.answer(self.server.fail, {"error": "busy"})
             return
-        said = self.server.model.generate(body["messages"], body["tools"], Decoding())
+        said = self.server.model.generate(body["messages"], body.get("tools", []), Decoding())
         calls = [
             {"index": i, "id": "c", "type": "function", "function": {"name": n, "arguments": a}}
             for i, (n, a) in enumerate(said.calls)

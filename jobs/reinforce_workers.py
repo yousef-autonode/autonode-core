@@ -78,7 +78,7 @@ def learn(name: str) -> list[dict[str, Any]]:
     manifest = ModelManifest.model_validate_json(Path("/app/manifest.json").read_text())
     folder = fetch(manifest, WEIGHTS)
     bench = BENCHES["helpdesk"]
-    about = bench.family.spec(), bench.family.simulator(), bench.family.grader()
+    about = bench.family.spec(), bench.family.simulator(), bench.family.reward()
     job = ReinforcementJob(
         base=manifest.digest(),
         dataset_id="workers-check",

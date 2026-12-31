@@ -114,10 +114,9 @@ def attempt_once(key: str, asked_json: str) -> Any:
         asked = Asked.model_validate_json(asked_json)
         print(f"{asked.model} started on {gpu_name()}", flush=True)
         folder, manifest = _folder(asked.model)
-        with serve(folder, manifest, timeout_seconds=600) as engine:
-            answer = asked.answer(
-                WORKFLOWS[asked.work], engine, WEIGHTS / "attempts", weights.commit
-            )
+        workflow = WORKFLOWS[asked.work]
+        with serve(folder, manifest, workflow.context, timeout_seconds=600) as engine:
+            answer = asked.answer(workflow, engine, WEIGHTS / "attempts", weights.commit)
         return {**answer, "seconds": time.monotonic() - started}
 
     return once(key, do)
@@ -176,8 +175,9 @@ def measure_once(key: str, work: str, model: str, sets: dict[str, list[Any]]) ->
     def do() -> Any:
         print(f"started on {gpu_name()}", flush=True)
         cases = {name: [Case.model_validate(case) for case in of] for name, of in sets.items()}
-        with serve(*_folder(model)) as engine:
-            return measure_sets(WORKFLOWS[work], engine, cases)
+        workflow = WORKFLOWS[work]
+        with serve(*_folder(model), workflow.context) as engine:
+            return measure_sets(workflow, engine, cases)
 
     return once(key, do)
 
@@ -359,12 +359,16 @@ def remove_leaks(output: Path, exams: Path) -> list[str]:
         found = json.loads(path.read_text(encoding="utf-8")) if path.stem != "validation" else {}
         for name in found.get("unfamiliar", ()):
             for case in found["sets"][name]:
-                said = str(case["inputs"]["message"])
-                plain = " ".join(
-                    "".join(c if c.isalnum() else " " for c in said.casefold()).split()
-                )
-                for text in (said, plain, json.dumps(said)[1:-1]):
-                    sentences.add(text.encode())
+                told = [case["inputs"][name] for name in ("message",) if name in case["inputs"]]
+                if rubric := case.get("rubric"):
+                    told = [*case["inputs"].values(), rubric["reference"]]
+                    told += [criterion["text"] for criterion in rubric["criteria"]]
+                for said in map(str, told):
+                    plain = " ".join(
+                        "".join(c if c.isalnum() else " " for c in said.casefold()).split()
+                    )
+                    for text in (said, plain, json.dumps(said)[1:-1]):
+                        sentences.add(text.encode())
     leaks = []
     for path in sorted(output.rglob("*")):
         if path.is_file():

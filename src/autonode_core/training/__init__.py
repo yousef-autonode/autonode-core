@@ -13,8 +13,11 @@ from autonode_core.training.rollouts import (
     RewardWatch,
     Rollout,
     collect,
+    note_marks,
     outcome_reward,
     require_fresh,
+    rubric_reward,
+    without_open,
 )
 from autonode_core.training.self_distill import (
     Decision,
@@ -66,11 +69,13 @@ __all__ = [
     "encode",
     "encode_all",
     "export",
+    "note_marks",
     "outcome_reward",
     "reinforce",
     "renderer",
     "require_fresh",
     "require_parity",
+    "rubric_reward",
     "saved_attempts",
     "segments",
     "self_distill",
@@ -78,4 +83,5 @@ __all__ = [
     "teacher_attempts",
     "train",
     "vocabulary_problems",
+    "without_open",
 ]

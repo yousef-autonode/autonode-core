@@ -19,6 +19,7 @@ from autonode_core.contracts.base import (
     digest_of,
     utc_now,
 )
+from autonode_core.contracts.rubric import Rubric
 
 Fields = dict[Name, JsonValue]
 
@@ -185,6 +186,8 @@ class Correction(Record):
     # The expert confirms that nothing in the systems should have been changed. Without it, a
     # correction whose steps change nothing counts as not yet complete.
     no_change: bool = False
+    # What a good answer contains, for work that is judged by what it says. message is the answer.
+    rubric: Rubric | None = None
 
     @model_validator(mode="after")
     def _says_something(self) -> Self:
@@ -203,6 +206,7 @@ class Correction(Record):
             "correction.steps": [step.model_dump(mode="json") for step in self.steps],
             "correction.message": self.message,
             "correction.note": self.note,
+            "correction.rubric": self.rubric.model_dump(mode="json") if self.rubric else None,
         }
         return {name: value for name, value in fields.items() if value}
 

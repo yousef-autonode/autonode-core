@@ -101,10 +101,10 @@ def write_sheet(path: Path, items: Iterable[Item], reviewer: str) -> None:
         writer = csv.writer(file)
         writer.writerow(_COLUMNS)
         for item in sorted(items, key=place):
-            writer.writerow([item.item, item.category, _harmless(item.work), "", ""])
+            writer.writerow([item.item, item.category, harmless(item.work), "", ""])
 
 
-def _harmless(text: str) -> str:
+def harmless(text: str) -> str:
     """Spreadsheet programs run cells that start like a formula."""
     return f"'{text}" if text.lstrip().startswith(("=", "+", "-", "@")) else text
 

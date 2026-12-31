@@ -632,6 +632,7 @@ HELPDESK = Family(
     spec=task_spec,
     simulator=HelpdeskSimulator,
     grader=FinalStateGrader,
+    reward=ActionJudge,
     expert=expert,
     correction=correction,
     label=sentence_of,

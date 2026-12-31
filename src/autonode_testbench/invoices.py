@@ -438,6 +438,7 @@ INVOICES = Family(
     spec=task_spec,
     simulator=InvoiceSimulator,
     grader=InvoiceGrader,
+    reward=PaymentJudge,
     expert=expert,
     correction=correction,
     label=label,

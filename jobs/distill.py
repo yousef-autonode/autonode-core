@@ -26,7 +26,7 @@ from training_run import app, train_and_measure
 def collect(name: str) -> tuple[list[str], list[int]]:
     from autonode_core.models import ModelManifest, serve
     from autonode_core.training import Instructed, saved_attempts, teacher_attempts
-    from autonode_testbench.helpdesk import FinalStateGrader, HelpdeskSimulator, task_spec
+    from autonode_testbench.helpdesk import ActionJudge, HelpdeskSimulator, task_spec
     from autonode_testbench.practice import practice_cases
 
     print(f"started on {gpu_name()}", flush=True)
@@ -38,7 +38,7 @@ def collect(name: str) -> tuple[list[str], list[int]]:
         told = Instructed(engine, TEACHER_INSTRUCTIONS)
 
         def attempt(cases: Any) -> Any:
-            spec, simulator, grader = task_spec(), HelpdeskSimulator(), FinalStateGrader()
+            spec, simulator, grader = task_spec(), HelpdeskSimulator(), ActionJudge()
             return teacher_attempts(spec, simulator, grader, cases, told, rounds(), parallel=64)
 
         place = WEIGHTS / "teacher" / name

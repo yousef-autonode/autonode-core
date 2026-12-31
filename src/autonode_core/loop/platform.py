@@ -84,12 +84,12 @@ def measure_sets(
     """Runs on the worker. For each set the receipts, and how slow the slowest twentieth is."""
     counts = [len(cases) for cases in sets.values()]
     progress.expect(sum(count + ALONE * min(count, timed) for count in counts))
-    found = {}
+    found, decoding = {}, Decoding(max_tokens=workflow.reply_tokens)
     for name, cases in sets.items():
         work = workflow.spec, workflow.simulator
-        run = run_cases(*work, cases, engine, Decoding())
+        run = run_cases(*work, cases, engine, decoding)
         # One at a time, because replies are slower while many share the GPU.
-        alone = run_cases(*work, cases[:timed], engine, Decoding(), parallel=1)
+        alone = run_cases(*work, cases[:timed], engine, decoding, parallel=1)
         receipts = [receipt.model_dump_json() for receipt in run.receipts]
         found[name] = {"receipts": receipts, "ms": alone.latency_ms(0.95)}
     return found

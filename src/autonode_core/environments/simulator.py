@@ -10,6 +10,7 @@ from typing import Literal, Protocol
 from pydantic import Field, JsonValue
 
 from autonode_core.contracts.base import Contract, Identifier, Name
+from autonode_core.contracts.rubric import Rubric
 from autonode_core.errors import PolicyViolation
 
 State = dict[str, JsonValue]
@@ -33,6 +34,8 @@ class Case(Contract):
     # Tool name to the fault its first valid call hits, however the agent gets there.
     faults: dict[Name, Fault] = Field(default_factory=dict)
     slices: tuple[Name, ...] = ()
+    # What a good answer contains, for work that is judged by what it says.
+    rubric: Rubric | None = None
 
 
 class ToolCall(Contract):

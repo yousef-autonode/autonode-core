@@ -47,6 +47,7 @@ from autonode_core.store import Session
 
 # What the evidence of a task is called: the systems just before and just after the attempt.
 BEFORE, AFTER = "before", "after"
+NO_RUBRIC = "nobody wrote down what a good answer to it contains"
 INCOMPLETE = "the expert's steps change nothing, and they did not confirm that this is right"
 _TOO_LITTLE = "it cannot be repeated without records that the work never showed"
 _FAULTS = (Fault.TIMEOUT_AFTER_EFFECT, Fault.TIMEOUT_BEFORE_EFFECT)
@@ -90,7 +91,9 @@ def relive(
             # The same expert's last word counts.
             corrections[given.task_id][given.author] = given
     policy, may_learn = curator.policy, True
-    for field in ("correction.steps", "correction.message"):
+    needed = ["correction.steps", "correction.message"]
+    needed += ["correction.rubric"] if workflow.by_rubric else []
+    for field in needed:
         may_learn &= policy.allows(field, Use.TRAIN)
     # A note is shown to a model that learns from it, so it needs a permission of its own.
     may_show = policy.allows("correction.note", Use.TRAIN)
@@ -136,14 +139,17 @@ def _relive(
         return replace(nothing, causes=frozenset(causes), skipped="the fault is not the model's")
     if record.problems:
         return replace(nothing, skipped=record.problems[0].split(": ")[-1])
-    if evidence is None or BEFORE not in evidence.values:
+    held = evidence.values if evidence else {}
+    if not workflow.spec.tools:
+        held = {BEFORE: {}}  # there are no systems
+    if BEFORE not in held:
         return replace(nothing, skipped="nobody recorded what the systems looked like before")
     try:
         steps, message = _steps(record)
     except ContractError as problem:
         return replace(nothing, skipped=problem.message)
-    before = cast(State, evidence.values[BEFORE])
-    after = cast(State | None, evidence.values.get(AFTER))
+    before = cast(State, held[BEFORE])
+    after = cast(State | None, held.get(AFTER))
     status = _status(record)
     repeated = _repeat(workflow, task, before, steps, message, status, after)
     if repeated is None:
@@ -155,13 +161,20 @@ def _relive(
     case, receipt = repeated
 
     # What an expert says about the cause counts anyway. What they wrote needs permission.
+    if workflow.by_rubric:
+        # Without one nobody can mark another answer to it, so it is no use for practice or a test.
+        corrections = [given for given in corrections if given.rubric is not None]
+        if not corrections or not may_learn:
+            waits = None if outcome.success else case
+            return replace(nothing, receipt=receipt, skipped=NO_RUBRIC, awaits=waits)
     if corrections and may_learn:
         told = [(given, _corrected(workflow, case, given)) for given in corrections]
         right = [(given, worked) for given, worked in told if worked is not None]
         if not right:
             return replace(nothing, receipt=receipt, skipped="the correction cannot be carried out")
         if any(
-            not given.no_change and worked.case.expected_state == before for given, worked in right
+            not (given.no_change or given.rubric) and worked.case.expected_state == before
+            for given, worked in right
         ):
             # Perhaps the words ask for a change. As a test it would reward doing nothing.
             return replace(nothing, receipt=receipt, skipped=INCOMPLETE, awaits=case)
@@ -174,7 +187,7 @@ def _relive(
                 skipped="two experts disagree",
             )
         _, worked = right[-1]
-        same = receipt.final_state == worked.case.expected_state
+        same = not worked.case.rubric and receipt.final_state == worked.case.expected_state
         shown = _without_private(workflow, worked, receipt.steps)
         return replace(
             nothing,
@@ -217,6 +230,8 @@ def _about(case: Case) -> dict[str, Any]:
         "family": case.family,
         "slices": case.slices,
         "expected_state": case.expected_state,
+        "rubric": case.rubric,
+        "inputs": case.inputs if case.rubric else None,
     }
 
 
@@ -322,6 +337,7 @@ def _corrected(workflow: Workflow, case: Case, given: Correction) -> Worked | No
             return None
         if not tried.faults or _looks_after_timeouts(workflow, tried, receipt):
             settled = _settled(workflow, tried, receipt.final_state)
+            settled = settled.model_copy(update={"rubric": given.rubric})
             receipt = receipt.model_copy(update=_about(settled))
             note = given.note or note_from(receipt)
             return Worked(settled, receipt, note, given.task_id)

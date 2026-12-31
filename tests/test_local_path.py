@@ -7,16 +7,18 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+import memos
 import pytest
 
 from autonode_core.contracts import Method
 from autonode_core.errors import ContractError
 from autonode_core.evaluation import grade_all
-from autonode_core.models import Decoding, ModelManifest, run_cases
+from autonode_core.models import Decoding, ModelManifest, opening_messages, run_cases
 from autonode_core.models.local import read_calls
 from autonode_core.progress import Progress, WillNotFinish, watching
 from autonode_core.training import (
     JOBS,
+    Demonstration,
     Lesson,
     ReinforcementJob,
     TokenDistillationJob,
@@ -152,7 +154,7 @@ def test_a_small_model_learns_and_works_without_a_gpu(ledger, policy, tmp_path: 
     helpers = [InProcess(tmp_path / "new", trained) for _ in range(2)]
 
     def practise(stop_after: int | None = None) -> dict[str, Any]:
-        about = HELPDESK.spec(), HELPDESK.simulator(), HELPDESK.grader(), cases
+        about = HELPDESK.spec(), HELPDESK.simulator(), HELPDESK.reward(), cases
         place = tmp_path / "practice"
         return reinforce(
             practice,
@@ -249,7 +251,7 @@ def test_every_method_trains_through_the_same_door(ledger, policy, tmp_path: Pat
     texts = [json.dumps(vars(d)) for d in demos] + list(notes.values())
     manifest = make_tiny_model(tmp_path / "base", texts)
     start = manifest, tmp_path / "base"
-    work = HELPDESK.spec(), HELPDESK.simulator(), HELPDESK.grader()
+    work = HELPDESK.spec(), HELPDESK.simulator(), HELPDESK.reward()
     lessons = {
         Method.SFT: Lesson(demos),
         Method.DISTILLATION: Lesson(demos),
@@ -290,3 +292,59 @@ def test_every_method_trains_through_the_same_door(ledger, policy, tmp_path: Pat
         Method.DISTILLATION, job, Lesson(demos), (then, trained / "model"), work, tmp_path / "two"
     )
     assert last.derived_from == then.digest()
+
+
+def test_a_small_model_practises_for_the_points_of_a_rubric(tmp_path: Path) -> None:
+    """It knows a full and a poor answer to each task, and practice makes it prefer the full one."""
+    pytest.importorskip("trl")
+    from autonode_testbench.tiny import make_tiny_model
+
+    cases = [memos.memo(1, 1), memos.memo(1, 8)]
+    task = memos.SPEC.public_view()
+    shown = [
+        Demonstration(
+            [*opening_messages(task, case.inputs), {"role": "assistant", "content": f}], []
+        )
+        for case in cases
+        if case.rubric is not None
+        for f in (case.rubric.reference, "I do not know.")
+    ]
+    manifest = make_tiny_model(tmp_path / "base", [json.dumps(vars(one)) for one in shown])
+    grader = memos.proven(memos.Reader("second"))
+    work = memos.SPEC, memos.SIMULATOR, grader
+    first = TrainingJob(
+        base=manifest.digest(),
+        dataset_id="local",
+        epochs=100,
+        batch_size=1,
+        learning_rate=5e-3,
+        lora_rank=32,
+        lora_alpha=64,
+        save_every=1000,
+    )
+    base = manifest, tmp_path / "base"
+    _, taught = teach(Method.SFT, first, Lesson(shown), base, work, tmp_path / "taught")
+    start = taught, tmp_path / "taught" / "model"
+    job = ReinforcementJob(
+        base=taught.digest(),
+        dataset_id="local",
+        steps=20,
+        attempts=8,
+        cases_per_step=1,
+        batch_size=8,
+        max_reply_tokens=60,
+        warmup_steps=0,
+        learning_rate=2e-3,
+    )
+    helpers = [InProcess(start[1], taught)]
+    lesson = Lesson(cases=cases)
+    metrics, _ = teach(Method.REINFORCEMENT, job, lesson, start, work, tmp_path / "new", helpers)
+    assert metrics["steps"] == 20 and metrics["stopped"] is None
+    [path] = (tmp_path / "new").rglob("marks.jsonl")
+    marks = [json.loads(line) for line in path.read_text().splitlines()]
+    assert len(marks) == 160 and all(len(mark["findings"]) >= 4 for mark in marks)
+    # The trainer was paid exactly the rubric's points.
+    paid = [mark["reward"] for mark in marks]
+    assert paid == [-1 if mark["errors"] else mark["points"] for mark in marks]
+    print("points at first and at last:", sum(paid[:48]) / 48, sum(paid[-48:]) / 48)
+    assert sum(paid[-48:]) > sum(paid[:48])

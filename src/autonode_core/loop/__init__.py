@@ -1,6 +1,6 @@
 from autonode_core.loop.deployment import UNTRAINED, Deployment, Plan
 from autonode_core.loop.door import Door
-from autonode_core.loop.evidence import AFTER, BEFORE, Lived, note_from, relive
+from autonode_core.loop.evidence import AFTER, BEFORE, NO_RUBRIC, Lived, note_from, relive
 from autonode_core.loop.examples import Examples, record_examples
 from autonode_core.loop.exams import CaseSets, Exams, Seen
 from autonode_core.loop.intake import Intake
@@ -21,6 +21,7 @@ __all__ = [
     "AFTER",
     "BEFORE",
     "LOOP",
+    "NO_RUBRIC",
     "UNTRAINED",
     "Asked",
     "CaseSets",

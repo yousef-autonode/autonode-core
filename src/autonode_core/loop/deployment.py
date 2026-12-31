@@ -38,8 +38,10 @@ from autonode_core.contracts import (
     Task,
 )
 from autonode_core.contracts.base import digest_of, utc_now
+from autonode_core.contracts.rubric import SERIOUS_ERROR
 from autonode_core.data import Affected, affected_by, learned_from, near_key
 from autonode_core.environments import Case, Receipt
+from autonode_core.errors import ContractError
 from autonode_core.evaluation import CaseScore, grade_all
 from autonode_core.loop.evidence import Lived, relive
 from autonode_core.loop.exams import (
@@ -132,6 +134,8 @@ class Deployment:
         self.folder, self.platform, self.work, self.workflow = folder, platform, work, workflow
         self.name = name or work
         self.access, self.acceptance, self.plan = access, acceptance, plan
+        if workflow.by_rubric and SERIOUS_ERROR not in acceptance.unacceptable_errors:
+            raise ContractError("no_limit", f"the pass marks do not mention {SERIOUS_ERROR}")
         self.base, self.environment = base, environment
         self.now, self.wait = now, wait or pause(5)
         self.ledger = ledger or Ledger(folder / f"{self.name}.sqlite")
@@ -190,7 +194,7 @@ class Deployment:
             scope_id=self.spec.scope_id,
             model=model,
             task_spec_digest=self.spec.digest(),
-            decoding=Decoding(),
+            decoding=Decoding(max_tokens=self.workflow.reply_tokens),
             environment=self.environment,
             evaluation_id=evaluation_id,
         )
@@ -503,9 +507,10 @@ class Deployment:
         """Turn the reserved live requests into a test, once there are enough of them.
 
         Not while failures wait for a correction. A test without them holds only what the model in
-        use can do already, so that no other could show a gain.
+        use can do already, so that no other could show a gain. Work with rubrics is only written
+        down for some requests, mostly failed ones, so a person has to put its tests together.
         """
-        if self.awaiting_correction():
+        if self.workflow.by_rubric or self.awaiting_correction():
             return None
         used = self.exams.kept(self.workflow).requests | self.learned().requests
         known = self.learned().and_also(

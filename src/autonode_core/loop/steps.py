@@ -51,6 +51,8 @@ from autonode_core.models import Decoding, Generation, ModelManifest, opening_me
 from autonode_core.models.engine import Message
 from autonode_core.policy import Use
 from autonode_core.release import Bundle, Rollout, RolloutPolicy, Shadow, ShadowPolicy, quarantined
+from autonode_core.rubrics import require_trusted
+from autonode_core.rubrics.scoring import PROGRAM
 from autonode_core.selection import (
     Cause,
     CorrectionEvidence,
@@ -96,6 +98,10 @@ TRAINING_SHARE = 0.85
 MAXIMUM_DISAGREEMENT = 0.05
 MAXIMUM_LENIENCE = 0.01
 MAXIMUM_MISMATCH = 0.02
+# The same for judges that mark by a rubric, counted in criteria. Two people differ on about one in
+# fourteen.
+MAXIMUM_CRITERIA_APART = 0.1
+MAXIMUM_CRITERIA_LENIENT = 0.05
 NOTHING = "none"
 
 # One for each method and a sequence, all with the methods' own settings. A method with more
@@ -181,6 +187,10 @@ class Steps:
     def curate(self, key: str, frozen: Frozen) -> Curated:
         """Worked requests: the live ones up to the cutoff, and the workflow's own supply."""
         there, workflow = self.deployment, self._workflow
+        # Every method learns only from what the training judge lets through, so nothing starts with
+        # one that nobody has checked. Without a proven test the cost would be in vain.
+        require_trusted(workflow.reward, "training")
+        require_trusted(workflow.grader, "testing")
         denied = [name for name in self._shown() if not there.access.allows(name, Use.TRAIN)]
         if denied:
             raise PolicyViolation("missing_permission", f"training may not use {', '.join(denied)}")
@@ -192,6 +202,9 @@ class Steps:
         }
         found = [one.worked for one in lived if one.worked is not None]
         found += workflow.practice(self.plan.practice)
+        by_model = [one for one in found if one.case.rubric and one.case.rubric.drafted_by]
+        about["rubrics_written_by_a_model"] = len(by_model)
+        found = [one for one in found if one not in by_model]
         kept, unique = there.exams.kept(workflow), {}
         for worked in reversed(found):
             if self._free(worked, kept):
@@ -484,9 +497,11 @@ class Steps:
             for score, (one, _) in zip(first, settled, strict=True)
         )
         return EnvironmentEvidence(
-            reproduces_recordings=bool(recordings)
+            # Without tools there is nothing that could answer differently.
+            reproduces_recordings=(bool(recordings) or not workflow.spec.tools)
             and broken <= MAXIMUM_MISMATCH * (broken + len(recordings)),
-            grader_reliable=bool(settled)
+            # A judge that marks by a rubric was checked against people before.
+            grader_reliable=(bool(settled) or workflow.by_rubric)
             and first == again
             and differ <= MAXIMUM_DISAGREEMENT * len(settled)
             and _agree(judged) is None,
@@ -497,11 +512,12 @@ class Steps:
 
     def asked(self, model: str, cases: Sequence[Case], retry: bool = True, **told: Any) -> Asked:
         """The first try is the model's best guess. With retry, failed cases are tried again."""
-        again = [Decoding(temperature=0.7, seed=seed) for seed in (1, 2)] if retry else []
+        first = Decoding(max_tokens=self._workflow.reply_tokens)
+        again = [first.model_copy(update={"temperature": 0.7, "seed": seed}) for seed in (1, 2)]
         return Asked(
             work=self.deployment.work,
             model=model,
-            decodings=(Decoding(), *again),
+            decodings=(first, *again) if retry else (first,),
             cases=tuple(cases),
             **told,
         )
@@ -607,13 +623,20 @@ class Steps:
             new, receipts, slowest = there.measured(new_name, {name: asked}, permit)
             judged += zip(new, grade_all(workflow.reward, receipts), strict=True)
             together = there.exams.together(holdout, name, workflow)
-            comparison = compare(old, new, there.acceptance.confidence, family_of=_lookup(together))
+            comparison = compare(
+                old,
+                new,
+                there.acceptance.confidence,
+                family_of=_lookup(together),
+            )
             verdict = judge(there.acceptance, comparison, slowest, retention)
             reasons += [f"{name}: {reason}" for reason in verdict.reasons]
             gains.append(comparison.gain)
             cases += comparison.cases
         reasons += [f"lost what {name} could do" for name, still in kept.items() if not still]
         uncertain = _agree(judged)
+        if problems := getattr(workflow.grader, "problems", ()):
+            uncertain = f"the judge of the test is not proven: {problems[0]}"
         curator, evaluator = there.session("curator"), there.session("evaluator")
         snapshot = curator.take_snapshot([], LOOP)
         about: dict[str, Any] = {"scope_id": there.spec.scope_id, "provenance": LOOP}
@@ -820,6 +843,7 @@ class _Trainer:
             if stage is Method.REINFORCEMENT:
                 steps = max(1, round(effort * there.plan.reinforcement_steps))
                 settings = {"steps": steps, **settings}
+            settings = {**self._room(stage), **settings}
             job = JOBS[stage](
                 base=manifest.digest(),
                 dataset_id=dataset_id,
@@ -838,6 +862,21 @@ class _Trainer:
         except JobFailed as failed:
             raise TrialFailed(f"measuring failed: {failed.message}", spent) from failed
         return TrialResult(manifest.digest(), scores, slowest, spent)
+
+    def _room(self, method: Method) -> dict[str, Any]:
+        """Longer work than usual needs longer limits, and then fewer attempts at a time."""
+        workflow = self._there.workflow
+        usual = workflow.prompt_tokens <= 4096 and workflow.reply_tokens <= 512
+        if usual:
+            return {}
+        if method is Method.REINFORCEMENT:
+            return {
+                "max_tokens": workflow.prompt_tokens,
+                "max_reply_tokens": workflow.reply_tokens,
+                "max_attempt_tokens": max(3000, workflow.reply_tokens),
+                "batch_size": 1,
+            }
+        return {"max_tokens": workflow.context, "batch_size": 1}
 
     def _lesson(
         self, method: Method, model: str, effort: float, spent: float
@@ -925,12 +964,36 @@ def _good(score: CaseScore) -> bool:
 def _agree(judged: Sequence[tuple[CaseScore, CaseScore]]) -> str | None:
     """Why the judge of the tests and the judge of the training cannot both be right. A training
     judge that lets more pass would teach a model to please it."""
+    if judged and judged[0][0].findings:
+        return _agree_on_criteria(judged)
     lenient = sum(_good(reward) and not _good(score) for score, reward in judged)
     differ = sum(_good(reward) != _good(score) for score, reward in judged)
     if lenient > MAXIMUM_LENIENCE * len(judged):
         return f"the training judge passed {lenient} of {len(judged)} attempts that fail the test"
     if differ > MAXIMUM_DISAGREEMENT * len(judged):
         return f"the two judges differ on {differ} of {len(judged)} attempts"
+    return None
+
+
+def _agree_on_criteria(judged: Sequence[tuple[CaseScore, CaseScore]]) -> str | None:
+    """One criterion can turn a whole answer, so whole answers would differ far more often."""
+    pairs = [
+        (mine.met, other.met)
+        for score, reward in judged
+        for mine, other in zip(score.findings, reward.findings, strict=True)
+        # A program finds the same for both.
+        if (mine.by, other.by) != (PROGRAM, PROGRAM)
+    ]
+    lenient = [
+        (score, reward)
+        for score, reward in judged
+        if reward.success and (score.errors or (not score.success and score.doubt < 1))
+    ]
+    differ = sum(mine is not other for mine, other in pairs)
+    if len(lenient) > MAXIMUM_CRITERIA_LENIENT * len(judged):
+        return f"the training judge passed {len(lenient)} of {len(judged)} failing answers"
+    if differ > MAXIMUM_CRITERIA_APART * len(pairs):
+        return f"the two judges differ on {differ} of {len(pairs)} criteria"
     return None
 
 

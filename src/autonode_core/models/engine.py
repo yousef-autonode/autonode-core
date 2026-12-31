@@ -85,11 +85,12 @@ class ChatServer:
     def _body(
         self, messages: list[Message], tools: list[dict[str, Any]], decoding: Decoding
     ) -> dict[str, Any]:
+        # Some servers refuse an empty list.
+        offered = {"tools": tools, "parallel_tool_calls": False} if tools else {}
         return {
             "model": self._model,
             "messages": messages,
-            "tools": tools,
-            "parallel_tool_calls": False,
+            **offered,
             "temperature": decoding.temperature,
             "max_tokens": decoding.max_tokens,
             "seed": decoding.seed,

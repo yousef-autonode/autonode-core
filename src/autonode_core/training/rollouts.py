@@ -3,10 +3,12 @@
 They run through the same runner, agent and grader as every other attempt.
 """
 
+import json
 import threading
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from autonode_core.environments import AttemptStatus, Case, Limits, Receipt, Simulator, run_attempt
@@ -21,6 +23,10 @@ from autonode_core.workflows import TaskSpec
 Sample = Callable[[list[list[int]]], list[tuple[list[int], list[float]]]]
 # What the model wrote, to the text and tool calls the server would have reported.
 Parse = Callable[[str, list[dict[str, Any]]], tuple[str, list[tuple[str, str]]]]
+
+
+# More open points than this, and an answer has no reward.
+MAXIMUM_DOUBT = 0.2
 
 
 @dataclass(frozen=True)
@@ -202,12 +208,53 @@ def outcome_reward(score: CaseScore) -> float:
     return 1.0 if score.success else 0.0
 
 
+def rubric_reward(score: CaseScore) -> float | None:
+    """The points earned, or None for an answer that the judges cannot settle."""
+    if score.points is None:
+        raise ContractError("no_points", f"{score.case_id} was not marked by a rubric")
+    if score.errors:
+        return -1.0
+    return None if score.doubt > MAXIMUM_DOUBT else score.points
+
+
+def without_open(rollouts: Sequence[Rollout], rewards: Sequence[float | None]) -> list[float]:
+    """An attempt without a reward gets the average of the others at its case. It is then neither
+    better nor worse than expected, so nothing is learned from it."""
+    known: dict[str, list[float]] = {}
+    for rollout, reward in zip(rollouts, rewards, strict=True):
+        if reward is not None:
+            known.setdefault(rollout.receipt.case_id, []).append(reward)
+    averages = {case: sum(found) / len(found) for case, found in known.items()}
+    return [
+        averages.get(rollout.receipt.case_id, 0.0) if reward is None else reward
+        for rollout, reward in zip(rollouts, rewards, strict=True)
+    ]
+
+
+def note_marks(
+    path: Path, step: int, rollouts: Sequence[Rollout], rewards: Sequence[float]
+) -> None:
+    """Adds one line for each attempt: its reward, and what every criterion added or took away.
+    A step that is done again after a crash replaces what was noted for it and later ones."""
+    kept = []
+    if path.exists():
+        # The last line may be cut off.
+        lines = path.read_text(encoding="utf-8").split("\n")[:-1]
+        kept = [line for line in lines if json.loads(line)["step"] < step]
+    for rollout, reward in zip(rollouts, rewards, strict=True):
+        about = {"step": step, "reward": reward, **rollout.score.model_dump(mode="json")}
+        kept.append(json.dumps(about, ensure_ascii=False))
+    path.write_text("".join(f"{line}\n" for line in kept), encoding="utf-8")
+
+
 @dataclass
 class RewardWatch:
     """Stops training when verified results get worse, whatever the reward says."""
 
     window: int = 10
     max_drop: float = 0.1
+    # How many times as long replies may get. Judges tend to like long answers.
+    max_growth: float | None = None
     history: list[dict[str, float]] = field(default_factory=list)
 
     def add(self, rollouts: Sequence[Rollout], rewards: Sequence[float]) -> dict[str, float]:
@@ -224,6 +271,7 @@ class RewardWatch:
             "groups_without_signal": sum(len(v) == 1 for v in by_case.values()) / len(by_case),
             "reply_tokens": sum(sum(r.written) for r in rollouts) / count,
             "rewritten_turns": sum(r.rewritten_turns for r in rollouts) / count,
+            "doubt": sum(r.score.doubt for r in rollouts) / count,
         }
         self.history.append(latest)
         self._check()
@@ -246,6 +294,9 @@ class RewardWatch:
             )
             if drop > self.max_drop
         ]
+        grown = last["reply_tokens"] / max(first["reply_tokens"], 1)
+        if self.max_growth is not None and grown > self.max_growth:
+            worse.append("reply_tokens")
         if worse:
             how = ", ".join(f"{name} {first[name]:.2f} to {last[name]:.2f}" for name in worse)
             raise ContractError(

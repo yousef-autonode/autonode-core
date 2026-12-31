@@ -238,7 +238,7 @@ def test_a_worker_makes_and_measures_attempts(job: Any, monkeypatch: pytest.Monk
 
     served = []
 
-    def serve(folder: Any, manifest: Any, **_: Any) -> Any:
+    def serve(folder: Any, manifest: Any, longest: int = 8192, **_: Any) -> Any:
         served.append(manifest)
         return nullcontext(ScriptedModel(skilled))
 

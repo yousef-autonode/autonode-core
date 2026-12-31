@@ -18,17 +18,24 @@ from autonode_core.evaluation import CaseScore, Grader
 from autonode_core.models.agent import opening_messages
 from autonode_core.models.manifest import ModelManifest, load_weights
 from autonode_core.models.vllm import tool_call_parser
+from autonode_core.rubrics import require_trusted
 from autonode_core.training.rollouts import (
     Codec,
     RewardWatch,
     Rollout,
     collect,
+    note_marks,
     outcome_reward,
     require_fresh,
+    rubric_reward,
+    without_open,
 )
 from autonode_core.training.sft import TrainingJob, adapter_config, renderer, time_limit
 from autonode_core.training.workers import Worker, Workers, require_parity
 from autonode_core.workflows import TaskSpec
+
+# With points for content, replies this many times as long are padding.
+MAX_GROWTH = 2.0
 
 
 class ReinforcementJob(TrainingJob):
@@ -56,12 +63,15 @@ def reinforce(
     grader: Grader,
     cases: Sequence[Case],
     output: Path,
-    reward: Callable[[CaseScore], float] = outcome_reward,
+    reward: Callable[[CaseScore], float | None] | None = None,
     watch: RewardWatch | None = None,
     workers: Sequence[Worker] = (),
     stop_after: int | None = None,
 ) -> dict[str, Any]:
     """Continues from the newest checkpoint in output if there is one.
+
+    grader has to be the training judge, never the one that judges tests and releases. Without a
+    reward of its own, work with rubrics is paid by points and other work by its outcome.
 
     With workers, they make the attempts and this machine only trains. stop_after ends the run
     early, as losing the machine would.
@@ -77,7 +87,13 @@ def reinforce(
     rows = job.cases_per_step * job.attempts
     if rows % job.batch_size:
         raise ContractError("uneven_batches", f"{rows} attempts do not split by {job.batch_size}")
-    watch = watch or RewardWatch()
+    by_rubric = any(case.rubric for case in cases)
+    if by_rubric:
+        require_trusted(grader, "training")
+        if drafted := [c.case_id for c in cases if c.rubric is None or c.rubric.drafted_by]:
+            raise ContractError("untrainable_rubric", f"none, or a model wrote it: {drafted[0]}")
+    pay = reward or (rubric_reward if by_rubric else outcome_reward)
+    watch = watch or RewardWatch(max_growth=MAX_GROWTH if by_rubric else None)
     tokenizer = AutoTokenizer.from_pretrained(folder)
     codec = Codec(
         render=renderer(tokenizer),
@@ -129,7 +145,9 @@ def reinforce(
             theirs, ours = _both_scores(trainer, rollouts[: job.batch_size])
             differences.append(require_parity(theirs, ours))
             print(f"workers differ by {differences[0]:.4f} per token", flush=True)
-        rewards = [reward(rollout.score) for rollout in rollouts]
+        rewards = without_open(rollouts, [pay(rollout.score) for rollout in rollouts])
+        if by_rubric:
+            note_marks(output / "marks.jsonl", now, rollouts, rewards)
         latest = watch.add(rollouts, rewards)
         notes.write_text(json.dumps(watch.history))
         print(f"step {now}", {k: round(v, 3) for k, v in latest.items()}, flush=True)

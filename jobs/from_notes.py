@@ -65,7 +65,7 @@ def attempt(count: int, bench: str, start: str | None) -> tuple[list[str], list[
     with serve(folder, manifest) as engine:
 
         def solve(some: Any) -> Any:
-            spec, simulator, grader = family.spec(), family.simulator(), family.grader()
+            spec, simulator, grader = family.spec(), family.simulator(), family.reward()
             told = Corrected(engine, notes)
             return teacher_attempts(spec, simulator, grader, some, told, rounds)
 

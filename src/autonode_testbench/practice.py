@@ -64,7 +64,7 @@ def make_demonstrations(
         taken = list(expert_answers(family, chosen))
     else:
         taken = [(case, attempts[case.case_id]) for case in chosen if case.case_id in attempts]
-    work = family.spec(), family.simulator(), family.grader()
+    work = family.spec(), family.simulator(), family.reward()
     made = record_examples(ledger, policy, rows, work, family.duplicate_on, taken, provenance, tag)
     if len(taken) < len(chosen):
         made.rejected["not_attempted"] += len(chosen) - len(taken)

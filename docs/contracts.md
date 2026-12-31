@@ -112,6 +112,19 @@ Event version 1 exists only to prove this mechanism. No system ever produced it.
   what is tried first.
 - `assess` compares the selector with simpler rules, but that needs several workflows.
 
+## Work judged by a rubric
+
+Some work ends in written text, not in changed systems. `autonode_core.rubrics` marks it with points, and the same points are the reward in reinforcement learning.
+
+- A `Rubric` belongs to one case. A criterion is a `must`, `supporting` (points), `penalty` (negative points) or a `serious` error. Missing a must caps the points at 30%, and a serious error takes them all. The share of points that counts as a pass is a setting (`ScoringRule`).
+- People write the rubrics, the reference answers and the marks. `drafted_by` names a model that drafted one, and such a rubric is not used for training. `rubrics/tasks.py` reads them from one folder for each task.
+- Figures and fixed words are checked by a program. A `Judge` answers the other criteria, one question for each, with yes, no or unsure. An unsure answer earns nothing and is never a serious error. Only open-weight models may judge. The training and the release need judges of different model families.
+- No judge is trusted before `check_judge` has compared it with marks that people made without seeing the judge's. `JudgeCheck.agreement` is how often the two agree. A second person may mark a part, which shows whether the rubrics are clear. `JudgePolicy` holds the limits, which are starting values.
+- In reinforcement learning (`train_reinforce`), a case with a rubric pays its share of points, or -1 for a serious error. An attempt with more than a fifth of its points undecided is left out. Training stops if replies grow to more than twice their first length, since longer text can please a judge without being better.
+- Every score keeps, for each criterion, whether it was met, why, who decided, and the points it added or took away. Training writes them for every attempt to `marks.jsonl` next to the model.
+
+How a release compares points, which method suits a task, and which work to begin with are not decided, so none of it is here: a release still counts passes. No judge model has been chosen or run on a GPU. `tests/test_local_path.py` runs the whole path with a tiny model on an ordinary computer.
+
 ## Training on several machines
 
 - `reinforce(..., workers=...)` leaves the practice attempts to other machines. The trainer sends them

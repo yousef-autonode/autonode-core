@@ -5,7 +5,7 @@ Everything else in this folder is the same for every workflow.
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, TypeGuard
 
 from pydantic import JsonValue
 
@@ -15,6 +15,7 @@ from autonode_core.environments.runner import Step
 from autonode_core.environments.simulator import State
 from autonode_core.errors import ContractError
 from autonode_core.evaluation import Grader
+from autonode_core.rubrics import RubricGrader
 from autonode_core.selection import Repair
 from autonode_core.workflows import TaskSpec
 
@@ -51,6 +52,10 @@ Describe = Callable[[Mapping[str, JsonValue], State, State], tuple[str, tuple[st
 Withhold = Callable[[Mapping[str, JsonValue], State, Sequence[Step]], State | None]
 
 
+def _by_rubric(grader: Grader) -> TypeGuard[RubricGrader]:
+    return isinstance(grader, RubricGrader)
+
+
 def _by_family(case: Case) -> str:
     return case.family
 
@@ -82,10 +87,28 @@ class Workflow:
     teacher_advice: str = ""
     # More worked requests, besides the live ones. Fewer may come back than asked for.
     practice: Callable[[int], Sequence[Worked]] = field(default=_no_practice)
+    # The longest reply, and the longest request with everything around it, in tokens.
+    reply_tokens: int = 512
+    prompt_tokens: int = 4096
 
     def __post_init__(self) -> None:
         if self.grader.version == self.reward.version:
             raise ContractError("one_judge", "training and testing need separate graders")
+        judges = [g.judge.families for g in (self.grader, self.reward) if _by_rubric(g)]
+        if len(judges) == 1:
+            raise ContractError("one_rubric", "both judges must mark by the rubric, or neither")
+        if judges and judges[0] & judges[1]:
+            # Models of one family are fooled by the same answers.
+            raise ContractError("one_judge", "training and testing need judges of other families")
+
+    @property
+    def by_rubric(self) -> bool:
+        return _by_rubric(self.grader)
+
+    @property
+    def context(self) -> int:
+        """What a server or a trainer has to make room for."""
+        return max(8192, self.prompt_tokens + self.reply_tokens)
 
     def request_of(self, case: Case) -> tuple[str, ...]:
         """Equal for two cases that ask the same."""
