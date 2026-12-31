@@ -269,7 +269,12 @@ def two_opinions(desk: Desk) -> None:
         given = desk.by_expert(case, receipt)
         # The second expert would have left the request alone and only closed it.
         other = given.model_copy(
-            update={"record_id": f"{given.record_id}-2", "author": "expert_2", "steps": ()}
+            update={
+                "record_id": f"{given.record_id}-2",
+                "author": "expert_2",
+                "steps": (),
+                "no_change": True,
+            }
         )
         desk.session("reader").append(other)
         return given

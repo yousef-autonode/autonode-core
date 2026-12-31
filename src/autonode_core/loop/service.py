@@ -12,6 +12,7 @@ from autonode_core.contracts.base import Contract
 from autonode_core.data import near_key
 from autonode_core.errors import AutoNodeError, ConflictError, PolicyViolation
 from autonode_core.loop.deployment import Deployment
+from autonode_core.loop.evidence import INCOMPLETE
 from autonode_core.loop.steps import Steps
 
 _LOG = logging.getLogger(__name__)
@@ -114,6 +115,14 @@ class Service:
                 "corrections",
                 "no new test can be made from live requests until an expert has corrected the"
                 " failed ones that are kept for it",
+            )
+        unclear = [one.task.record_id for one in there.lived() if one.skipped == INCOMPLETE]
+        if unclear:
+            more = f" and {len(unclear) - 5} more" if len(unclear) > 5 else ""
+            self.notice(
+                "unclear_corrections",
+                f"the corrections of {', '.join(unclear[:5])}{more} give no steps that change"
+                " anything. Ask the expert for the steps, or to confirm that nothing should change",
             )
         if (made := there.make_exam()) is not None:
             self.notice("exams", f"made the test {made} from live requests", needs_a_person=False)

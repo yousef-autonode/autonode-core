@@ -143,11 +143,16 @@ class Deployment:
         # Held while deciding which bundle is in use, so that two do not go back at once.
         self._releasing = threading.RLock()
         self._bundles = folder / f"{self.name}-bundles.json"
-        self.original = self.keep(self.bundle(base, None)).digest()
+        # What was in use when this deployment began. Every release leads back to it, so it stays
+        # the same when the base model or the software is another one later.
+        self.original = self._first_bundle() or self.keep(self.bundle(base, None)).digest()
         self._models = folder / "models.json"
         if not self._models.exists():
             self._models.write_text("{}")
             self.know(UNTRAINED, base)
+        elif base.digest() not in json.loads(self._models.read_text()):
+            # Earlier models still come from the earlier base, which keeps its name.
+            self.know(f"{UNTRAINED}-{base.digest()[7:19]}", base)
         self._engines: dict[str, Engine] = {}
         self._deciding = threading.Lock()
         self._current: str | None = None
@@ -200,6 +205,15 @@ class Deployment:
                 unfinished.write_text(json.dumps(known))
                 unfinished.replace(self._bundles)
         return bundle
+
+    def _first_bundle(self) -> str | None:
+        known = json.loads(self._bundles.read_text()) if self._bundles.exists() else {}
+        return next((name for name, one in known.items() if one["evaluation_id"] is None), None)
+
+    @property
+    def base_name(self) -> str:
+        """The name of the untrained model that training starts from. The platform must know it."""
+        return self.model(self.base.digest())[0]
 
     def find_bundle(self, digest: str) -> Bundle:
         return next(bundle for bundle in self.bundles() if bundle.digest() == digest)
@@ -394,6 +408,7 @@ class Deployment:
             "acceptance": self.acceptance.digest(),
             "task": self.spec.digest(),
             "trials": self.plan.trials.digest(),
+            "base": self.base.digest(),
         }
 
     def freeze(self, trigger: str) -> Frozen:

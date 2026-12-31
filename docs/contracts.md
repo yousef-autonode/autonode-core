@@ -167,6 +167,9 @@ Event version 1 exists only to prove this mechanism. No system ever produced it.
   it. A candidate that already learned from it is not released, and a release under way goes back. If
   the model in use learned from it, `loop.Service` tells a person, and the model stays until they
   decide. Agree with each customer what should happen then.
+- An expert's words alone do not say what the systems should hold in the end. A correction whose steps
+  change nothing is neither learned from nor put in a test until the expert gives the steps, or
+  confirms with `no_change` that nothing should change. A person is told.
 - Two experts who disagree make a policy conflict, for a person to settle.
 - A few of all kinds of request (`reserved_share`) are never learned from, and never used for a
   diagnosis or for advice. When there are enough of
@@ -181,7 +184,10 @@ Event version 1 exists only to prove this mechanism. No system ever produced it.
   that fail the test, reinforcement learning is left out, and a candidate is not released.
 - A preparation job that breaks costs only the methods that need its answer.
 - Every cycle trains from the base model on everything learned so far. A release first answers copies
-  of live requests, and must keep what earlier releases could do.
+  of live requests, and must keep what earlier releases could do, in every validation set by itself.
+- A deployment can be started again with another base model or other software. The model in use and the
+  release history stay, and the next training starts from the new base, which the platform must know as
+  `Deployment.base_name`. Nothing moves to the new base by itself: `migration` only compares.
 - A person who can write to the ledger as an expert can teach the model. Give that identity out with
   care.
 - The router's log and the model names are files next to the ledger. One process serves a workflow.

@@ -205,6 +205,7 @@ class Desk(Deployment):
             ),
             message=done.final_message or "",
             note=family.correction(case),
+            no_change=done.final_state == case.initial_state,
         )
 
 

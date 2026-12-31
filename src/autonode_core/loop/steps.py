@@ -8,6 +8,7 @@ import random
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -40,7 +41,7 @@ from autonode_core.contracts.base import digest_of
 from autonode_core.environments import Case, Receipt
 from autonode_core.errors import ContractError, PolicyViolation
 from autonode_core.evaluation import CaseScore, compare, grade_all, judge, retained
-from autonode_core.loop.deployment import UNTRAINED, Deployment
+from autonode_core.loop.deployment import Deployment
 from autonode_core.loop.evidence import Lived
 from autonode_core.loop.examples import record_examples
 from autonode_core.loop.exams import Seen, group_mark, request_mark
@@ -453,7 +454,7 @@ class Steps:
             teacher = TeacherEvidence(
                 fields=shown, proven_gain=proven or 0.0, available=proven is not None
             )
-        helped = gain(self.with_notes(UNTRAINED, worked, retry=False))
+        helped = gain(self.with_notes(there.base_name, worked, retry=False))
         supervision = Supervision(
             demonstrations=len(material.answers),
             minimum_demonstrations=self.plan.minimum_examples,
@@ -655,18 +656,35 @@ class Steps:
 
     def _kept(self, candidate: str) -> dict[str, bool]:
         """Compared with every model that was ever released, not only with the last one. Otherwise a
-        skill could fade a little each time."""
+        skill could fade a little each time. Each validation set is a skill of its own, so that a
+        loss in one is not hidden by the others."""
         there = self.deployment
         released = sorted(there.released())
         if not released:
             return {}
-        [(name, cases), *_] = there.exams.validation.sets.items()
-        limit = there.acceptance.maximum_slice_loss
-        new, *_ = there.measured(candidate, {name: cases}, self._permit)
+        sets, limit = there.exams.validation.sets, there.acceptance.maximum_slice_loss
+        together: dict[str, str] = {}
+        for name in sets:
+            together |= there.exams.together(there.exams.VALIDATION, name, self._workflow)
+
+        def by_set(model: str) -> dict[str, list[CaseScore]]:
+            # The same job as in the selection, so this measures nothing twice.
+            scores, *_ = there.measured(model, sets, self._permit)
+            waiting = iter(scores)
+            return {name: list(islice(waiting, len(cases))) for name, cases in sets.items()}
+
+        new = by_set(candidate)
         skills = {
-            old: (there.measured(old, {name: cases}, self._permit)[0], new) for old in released
+            f"{old} ({name})": (scores, new[name])
+            for old in released
+            for name, scores in by_set(old).items()
         }
-        return retained(skills, 0.02 if limit is None else limit, there.acceptance.confidence)
+        return retained(
+            skills,
+            0.02 if limit is None else limit,
+            there.acceptance.confidence,
+            family_of=_lookup(together),
+        )
 
     # Releasing
 
@@ -791,7 +809,7 @@ class _Trainer:
 
     def run(self, recipe: Recipe, effort: float, seed: int, compute: float) -> TrialResult:
         there, spent = self._there, 0.0
-        model, manifest = UNTRAINED, there.base
+        model, manifest = there.base_name, there.base
         for number, stage in enumerate(recipe.stages, 1):
             dataset_id, lesson, seconds = self._lesson(stage, model, effort, spent)
             # Making the examples is part of what the method costs.

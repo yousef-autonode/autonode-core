@@ -1,6 +1,6 @@
 """Does a candidate still do what earlier models could?"""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 
 from autonode_core.errors import ContractError
 from autonode_core.evaluation.compare import compare
@@ -11,6 +11,7 @@ def retained(
     skills: Mapping[str, tuple[Sequence[CaseScore], Sequence[CaseScore]]],
     maximum_loss: float,
     confidence: float,
+    family_of: Callable[[CaseScore], str] = lambda score: score.family,
 ) -> dict[str, bool]:
     """For each older skill, the reference model's scores and the candidate's on the same cases.
 
@@ -22,6 +23,6 @@ def retained(
         raise ContractError("invalid_limit", "maximum_loss is a share of the cases")
     kept = {}
     for name, (reference, candidate) in skills.items():
-        found = compare(reference, candidate, confidence)
+        found = compare(reference, candidate, confidence, family_of=family_of)
         kept[name] = found.interval[0] >= -maximum_loss and not found.new_errors
     return kept

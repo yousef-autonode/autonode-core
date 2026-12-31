@@ -182,6 +182,9 @@ class Correction(Record):
     note: str = ""
     # Set when the fault lies outside the model, such as tool_failure or policy_conflict.
     cause: Name | None = None
+    # The expert confirms that nothing in the systems should have been changed. Without it, a
+    # correction whose steps change nothing counts as not yet complete.
+    no_change: bool = False
 
     @model_validator(mode="after")
     def _says_something(self) -> Self:
