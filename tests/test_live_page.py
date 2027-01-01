@@ -60,6 +60,16 @@ const ways = (then) => Object.fromEntries(data.ways(then).map(told));
 const then = at(1.5);
 const job = data.liveliest(data.ways(then)).job;
 const task = { before: '{"a": {"b": 1, "c": 2}}', right_end: '{"a": {"b": 3, "c": 2}}' };
+const short = { effort: 0.3, gain: 0.1, lower_bound: 0 };
+const full = { effort: 1, gain: 0.4, lower_bound: 0.35 };
+const small = [
+  [[short, full], "practice"], [[{ ...short, obstacles: ["worse"] }, full], "practice"],
+  [[short], null], [[{ effort: 0.3, gain: null, obstacles: ["it broke"] }], null],
+  [[{ ...full, obstacles: ["too slow"] }], null],
+  [[{ effort: 1, gain: -0.05, lower_bound: -0.12 }], null],
+  [[{ effort: 1, gain: 0.05, lower_bound: null }], null],
+  [[{ ...full, lower_bound: -0.01 }], null],
+];
 console.log(JSON.stringify({
   early: [data.shownStage(at(0.01)), data.stageOf(at(0.01), "curate").live ?? null],
   stage: data.shownStage(then), ending: then.ending, dollars: then.dollars,
@@ -68,6 +78,11 @@ console.log(JSON.stringify({
   records: data.records(task, { after: null }),
   long: data.records({ ...task, before: '{"a": ...' }, { after: null }),
   readable: [data.readable('{"id": 1, "message": "<b>hi</b>"}'), data.readable("plain")],
+  before: data.asOf(run, run.releases[0].began + 1).releases[0].known, after: run.releases[0].known,
+  ways: small.map(([trials, chosen]) => data.result(data.ways({ jobs: [], trials: trials.map(
+    (one) => ({ recipe: "practice", ended: 2, obstacles: [], ...one })), stages: [{ name: "select",
+    ended: 3, recipes: [{ name: "practice", parts: ["reinforcement"] }], chosen }] })[0])),
+  shares: [0.996, 0.004, 1, 0, 0.5].map(data.percent),
   plain: data.plain("critical errors in 0.011 of close_timeout cases"),
 }));
 """
@@ -89,7 +104,7 @@ def test_any_earlier_moment_shows_only_what_was_known_then(tmp_path: Path) -> No
     assert found["then"]["supervised_then_harder"] == "Waiting"
     assert "Chosen" not in "".join(found["then"].values())
     assert found["now"]["supervised_then_practice"].startswith("Chosen")
-    assert found["now"]["teacher"] == "Ruled out: serious errors in 1.1% of cases"
+    assert found["now"]["teacher"] == "Ruled out: too many serious errors"
     assert not any("Exam" in text for text in found["diary"])
     practice = found["practice"]
     assert len(practice["steps"]) == found["steps"] and practice["planned"] == 150
@@ -99,4 +114,16 @@ def test_any_earlier_moment_shows_only_what_was_known_then(tmp_path: Path) -> No
     assert (moved["was"], moved["is"], moved["should"], moved["wrong"]) == ("1", "1", "3", True)
     assert found["records"]["same"] == 1 and found["long"] is None
     assert found["readable"] == ["<b>hi</b>", "plain"]
+    assert found["before"] == 0 and found["after"] > 300
+    assert found["ways"] == [
+        "Chosen. 40 points better, at least 35",
+        "Chosen. 40 points better, at least 35",
+        "No full trial. In a short trial 10 points better, not proven",
+        "Ruled out: it broke",
+        "Ruled out: too slow",
+        "5 points worse",
+        "5 points better",
+        "40 points better, not proven",
+    ]
+    assert found["shares"] == [">99%", "<1%", "100%", "0%", "50%"]
     assert found["plain"] == "Serious errors in 1.1% of close timeout cases"

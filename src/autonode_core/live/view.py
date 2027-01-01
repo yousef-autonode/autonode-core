@@ -20,16 +20,21 @@ class View:
         # Sheets that nobody writes on any more.
         self._over: dict[str, Told] = {}
         self._latest: tuple[float, list[dict[str, Any]]] = (math.inf, [])
+        self._unreadable = 0
 
     def _sheets(self) -> list[Told]:
-        found = []
+        found, self._unreadable = [], 0
         for name in self._store.names():
             told = self._over.get(name)
             if told is None:
                 text = self._store.read(name)
                 if text is None:
                     continue
-                told = json.loads(text)
+                told = _read(text)
+                if told is None:
+                    # One that is broken must not hide the others.
+                    self._unreadable += 1
+                    continue
                 if told["ended"] is not None:
                     self._over[name] = told
             found.append(told)
@@ -62,8 +67,24 @@ class View:
             if told["kind"] == "run":
                 leaders.setdefault(told["about"]["cycle"], []).append(told)
         rest = [told for told in sheets if told["kind"] != "run"]
-        runs = [_run(led, rest, now) for led in leaders.values()]
+        unreadable = self._unreadable
+        runs = [{**_run(led, rest, now), "unreadable": unreadable} for led in leaders.values()]
         return sorted(runs, key=lambda run: -run["began"])
+
+
+_PARTS = {"kind", "name", "about", "started", "moved", "seen", "ended", "problem", "done"}
+_PARTS |= {"planned", "points", "answers", "lessons", "notes", "things"}
+
+
+def _read(text: str) -> Told | None:
+    try:
+        # Python writes NaN, which a browser cannot read.
+        told = json.loads(text, parse_constant=lambda _: None)
+    except ValueError:
+        return None
+    if not isinstance(told, dict) or not told.keys() >= _PARTS:
+        return None
+    return None if told["kind"] == "run" and "cycle" not in told["about"] else told
 
 
 def _run(led: list[Told], rest: Iterable[Told], now: float) -> dict[str, Any]:
@@ -75,11 +96,15 @@ def _run(led: list[Told], rest: Iterable[Told], now: float) -> dict[str, Any]:
     jobs = []
     for told in rest:
         # A model that serves live work belongs to no job, so the time has to tell.
-        beside = told["kind"] == "serving" and first["started"] <= told["started"] <= until
+        last_sign = told["ended"] or told["seen"]
+        beside = told["kind"] == "serving" and told["started"] <= until
+        beside = beside and last_sign >= first["started"]
         mine = told["name"] in asked and first["started"] - 1 <= told["started"] <= until + 1
         if beside or mine:
             about = {k: v for k, v in asked.get(told["name"], {}).items() if k not in _TIMES}
-            jobs.append({**_job(told, now), **about, **_state(told, now)})
+            # Of one that began before this run or outlives it, only the time of this run counts.
+            within = (first["started"], until) if beside else (told["started"], last_sign)
+            jobs.append({**_job(told, within), **about, **_state(told, now)})
     waiting = {name for name, one in asked.items() if one["state"] == "running"}
     begun = {job["name"] for job in jobs if job["state"] == "running"}
     end = things.get("cycle", {}).get("end", {})
@@ -97,6 +122,8 @@ def _run(led: list[Told], rest: Iterable[Told], now: float) -> dict[str, Any]:
         "reason": end.get("reason"),
         "stage": next((n for n, s in things.get("step", {}).items() if s["ended"] is None), None),
         "dollars": sum(job["dollars"] for job in jobs),
+        # Nobody knows how long a machine went on that no longer says anything.
+        "at_least": any(job["state"] == "silent" for job in jobs),
         "stages": _listed(things.get("step", {})),
         "trials": _listed(things.get("trial", {})),
         "releases": _listed(things.get("release", {})),
@@ -124,6 +151,8 @@ def _merged(led: list[Told]) -> dict[str, dict[str, dict[str, Any]]]:
                     continue
                 began = earlier["began"] if earlier else facts["began"]
                 kept[name] = {**(earlier or {}), **facts, "began": began}
+                if earlier and "course" in facts:
+                    kept[name]["course"] = [*earlier.get("course", ()), *facts["course"]]
     return found
 
 
@@ -148,14 +177,15 @@ def _state(told: Told, now: float) -> dict[str, Any]:
     }
 
 
-def _job(told: Told, now: float) -> dict[str, Any]:
-    seconds = (told["ended"] or told["seen"]) - told["started"]
+def _job(told: Told, within: tuple[float, float]) -> dict[str, Any]:
+    began = max(told["started"], within[0])
+    seconds = max(0.0, min(told["ended"] or told["seen"], within[1]) - began)
     done, planned = told["done"], told["planned"]
     about = told["about"]
     return {
         "name": told["name"],
         "kind": told["name"].split("/")[0] if told["kind"] == "job" else told["kind"],
-        "began": told["started"],
+        "began": began,
         "seconds": seconds,
         # Zero on a computer of one's own.
         "dollars": seconds / 3600 * about.get("dollars_an_hour", 0.0),

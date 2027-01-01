@@ -14,8 +14,9 @@ import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import wraps
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, ParamSpec, Protocol, TypeVar
 
 _LOG = logging.getLogger(__name__)
 
@@ -23,9 +24,31 @@ _LOG = logging.getLogger(__name__)
 EVERY = 10.0
 # What is kept of each, newest last. A lesson is everything that one step of training learns from.
 ANSWERS, NOTES, POINTS, LESSONS = 24, 200, 2000, 2
+COURSE = 500
 LONGEST = 2000
 # Sheets hold people's requests, and what was said there is kept properly elsewhere.
 KEPT_SECONDS = 7 * 24 * 3600
+# How long the end of a job waits for its last news to be saved. Once that was not enough, later
+# ones hardly wait, until a store answers again.
+PATIENCE, LITTLE_PATIENCE = 5.0, 0.1
+SEALED = "what was asked stays sealed"
+
+P = ParamSpec("P")
+R = TypeVar("R")
+
+
+def harmless(do: Callable[P, R]) -> Callable[P, R | None]:
+    """For everything that only tells. A mistake in it must never disturb the work."""
+
+    @wraps(do)
+    def tried(*args: P.args, **kwargs: P.kwargs) -> R | None:
+        try:
+            return do(*args, **kwargs)
+        except Exception:
+            _LOG.warning("the live page misses some news: %s failed", do.__name__, exc_info=True)
+            return None
+
+    return tried
 
 
 class Store(Protocol):
@@ -57,6 +80,7 @@ class Folder:
         except FileNotFoundError:
             return None
 
+    @harmless
     def tidy(self, now: float) -> None:
         for path in self.path.glob("*.json"):
             if now - path.stat().st_mtime > KEPT_SECONDS:
@@ -118,7 +142,7 @@ class Sheet:
         """How training went at this step. What is said twice counts the second time."""
         with self._telling() as told:
             points = told["points"]
-            good = {k: round(float(v), 5) for k, v in numbers.items() if math.isfinite(v)}
+            good = {k: round(float(v), 5) for k, v in numbers.items() if _plain(v) is not None}
             points[step] = {**points.get(step, {}), **good, **_plain(more), "at": self._clock()}
             if len(points) > POINTS:
                 # Every other one of the older half, so that the whole course still shows.
@@ -147,13 +171,22 @@ class Sheet:
             one |= _plain(facts)
             if "state" in facts:
                 one["ended"] = self._clock() if facts["state"] in ("done", "failed") else None
+            if sort == "release":
+                # People may go back to any moment of it.
+                now = {k: v for k, v in one.items() if k not in ("began", "ended", "course")}
+                course = one.setdefault("course", [])
+                if not course or {**course[-1], "at": 0} != {**now, "at": 0}:
+                    course.append({**now, "at": self._clock()})
+                if len(course) > COURSE:
+                    del course[1 : COURSE // 2 : 2]
 
     def close(self, problem: str | None = None) -> None:
         with self._telling() as told:
             told["ended"], told["problem"] = self._clock(), problem and problem[:LONGEST]
         self._over.set()
-        # A store that hangs must not hold up the work.
-        self._saver.join(10)
+        global _slow
+        self._saver.join(LITTLE_PATIENCE if _slow else PATIENCE)
+        _slow = self._saver.is_alive()
 
     def save(self) -> None:
         with self._saving:
@@ -189,31 +222,79 @@ def _plain(value: Any) -> Any:
         return {str(name): _plain(one) for name, one in value.items()}
     if isinstance(value, (list, tuple, set, frozenset)):
         return [_plain(one) for one in value]
+    # A browser cannot read these.
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
     return value
+
+
+def sealed(problem: BaseException) -> None:
+    """Its text may hold what a test asks, so nobody who watches gets to see it."""
+    problem.add_note(SEALED)
+
+
+def told(problem: BaseException, text: str | None = None) -> str:
+    """The problem as people who watch may see it. The log has all of it."""
+    one: BaseException | None = problem
+    while one is not None:
+        if SEALED in getattr(one, "__notes__", ()):
+            return f"{type(problem).__name__}, and {SEALED}. The log has the rest"
+        one = one.__cause__
+    return text or f"{type(problem).__name__}: {problem}"
+
+
+def asks_sealed(key: str) -> bool:
+    """Whether this job may hold questions of a test."""
+    return key.startswith(("measure/", "question/"))
 
 
 # The run that this process leads, and the job that it does. A small run does both in one process.
 _run: Sheet | None = None
 _job: Sheet | None = None
+# How many runs this process leads. Nothing says which of them a thread works for, so only the
+# first is written down, and only until a second begins.
+_leaders, _turn = 0, threading.Lock()
+_slow = False
 # Which recipe a thread of the run is busy with. Trials run beside each other.
 doing: ContextVar[str | None] = ContextVar("doing", default=None)
 
 
-@contextmanager
-def leading(store: Store, name: str, **about: Any) -> Iterator[Sheet]:
-    global _run
+@harmless
+def _opened(store: Store, kind: str, name: str, **about: Any) -> Sheet:
     if isinstance(store, Folder):
         store.tidy(time.time())
-    before, _run = _run, Sheet(store, "run", name, **about)
-    mine, problem = _run, None
+    return Sheet(store, kind, name, **about)
+
+
+@harmless
+def _closed(sheet: Sheet, problem: str | None) -> None:
+    sheet.close(problem)
+
+
+@contextmanager
+def leading(store: Store, name: str, **about: Any) -> Iterator[None]:
+    global _run, _job, _leaders
+    with _turn:
+        _leaders += 1
+        mine = _opened(store, "run", name, **about) if _leaders == 1 else None
+        if _leaders > 1:
+            _LOG.warning("this process leads several runs, so the live page gets no more news")
+            note("this process began to lead another run, so no more news comes from here", True)
+            _job = None
+        _run = mine
+    problem = None
     try:
-        yield mine
+        yield
     except BaseException as error:
-        problem = f"{type(error).__name__}: {error}"
+        problem = told(error)
         raise
     finally:
-        _run = before
-        mine.close(problem)
+        with _turn:
+            _leaders -= 1
+            if _run is mine:
+                _run = None
+        if mine is not None:
+            _closed(mine, problem)
 
 
 @contextmanager
@@ -221,39 +302,46 @@ def working(name: str, store: Store | None = None, **about: Any) -> Iterator[Non
     """All work of one job. Without a store it goes where this process's run is written."""
     global _job
     place = store or (_run._store if _run is not None else None)
-    if place is None:
+    mine = _opened(place, "job", name, **about) if place is not None else None
+    if mine is None:
         yield
         return
-    before, _job = _job, Sheet(place, "job", name, **about)
-    mine, problem = _job, None
+    before, _job = _job, mine
+    problem = None
     try:
         yield
     except BaseException as error:
-        problem = f"{type(error).__name__}: {error}"
+        if asks_sealed(name):
+            sealed(error)
+        problem = told(error)
         raise
     finally:
         _job = before
-        mine.close(problem)
+        _closed(mine, problem)
 
 
 # For whoever does a job
 
 
+@harmless
 def about(**facts: Any) -> None:
     if _job is not None:
         _job.about(**facts)
 
 
+@harmless
 def expect(units: float) -> None:
     if _job is not None:
         _job.expect(units)
 
 
+@harmless
 def add(units: float) -> None:
     if _job is not None:
         _job.add(units)
 
 
+@harmless
 def point(step: int, numbers: Mapping[str, float], **more: Any) -> None:
     if _job is not None:
         _job.point(step, numbers, **more)
@@ -264,6 +352,7 @@ def watched() -> bool:
     return _job is not None
 
 
+@harmless
 def lesson(step: int, sort: str, items: Sequence[Mapping[str, Any]]) -> None:
     """What this step learns from: "examples", or "tasks" with the attempts at each. Only training
     material. Never call it, or answer, for a test: a sealed one stays sealed."""
@@ -271,6 +360,7 @@ def lesson(step: int, sort: str, items: Sequence[Mapping[str, Any]]) -> None:
         _job.lesson(step, sort, items)
 
 
+@harmless
 def answer(asked: Any, receipt: Any, score: Any, **facts: Any) -> None:
     """One attempt at a practice case."""
     if _job is not None:
@@ -307,11 +397,13 @@ def as_text(value: Any) -> str:
 # For whoever leads a run
 
 
+@harmless
 def note(text: str, alarm: bool = False) -> None:
     if _run is not None:
         _run.note(text, alarm)
 
 
+@harmless
 def thing(sort: str, name: str, **facts: Any) -> None:
     if _run is not None:
         _run.thing(sort, name, facts)

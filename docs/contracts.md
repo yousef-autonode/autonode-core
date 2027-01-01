@@ -372,15 +372,19 @@ Known limits:
   Older steps keep only how each attempt ended.
 - Whoever leads a cycle and every job it starts keep a sheet of their own (`live.Sheet`) and save it
   every ten seconds: in the deployment's folder, or wherever the platform's `sheets` say. Work never
-  waits for a sheet, and a sheet that cannot be saved stops nothing.
+  waits for a sheet while it goes on, and nothing that fails while telling stops it. At its end a job
+  waits five seconds at most for its last news. One process tells about one run at a time: when it
+  leads a second one, neither is written down any further.
 - It shows stages, trials, jobs, what they cost, the course of training, the readings of the reward
   watch beside its limits, a release's results so far, problems, and attempts at practice cases. Of
-  tests and validation cases it shows only how many were right.
+  tests and validation cases it shows only totals and which pass marks were missed: never how one
+  kind of case went, and not the text of a problem either. The log and the decision have those.
 - The cost is the time on a machine at its list price, also for jobs that failed. Starting a machine
-  and its idle time at the end are not in it.
+  and its idle time at the end are not in it, and a machine that fell silent counts until then.
 - Sheets hold people's requests. They stay for seven days after they were last written. When
   permission for a request is withdrawn, delete the folder `live`, since they are not searched.
-- The page needs the code in the link that is printed at the start. It refuses to open to other
+- The page needs the code in the link that is printed at the start, which lets in one browser, once.
+  For another one, start it again. It refuses to open to other
   computers unless a server in front of it adds HTTPS (`--behind-https`).
 
 ## Handing a release to a customer

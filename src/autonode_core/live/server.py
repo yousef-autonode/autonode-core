@@ -6,6 +6,7 @@ a code. What models write is data: it leaves here as JSON, never as part of a pa
 
 import json
 import secrets
+import threading
 from collections.abc import Callable, Mapping
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -55,12 +56,20 @@ class Watching(ThreadingHTTPServer):
         self.view, self.secure = view, behind_https
         self.files = page() if shown is None else shown
         self.code, self.visit = make_code(), secrets.token_urlsafe(32)
+        self._used, self._door = False, threading.Lock()
         super().__init__(address, _Handler)
 
     @property
     def link(self) -> str:
-        """Lets in whoever opens it, so it is for the person who started this only."""
+        """Lets in whoever opens it first, so it is for the person who started this only."""
         return f"http://127.0.0.1:{self.server_address[1]}/?code={self.code}"
+
+    def admit(self, code: str) -> bool:
+        """Only once. A link stays in a browser's history, and must not stay a key."""
+        with self._door:
+            right = not self._used and secrets.compare_digest(code.encode(), self.code.encode())
+            self._used |= right
+            return right
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -69,7 +78,10 @@ class _Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         asked = urlsplit(self.path)
         code = parse_qs(asked.query).get("code", [""])[0]
-        if code and secrets.compare_digest(code.encode(), self.server.code.encode()):
+        if code and self._known():
+            self._send(303, "text/plain", b"", {"Location": "/"})
+            return
+        if code and self.server.admit(code):
             secure = "; Secure" if self.server.secure else ""
             # The name holds the port, because all ports of one computer share their cookies.
             name = f"{self._cookie}={self.server.visit}"

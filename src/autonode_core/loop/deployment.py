@@ -852,7 +852,9 @@ class Deployment:
                 key, begin, self.platform.attach, lambda call: self.platform.wait(call, allowed)
             )
         except Exception as problem:
-            live.thing("job", key, state="failed", problem=str(problem))
+            if live.asks_sealed(key):
+                live.sealed(problem)
+            live.thing("job", key, state="failed", problem=live.told(problem, str(problem)))
             raise
         live.thing("job", key, state="done")
         return found

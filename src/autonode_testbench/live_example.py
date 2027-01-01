@@ -18,6 +18,7 @@ from typing import Any
 
 from autonode_core import live
 from autonode_core.contracts import Method
+from autonode_core.evaluation.compare import MISSED
 from autonode_core.loop.steps import RECIPES
 from autonode_core.training import JOBS
 from autonode_core.training.rollouts import OUTCOME_PAID
@@ -29,14 +30,14 @@ HOUR, PRICE = 3600.0, 3.2
 # For each recipe: hours of each part, the gain, what is proven of it, and what rules it out.
 COURSE: Mapping[str, tuple[tuple[float, ...], float, float, str]] = {
     "supervised": ((0.55,), 0.44, 0.40, ""),
-    "teacher": ((1.2,), 0.42, 0.37, "critical errors in 0.011 of cases"),
-    "corrections": ((1.4,), 0.35, 0.30, "critical errors in 0.043 of cases"),
-    "practice": ((2.0,), 0.42, 0.38, "critical errors in 0.025 of unauthorised cases"),
+    "teacher": ((1.2,), 0.42, 0.37, MISSED["errors"]),
+    "corrections": ((1.4,), 0.35, 0.30, MISSED["errors"]),
+    "practice": ((2.0,), 0.42, 0.38, MISSED["errors_in_one_kind"]),
     "supervised_then_practice": ((0.6, 1.9), 0.46, 0.43, ""),
-    "explained": ((1.0,), 0.31, 0.26, "worse on update cases by 0.030"),
+    "explained": ((1.0,), 0.31, 0.26, MISSED["one_kind"]),
     "supervised_then_preferred": ((0.6, 0.8), 0.43, 0.39, ""),
     "supervised_then_harder": ((0.6, 2.1), 0.45, 0.41, ""),
-    "word_by_word": ((1.8,), 0.38, 0.33, "critical errors in 0.023 of cases"),
+    "word_by_word": ((1.8,), 0.38, 0.33, MISSED["errors"]),
     "from_memory": ((0.7,), 0.0, 0.0, "the job made no progress for 15 minutes"),
 }
 REPEATED = "supervised_then_practice"
@@ -332,7 +333,7 @@ def _copy(state: Mapping[str, Any]) -> Any:
 
 def _examine(made: _Made, begin: float) -> None:
     now = begin
-    sets: dict[str, dict[str, float]] = {"familiar": {"cases": 600}, "new_wording": {"cases": 1200}}
+    sets: dict[str, dict[str, Any]] = {"familiar": {"cases": 600}, "new_wording": {"cases": 1200}}
     made.thing(now, "step", "test", state="running", sets=sets)
     scores = {
         "familiar": ((325, 220), (600, 0), 0.458, 0.42),
@@ -343,7 +344,7 @@ def _examine(made: _Made, begin: float) -> None:
             cases = sets[name]["cases"]
             made.job(now, now + 0.08, f"measure/helpdesk/{who}/{name}/2", int(cases))
             now += 0.08
-            more = {"gain": gain, "proven": proven, "biggest_loss": 0.0, "invalid": 0.0}
+            more = {"gain": gain, "proven": proven, "missed": [], "invalid": 0.0}
             found = {f"{who}_right": right, f"{who}_errors": bad}
             sets = {
                 **sets,
@@ -354,13 +355,14 @@ def _examine(made: _Made, begin: float) -> None:
                 },
             }
             made.thing(now, "step", "test", sets=sets)
-    passed = "passed, gains +0.458, +0.420"
+    passed = "passed every mark"
     made.thing(now, "step", "test", state="done", reason=passed)
     made.thing(now, "step", "release", state="running")
     made.note(now, "the new model answers copies of live requests first")
     for number in range(40):
         known = number * 8
         about = {"needed": 300, "share": 0.5, "decision": "stage", "handled": known + 20}
+        about["counted"] = known
         about |= {"known": known, "solved": known - known // 60}
         about |= {"known_of_old": known, "solved_by_old": round(known * 0.55)}
         made.thing(now + 0.05 + number * 0.02, "release", "supervised_then_practice", **about)

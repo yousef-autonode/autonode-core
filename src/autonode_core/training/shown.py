@@ -9,7 +9,7 @@ from autonode_core.contracts import Method
 from autonode_core.environments import Case
 from autonode_core.models.engine import Message
 from autonode_core.training.demonstrations import Demonstration
-from autonode_core.training.rollouts import Rollout
+from autonode_core.training.rollouts import Rollout, by_task
 
 Shown = Sequence[Mapping[str, Any]]
 # Where the answers of each method come from.
@@ -23,6 +23,7 @@ SOURCES = {
 }
 
 
+@live.harmless
 def examples(demos: Sequence[Demonstration]) -> Shown:
     """One for each example."""
     return [
@@ -31,6 +32,7 @@ def examples(demos: Sequence[Demonstration]) -> Shown:
     ]
 
 
+@live.harmless
 def points(demos: Sequence[Demonstration], notes: Mapping[str, str]) -> Shown:
     """One for each reply that an example holds."""
     return [
@@ -48,10 +50,11 @@ def _said(message: Message) -> str:
     return "\n".join(filter(None, [live.as_text(message.get("content") or ""), *calls]))
 
 
-def tell_batches(trainer: Any, rows: Shown) -> None:
+@live.harmless
+def tell_batches(trainer: Any, rows: Shown | None) -> None:
     """Tells at every step which rows of the training set it learns from. rows are as people
     should see them, in the order of the set. Nothing about the training changes."""
-    if not live.watched() or len(rows) != len(trainer.train_dataset):
+    if not live.watched() or not rows or len(rows) != len(trainer.train_dataset):
         return
     from transformers import TrainerCallback
 
@@ -61,6 +64,11 @@ def tell_batches(trainer: Any, rows: Shown) -> None:
 
     def listened() -> Any:
         loader = load()
+        listen(loader)
+        return loader
+
+    @live.harmless
+    def listen(loader: Any) -> None:
         fetch = loader.dataset.__getitems__
 
         def noted(places: list[int]) -> Any:
@@ -68,16 +76,36 @@ def tell_batches(trainer: Any, rows: Shown) -> None:
             return fetch(places)
 
         loader.dataset.__getitems__ = noted
-        return loader
 
     class Told(TrainerCallback):  # type: ignore[misc]
         def on_step_begin(self, args: Any, state: Any, control: Any, **_: Any) -> None:
-            used = [fetched.popleft() for _ in range(args.gradient_accumulation_steps) if fetched]
-            items = [{"place": place, **rows[place]} for batch in used for place in batch]
-            live.lesson(state.global_step + 1, "examples", items)
+            tell(state.global_step + 1, args.gradient_accumulation_steps)
+
+    @live.harmless
+    def tell(step: int, batches: int) -> None:
+        used = [fetched.popleft() for _ in range(batches) if fetched]
+        items = [{"place": place, **rows[place]} for batch in used for place in batch]
+        live.lesson(step, "examples", items)
 
     trainer.get_train_dataloader = listened
     trainer.add_callback(Told())
+
+
+@live.harmless
+def tell_step(
+    step: int,
+    numbers: Mapping[str, float],
+    readings: Mapping[str, Any],
+    cases: Sequence[Case],
+    rollouts: Sequence[Rollout],
+    earned: Sequence[float | None],
+    attempts: int,
+) -> None:
+    """One step of practice."""
+    if live.watched():
+        ends = by_task(rollouts, earned, attempts)
+        live.point(step, numbers, tasks=ends, watch=readings)
+        live.lesson(step, "tasks", tasks(cases, rollouts, earned, ends, attempts))
 
 
 def tasks(

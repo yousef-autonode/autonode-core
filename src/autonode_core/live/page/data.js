@@ -2,7 +2,9 @@
 
 export const clamp = (x, low = 0, high = 1) => Math.max(low, Math.min(high, x));
 export const whole = (n) => Math.round(n).toLocaleString("en-US");
-export const percent = (x) => `${Math.round(x * 100)}%`;
+// Almost all is not all, and almost none is not none.
+export const percent = (x) =>
+  x > 0 && x < 0.005 ? "<1%" : x < 1 && x >= 0.995 ? ">99%" : `${Math.round(x * 100)}%`;
 export const mean = (list) => list.reduce((sum, x) => sum + x, 0) / (list.length || 1);
 export const small = (x) => (x !== 0 && Math.abs(x) < 0.01 ? x.toPrecision(1) : x.toFixed(2));
 export const clock = (at) =>
@@ -11,7 +13,15 @@ export const words = (name) => {
   const text = String(name).replaceAll("_", " ");
   return text.charAt(0).toUpperCase() + text.slice(1);
 };
-export const points = (share) => `${Math.round(share * 1000) / 10}`;
+export const points = (share) =>
+  share > 0 && share < 0.0005 ? "<0.1" : `${Math.round(share * 1000) / 10 || 0}`;
+// A gain as people would say it. low is what is proven of it.
+export function gained(gain, low) {
+  if (gain === 0) return "no better";
+  if (gain < 0) return `${points(-gain)} points worse`;
+  const proven = low == null ? "" : low > 0 ? `, at least ${points(low)}` : ", not proven";
+  return `${points(gain)} points better${proven}`;
+}
 export const lower = (text) => text.charAt(0).toLowerCase() + text.slice(1);
 export function lasted(seconds) {
   const s = Math.max(0, Math.round(seconds));
@@ -118,7 +128,10 @@ export function asOf(run, at) {
     stage: stages.findLast((stage) => stage.ended === null)?.name ?? null,
     stages,
     trials: begun(run.trials).map((trial) => open(trial, "gain", "lower_bound", "obstacles")),
-    releases: begun(run.releases),
+    releases: run.releases.flatMap(({ name, began, course = [] }) => {
+      const last = course.findLast((one) => one.at <= at);
+      return last ? [{ ...last, name, began, course: course.filter((one) => one.at <= at) }] : [];
+    }),
     jobs,
     dollars: jobs.reduce((sum, job) => sum + job.dollars, 0),
     notes: run.notes.filter((note) => note.at <= at),
@@ -134,6 +147,11 @@ export const shownStage = (run) =>
 const lesson = (job) => job.kind === "train";
 export const practises = (job) => job?.about.method === "reinforcement";
 
+// Core judges by full trials only. A short first one decides who gets a full one, and rules a way
+// out only if it broke down.
+const isFull = (trial) => (trial.effort ?? 1) === 1;
+const rulesOut = (trial) => trial.obstacles?.length > 0 && (isFull(trial) || trial.gain == null);
+
 // One line for each way to teach, with all its trials.
 export function ways(run) {
   const select = stageOf(run, "select");
@@ -143,8 +161,10 @@ export function ways(run) {
     const trials = run.trials.filter((trial) => trial.recipe === name);
     const mine = run.jobs.filter((job) => trials.some((trial) => trial.name === job.trial));
     const last = trials.at(-1);
-    const good = trials.filter((trial) => trial.gain != null);
-    const bad = trials.find((trial) => trial.obstacles?.length);
+    const full = trials.filter(isFull);
+    const good = (full.length ? full : trials.slice(-1)).filter((trial) => trial.gain != null);
+    const bad = trials.find(rulesOut);
+    const bounds = good.map((trial) => trial.lower_bound).filter((low) => low != null);
     const job = mine.filter(lesson).at(-1);
     const state = !last
       ? select?.ended ? "left" : "waiting"
@@ -157,9 +177,11 @@ export function ways(run) {
       state,
       parts: last?.parts ?? planned.find((r) => r.name === name)?.parts ?? [],
       part: last?.part ?? 1,
-      again: trials.length > 1,
+      again: full.length > 1,
+      short: trials.length > 0 && !full.length,
+      dropped: trials.length > 0 && !full.length && Boolean(select?.ended),
       gain: good.length ? mean(good.map((trial) => trial.gain)) : null,
-      low: good.length ? Math.min(...good.map((trial) => trial.lower_bound ?? trial.gain)) : null,
+      low: bounds.length ? mean(bounds) : null,
       why: bad?.obstacles[0],
       chosen: select?.chosen === name,
     };
@@ -185,14 +207,13 @@ export function result(way) {
     if (!way.job || way.job.ended !== null) return way.job ? "Being checked" : "Getting ready";
     const part = way.parts.length > 1 ? `Part ${way.part} of ${way.parts.length}, ` : "";
     const far = way.job.planned ? percent(clamp(way.job.done / way.job.planned)) : "starting";
-    return `${part}${way.again ? "once more, " : ""}${far}`;
+    return `${way.short ? "Short first trial, " : ""}${part}${way.again ? "once more, " : ""}${far}`;
   }
   if (way.why) return `Ruled out: ${lower(plain(way.why))}`;
   if (way.gain === null) return "No result";
-  const proven = `at least ${points(way.low)}`;
-  return way.chosen
-    ? `Chosen. ${points(way.gain)} points better, ${proven}`
-    : `${points(way.gain)} points better, ${proven}`;
+  const how = gained(way.gain, way.low);
+  if (way.short) return `${way.dropped ? "No full trial. " : ""}In a short trial ${how}`;
+  return way.chosen ? `Chosen. ${words(how)}` : words(how);
 }
 
 export const ENDS = ["solved", "not_clear", "not_solved", "serious_error"];
@@ -307,10 +328,11 @@ export function diary(run) {
   for (const trial of run.trials) {
     const name = recipeName(trial.recipe);
     if (trial.ended === null) continue;
-    if (trial.obstacles?.length) say(trial.ended, `${name} is ruled out: ${lower(plain(trial.obstacles[0]))}.`);
+    if (rulesOut(trial)) say(trial.ended, `${name} is ruled out: ${lower(plain(trial.obstacles[0]))}.`);
     else if (trial.gain != null)
-      say(trial.ended, `${name}: ${points(trial.gain)} points better, at least ${points(trial.lower_bound)}.`);
+      say(trial.ended, `${name}${isFull(trial) ? "" : ", short trial"}: ${gained(trial.gain, trial.lower_bound)}.`);
   }
+  if (run.unreadable) say(run.now, `Some records could not be read and are left out: ${run.unreadable}.`, true);
   for (const job of run.jobs)
     if (job.problem) say(job.ended, `A job failed (${job.name}): ${job.problem}`, true);
   if (run.ending) say(run.ended, `Ended: ${ENDINGS[run.ending]?.[0] ?? words(run.ending)}.`);

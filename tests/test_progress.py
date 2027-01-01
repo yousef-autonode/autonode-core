@@ -121,8 +121,8 @@ def shared(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Any]:
     monkeypatch.syspath_prepend(str(JOBS))
     for name in ("shared", "jobs.on_ray", "modal"):
         monkeypatch.delitem(sys.modules, name, raising=False)
-    from jobs import on_ray
-
+    # "from jobs import" would find the earlier one, with the earlier folder.
+    on_ray = importlib.import_module("jobs.on_ray")
     monkeypatch.setitem(sys.modules, "modal", on_ray)
     import shared
 

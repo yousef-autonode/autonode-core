@@ -56,7 +56,7 @@ from autonode_core.evaluation import (
     retained,
     seen_by_guard,
 )
-from autonode_core.evaluation.compare import EVERYTHING
+from autonode_core.evaluation.compare import EVERYTHING, MISSED
 from autonode_core.guard import good_work_stopped
 from autonode_core.loop.deployment import Deployment
 from autonode_core.loop.evidence import Lived, done_again
@@ -836,15 +836,17 @@ class Steps:
         reasons, open_ones, gains, cases = [], [], [], 0
         risks: dict[str, tuple[Risk, ...]] = {}
         if behind & there.withdrawn():
-            return Tested(accepted=False, evaluation_id=NOT_TESTED, reason=WITHDRAWN)
+            return Tested(
+                accepted=False, evaluation_id=NOT_TESTED, reason=WITHDRAWN, told=WITHDRAWN
+            )
         kept = self._kept(new_name)
         retention = {"earlier_releases": all(kept.values())}
         judged: list[tuple[CaseScore, CaseScore]] = []
         chosen = there.usable(holdout)
         # Only how many were right. What a test asks is never shown.
-        totals: dict[str, dict[str, float]] = {n: {"cases": len(c)} for n, c in chosen.items()}
+        totals: dict[str, dict[str, Any]] = {n: {"cases": len(c)} for n, c in chosen.items()}
 
-        def tell(name: str, who: str, scores: Sequence[CaseScore], **more: float) -> None:
+        def tell(name: str, who: str, scores: Sequence[CaseScore], **more: Any) -> None:
             right = sum(score.success and not score.errors for score in scores)
             wrong = sum(bool(score.errors) for score in scores)
             totals[name] |= {f"{who}_right": right, f"{who}_errors": wrong, **more}
@@ -873,7 +875,7 @@ class Steps:
                 new,
                 gain=comparison.gain,
                 proven=comparison.interval[0],
-                biggest_loss=max(0.0, -min(comparison.slice_gains.values(), default=0.0)),
+                missed=verdict.missed,
                 invalid=comparison.invalid_rate,
                 slowest_ms=slowest,
             )
@@ -925,6 +927,7 @@ class Steps:
             evaluation_id=evaluation.record_id,
             reason=("; ".join(reasons) or uncertain or f"passed, gains {gained}")
             + _by_kind(risks, there.acceptance.maximum_unacceptable_rate),
+            told=_without_kinds(totals, all(kept.values()), uncertain is not None),
         )
 
     def _behind(self, holdout: str) -> frozenset[str]:
@@ -1458,6 +1461,15 @@ def _agree(judged: Sequence[tuple[CaseScore, CaseScore]]) -> str | None:
     if differ > MAXIMUM_DISAGREEMENT * len(judged):
         return f"the two judges differ on {differ} of {len(judged)} attempts"
     return None
+
+
+def _without_kinds(totals: Mapping[str, Any], kept: bool, uncertain: bool) -> str:
+    """How a test went, for people who may not know how any kind of case in it did."""
+    missed = [MISSED[one] for total in totals.values() for one in total.get("missed", ())]
+    missed += [] if kept else [MISSED["kept"]]
+    if missed:
+        return "; ".join(dict.fromkeys(missed))
+    return "a person has to say how some answers went" if uncertain else "passed every mark"
 
 
 def _by_kind(risks: Mapping[str, Sequence[Risk]], limit: float) -> str:

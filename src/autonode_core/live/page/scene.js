@@ -283,7 +283,7 @@ function paintExam(g, b, tone, run) {
 function paintRelease(g, b, tone, run) {
   const release = run.releases.at(-1);
   const back = release?.decision === "rollback" || run.ending === "rollback";
-  const far = release ? clamp(release.known / Math.max(release.needed, 1)) : 0;
+  const far = !release ? 0 : release.decision === "promote" ? 1 : clamp(release.counted / Math.max(release.needed, 1));
   const x = far * b.right;
   const tall = (b.wide ? 190 : 130) * (release?.decision === "promote" ? 1 : release?.share ?? 0);
   orb(g, clamp(x, 30, b.w - 30), b.orb, tone.day);

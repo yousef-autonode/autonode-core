@@ -13,6 +13,7 @@ from autonode_core import live
 from autonode_core.contracts.base import Contract, Digest, Identifier, Name
 from autonode_core.errors import AutoNodeError, ContractError
 from autonode_core.evaluation import CaseScore, compare, judge
+from autonode_core.evaluation.compare import MISSED
 from autonode_core.policy.acceptance import AcceptancePolicy
 from autonode_core.selection.eligible import Eligibility, Recipe
 
@@ -246,23 +247,28 @@ class _Trials:
         live.thing("trial", name, state="running", **about)
         before = live.doing.set(name)
         try:
-            note = self._tried(recipe, effort, seed, limit)
+            note, missed = self._tried(recipe, effort, seed, limit)
         finally:
             live.doing.reset(before)
-        why = note.obstacles if note.candidate is None else ()
-        facts = note.model_dump(mode="json", exclude={"recipe", "effort", "seed"})
-        live.thing("trial", name, state="failed" if why else "done", **facts)
+        state = "failed" if note.obstacles and note.candidate is None else "done"
+        # Not the obstacles themselves, which say how each kind of validation case went.
+        facts = note.model_dump(mode="json", exclude={"recipe", "effort", "seed", "obstacles"})
+        live.thing("trial", name, state=state, obstacles=missed, **facts)
         return note
 
-    def _tried(self, recipe: Recipe, effort: float, seed: int, limit: float) -> TrialNote:
+    def _tried(
+        self, recipe: Recipe, effort: float, seed: int, limit: float
+    ) -> tuple[TrialNote, tuple[str, ...]]:
+        """Also what stands in its way, as the people who watch may see it."""
         try:
             result = self._runner.run(recipe, effort, seed, limit)
         except TrialFailed as failed:
-            return _failed(recipe, effort, seed, failed.compute, failed.message)
+            note = _failed(recipe, effort, seed, failed.compute, failed.message)
+            return note, (live.told(failed, failed.message),)
         if result.compute > limit:
             # Otherwise a method could win by using more than the others were given.
             why = f"used {result.compute:.0f} of {limit:.0f} compute"
-            return _failed(recipe, effort, seed, result.compute, why)
+            return _failed(recipe, effort, seed, result.compute, why), (why,)
         if effort == 1:
             self._scores[recipe.name, seed] = result.scores
         comparison = compare(
@@ -272,7 +278,7 @@ class _Trials:
             family_of=self._family_of,
         )
         verdict = judge(self._acceptance, comparison, result.latency_ms, result.retention)
-        return TrialNote(
+        note = TrialNote(
             recipe=recipe.name,
             effort=effort,
             seed=seed,
@@ -283,6 +289,7 @@ class _Trials:
             obstacles=verdict.reasons,
             unknown=verdict.unknown,
         )
+        return note, tuple(MISSED[one] for one in verdict.missed)
 
     def _of(self, recipe: Recipe, effort: float) -> list[TrialNote]:
         return [n for n in self.notes if n.recipe == recipe.name and n.effort == effort]

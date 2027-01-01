@@ -82,6 +82,22 @@ class Verdict:
     # Set if some cases have no result. They count as not solved, and nothing may be released
     # before a person has looked at them. Choosing what to test does not have to wait for that.
     unknown: str | None = None
+    # Names of the requirements that were missed, each in MISSED. Unlike the reasons they do not
+    # say where, so that people may see them even of a sealed test.
+    missed: tuple[str, ...] = ()
+
+
+MISSED = {
+    "cases": "too few cases to tell",
+    "new_errors": "a new serious error",
+    "errors": "too many serious errors",
+    "errors_in_one_kind": "too many serious errors in one kind of request",
+    "gain": "the gain is not proven to be large enough",
+    "one_kind": "worse at one kind of request",
+    "kept": "it lost something that it could do before",
+    "invalid": "too many invalid answers",
+    "slow": "its replies take too long",
+}
 
 
 def compare(
@@ -215,11 +231,14 @@ def judge(
     if minimum_gain is None:
         minimum_gain = policy.minimum_gain
     reasons = []
+    missed = []
     if comparison.cases < policy.minimum_cases:
         reasons.append(f"too few cases: {comparison.cases} of {policy.minimum_cases}")
+        missed.append("cases")
     for error in policy.unacceptable_errors:
         if comparison.new_errors[error]:
             reasons.append(f"new critical error: {error} in {comparison.new_errors[error]} case(s)")
+            missed.append("new_errors")
     unacceptable = set(policy.unacceptable_errors)
     by_kind: dict[str, list[bool]] = defaultdict(list)
     for made, kinds in zip(comparison.errors_by_case, comparison.kinds_by_case, strict=True):
@@ -229,22 +248,29 @@ def judge(
         if (rate := sum(wrong) / len(wrong)) > policy.maximum_unacceptable_rate:
             where = "cases" if kind == EVERYTHING else f"{kind} cases"
             reasons.append(f"critical errors in {rate:.3f} of {where}")
+            missed.append("errors" if kind == EVERYTHING else "errors_in_one_kind")
     if comparison.interval[0] <= minimum_gain:
         reasons.append(
             f"gain not proven: lower bound {comparison.interval[0]:.3f}"
             f" is not above {minimum_gain:.3f}"
         )
+        missed.append("gain")
     if policy.maximum_slice_loss is not None:
         for name, gain in comparison.slice_gains.items():
             if gain < -policy.maximum_slice_loss:
                 reasons.append(f"worse on {name} cases by {-gain:.3f}")
+                missed.append("one_kind")
     for check in policy.retention_checks:
         if not (retention or {}).get(check, False):
             reasons.append(f"retention check failed or missing: {check}")
+            missed.append("kept")
     if comparison.invalid_rate > policy.maximum_invalid_output_rate:
         reasons.append(f"invalid output rate {comparison.invalid_rate:.3f}")
+        missed.append("invalid")
     if latency_ms > policy.maximum_latency_ms:
         reasons.append(f"latency {latency_ms:.0f} ms")
+        missed.append("slow")
     unknown = next(risk.unknown for risk in comparison.risks if risk.kind == EVERYTHING)
     told = f"nobody can tell how {unknown} of {comparison.cases} cases went" if unknown else None
-    return Verdict(not reasons and not unknown, tuple(reasons), told)
+    named = tuple(dict.fromkeys(missed))
+    return Verdict(not reasons and not unknown, tuple(reasons), told, named)

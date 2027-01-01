@@ -219,7 +219,9 @@ class Rollout:
                 "decision": self.decision,
                 "handled": len(seen.units),
                 "known": len(seen.outcomes),
+                # Every time its share of the work grows, this many more have to be known.
                 "needed": self._policy.minimum_outcomes,
+                "counted": len(seen.outcomes) - self._before,
                 "solved": sum(seen.solved.values()),
                 "known_of_old": len(seen.solved_by_incumbent),
                 "solved_by_old": sum(seen.solved_by_incumbent.values()),

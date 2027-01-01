@@ -139,7 +139,7 @@ def train(
     examples: Sequence[Encoded],
     output: Path,
     stop_after: int | None = None,
-    shown: Shown = (),
+    shown: Shown | None = (),
 ) -> dict[str, Any]:
     """Train an adapter, continuing from the newest checkpoint in output if there is one.
 

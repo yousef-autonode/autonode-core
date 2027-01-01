@@ -68,7 +68,7 @@ def self_distill(
     folder: Path,
     points: Sequence[Decision],
     output: Path,
-    shown: Shown = (),
+    shown: Shown | None = (),
 ) -> dict[str, Any]:
     import torch
     from datasets import Dataset

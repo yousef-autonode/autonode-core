@@ -188,14 +188,14 @@ function story(run, way, stage) {
     const right = marked.reduce((n, [, set]) => n + set.new_right, 0);
     const of = marked.reduce((n, [, set]) => n + set.cases, 0);
     const sealed = "The questions stay sealed, so only totals show here.";
-    return of ? [`${whole(right)} of ${whole(of)} right so far`, sealed + far] : ["Sitting the sealed exam", sealed + far];
+    return of ? [`${whole(right)} of ${whole(of)} right${run.stage === "test" ? " so far" : ""}`, sealed + far] : ["Sitting the sealed exam", sealed + far];
   }
   if (stage === "release") {
     const release = run.releases.at(-1);
     if (!release || !release.known) return ["Trying it on copies first", "Nobody sees these answers. Live work follows if they go well."];
     return [
       `The new model answers ${percent(release.share)} of live work`,
-      `${whole(release.known)} of ${whole(release.needed)} results are in. One serious error is enough to take it back.`,
+      `${whole(release.known)} results are in. ${further(release)}One serious error is enough to take it back.`,
     ];
   }
   if (!way) return ["Getting ready to train", "Core prepares the lessons."];
@@ -221,13 +221,18 @@ function story(run, way, stage) {
   ];
 }
 
+const further = (release) =>
+  release.decision === "stage"
+    ? `${whole(release.counted)} came since its share last grew, and the next step takes at least ${whole(release.needed)}. `
+    : "";
+
 function hero(run, way, stage) {
   const [title, more] = story(run, way, stage);
   const spent = run.jobs.reduce((sum, job) => sum + job.seconds, 0);
   const busy = run.jobs.filter((job) => job.ended === null && job.state !== "silent").length;
   const facts = [
     [lasted((run.ended ?? run.now) - run.began), run.ended ? "from start to end" : "since the start"],
-    [`$${run.dollars.toFixed(2)}`, "estimated cost"],
+    [`$${run.dollars.toFixed(2)}`, run.at_least ? "estimated cost, or more" : "estimated cost"],
     [(spent / 3600).toFixed(1), "machine hours"],
     [String(busy), busy === 1 ? "machine working" : "machines working"],
   ];
@@ -559,7 +564,10 @@ function method(way) {
 }
 
 function race(run, ways) {
-  const done = ways.filter((way) => way.gain !== null).sort((a, b) => b.low - a.low);
+  const done = ways
+    .filter((way) => way.gain !== null && !way.short)
+    .map((way) => ({ ...way, low: way.low ?? way.gain }))
+    .sort((a, b) => b.low - a.low);
   if (!done.length) return null;
   const goal = state.run.marks?.minimum_gain;
   const values = done.flatMap((way) => [way.low, way.gain]).concat(goal ?? 0, 0);
@@ -602,12 +610,13 @@ function side(run, stage, way, ways) {
   }
   if (stage === "test") return exam(run, head);
   const release = run.releases.at(-1);
-  if (!release) return [head("On live work"), el("p.soft", {}, "No results yet.")];
+  if (release?.known === undefined) return [head("On live work"), el("p.soft", {}, "No results yet.")];
   const share = (n, of) => (of ? `${percent(n / of)}` : "None yet");
   return [head("On live work", release.decision === "stage" ? "Going on" : words(release.decision ?? "")),
-    gauge("Results known", `${whole(release.known)} of ${whole(release.needed)}`, release.known / release.needed),
+    gauge("Results known", whole(release.known), null),
+    release.decision === "stage" ? gauge("Since its share last grew", whole(release.counted), release.counted / release.needed, `The next step takes at least ${whole(release.needed)}`) : null,
     gauge("Solved by the new model", share(release.solved, release.known), release.solved / (release.known || 1), `${whole(release.solved)} of ${whole(release.known)}`),
-    gauge("Solved by the model in use", share(release.solved_by_old, release.known_of_old), release.solved_by_old / (release.known_of_old || 1), `${whole(release.solved_by_old)} of ${whole(release.known_of_old)}`)];
+    gauge("Solved by the model in use", share(release.solved_by_old, release.known_of_old), release.solved_by_old / (release.known_of_old || 1), `${whole(release.solved_by_old)} of ${whole(release.known_of_old)}`)].filter(Boolean);
 }
 
 function exam(run, head) {
@@ -624,11 +633,18 @@ function exam(run, head) {
     const top = Math.max(limit * 2, value ?? 0) || 1;
     return gauge(name, value === null ? "Waiting" : tell(value), (value ?? 0) / top, says, over, limit / top);
   };
+  const held = (name, mark, limit, says) => {
+    if (limit === undefined || limit === null) return null;
+    const known = list.length > 0 && list.every(([, set]) => set.missed);
+    const broken = list.some(([, set]) => set.missed?.includes(mark));
+    return gauge(name, broken ? "Over the limit" : known ? "Within the limit" : "Waiting", null, says(limit), broken);
+  };
   const reason = data.stageOf(run, "test")?.reason;
   return [head("Pass marks", "The worst of all parts counts"),
     row("Better than the model in use, proven", worst("proven", Math.min), marks.minimum_gain, `More than ${points(marks.minimum_gain)} points`, (x) => `at least ${points(x)} points`, true),
-    row("Serious errors", errors, marks.maximum_unacceptable_rate, `At most ${points(marks.maximum_unacceptable_rate)}%, also within each kind of request`, (x) => `${points(x)}%`),
-    row("Biggest loss in one kind", worst("biggest_loss", Math.max), marks.maximum_slice_loss, `At most ${points(marks.maximum_slice_loss)} points`, (x) => (x ? `${points(x)} points` : "None")),
+    row("Serious errors", errors, marks.maximum_unacceptable_rate, `At most ${points(marks.maximum_unacceptable_rate)}%`, (x) => `${points(x)}%`),
+    held("Serious errors within each kind", "errors_in_one_kind", marks.maximum_unacceptable_rate, (x) => `At most ${points(x)}%. The numbers stay sealed.`),
+    held("Loss within each kind", "one_kind", marks.maximum_slice_loss, (x) => `At most ${points(x)} points. The numbers stay sealed.`),
     row("95% of replies within", worst("slowest_ms", Math.max), marks.maximum_latency_ms, `${marks.maximum_latency_ms / 1000} seconds`, (x) => `${(x / 1000).toFixed(1)} seconds`),
     row("Invalid answers", worst("invalid", Math.max), marks.maximum_invalid_output_rate, `At most ${points(marks.maximum_invalid_output_rate)}%`, (x) => `${points(x)}%`),
     reason ? el("p.line.text", {}, data.plain(reason)) : null].filter(Boolean);
@@ -641,7 +657,7 @@ function watched(run, way, stage) {
   const job = stage === "select" ? way?.job : run.jobs.findLast((one) => one.ended === null);
   if (stage === "select" && data.practises(job)) {
     const latest = job.points.findLast((point) => point.watch)?.watch ?? {};
-    const names = Object.keys(latest);
+    const names = Object.keys(latest).filter((name) => latest[name].every(Number.isFinite));
     if (!names.length) found.push({ name: "Falling results", value: "Not yet", share: 0, limit: "Compares the first ten steps with the latest ten, so from step 20" });
     for (const name of names) {
       const [now, most] = latest[name];

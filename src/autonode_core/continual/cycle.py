@@ -54,6 +54,8 @@ class Tested(Contract):
     accepted: bool | None
     evaluation_id: Identifier
     reason: str
+    # The reason without anything about a kind of case, for everybody who watches.
+    told: str = ""
 
 
 class Released(Contract):
@@ -90,9 +92,18 @@ class Work(Protocol):
 
 
 class _End(Exception):
-    def __init__(self, ending: Ending, reason: str) -> None:
+    def __init__(self, ending: Ending, reason: str, told: str | None = None) -> None:
+        """told replaces a reason that people who watch may not see."""
         super().__init__(reason)
-        self.ending, self.reason = ending, reason
+        self.ending, self.reason, self.told = ending, reason, told
+
+
+def _told(result: Contract) -> str:
+    """Why, as everybody who watches may see it."""
+    if isinstance(result, Tested):
+        passed = {True: "passed", False: "did not pass", None: "a person has to look at it"}
+        return result.told or passed[result.accepted]
+    return str(getattr(result, "reason", ""))
 
 
 class _Held(Exception):
@@ -119,8 +130,9 @@ def run_cycle(
         if cycle.ending is not None:
             return cycle
         with watched():
-            cycle = _to_its_end(_Run(journal, frozen, work, policy, acceptance, wait))
-            live.thing("cycle", "end", ending=cycle.ending, reason=cycle.reason)
+            run = _Run(journal, frozen, work, policy, acceptance, wait)
+            cycle = _to_its_end(run)
+            live.thing("cycle", "end", ending=cycle.ending, reason=run.told or cycle.reason)
             return cycle
 
 
@@ -131,6 +143,7 @@ def _to_its_end(run: "_Run") -> Cycle:
     except PolicyViolation as refused:
         return journal.end(cycle_id, Ending.PAUSE, f"not allowed: {refused}")
     except _End as end:
+        run.told = end.told
         return journal.end(cycle_id, end.ending, end.reason)
     except _Held:
         held = journal.find(cycle_id)
@@ -167,6 +180,7 @@ class _Run:
         self._policy, self._acceptance, self._wait = policy, acceptance, wait
         self.cycle_id = frozen.cycle_id
         self._permit = _Permit(journal, frozen)
+        self.told: str | None = None
 
     def steps(self) -> None:
         work, permit = self._work, self._permit
@@ -193,9 +207,9 @@ class _Run:
             raise _End(Ending.PAUSE, "every sealed case set has been used")
         tested = self._step("test", Tested, lambda key: work.test(key, candidate, holdout, permit))
         if tested.accepted is None:
-            raise _End(Ending.PAUSE, f"grading is uncertain: {tested.reason}")
+            raise _End(Ending.PAUSE, f"grading is uncertain: {tested.reason}", _told(tested))
         if not tested.accepted:
-            raise _End(Ending.QUARANTINE, tested.reason)
+            raise _End(Ending.QUARANTINE, tested.reason, _told(tested))
 
         self._acceptance.require_automatic(Automation.ROLLBACK, frozenset())
         self._acceptance.require_automatic(Automation.PROMOTE, frozenset({Split.RELEASE}))
@@ -234,9 +248,9 @@ class _Run:
         saved = self.journal.result(self.cycle_id, name)
         if saved is not None:
             kept = result_type.model_validate_json(saved)
-            live.thing("step", name, state="done", kept=True, reason=getattr(kept, "reason", ""))
+            live.thing("step", name, state="done", kept=True, reason=_told(kept))
             return kept
-        problem = "the process stopped"
+        problem = shown = "the process stopped"
         tried = 0
         while True:
             self._require_running()
@@ -245,7 +259,8 @@ class _Run:
                 self._require_running()
             try:
                 if not self.journal.attempt(self.cycle_id, name, self._policy.maximum_attempts):
-                    raise _End(Ending.PAUSE, f"{name} failed too often, last: {problem}")
+                    often = f"{name} failed too often, last: "
+                    raise _End(Ending.PAUSE, often + problem, often + shown)
                 live.thing("step", name, state="running")
                 result = do(f"{self.cycle_id}/{name}")
             except PolicyViolation as refused:
@@ -262,11 +277,14 @@ class _Run:
                 problem = f"{type(error).__name__}: {error}"
                 # The journal keeps only the last problem, and only if every try fails.
                 _LOG.warning("%s failed (%s)", name, problem, exc_info=True)
-                live.thing("step", name, state="failed", problem=problem)
-                live.note(f"{name} failed: {problem}", alarm=True)
+                if name == "test":
+                    live.sealed(error)
+                shown = live.told(error)
+                live.thing("step", name, state="failed", problem=shown)
+                live.note(f"{name} failed: {shown}", alarm=True)
                 continue
             self.journal.save(self.cycle_id, name, result.model_dump_json())
-            live.thing("step", name, state="done", reason=getattr(result, "reason", ""))
+            live.thing("step", name, state="done", reason=_told(result))
             return result
 
     def _require_running(self) -> None:

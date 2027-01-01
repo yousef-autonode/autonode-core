@@ -1,7 +1,9 @@
 """What people can see of a run while it goes on."""
 
 import json
+import os
 import threading
+import time
 from http.client import HTTPConnection
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,6 +14,7 @@ import pytest
 from autonode_core import live, progress
 from autonode_core.errors import ContractError
 from autonode_core.live import Folder, Sheet, View, Watching
+from autonode_core.live import sheet as written
 
 
 class Clock:
@@ -77,7 +80,7 @@ def test_a_job_done_twice_is_paid_twice(tmp_path: Path) -> None:
     serving.close()
     led.close()
     run = View(Folder(tmp_path), clock).run("c1")
-    assert run is not None and run["dollars"] == 3
+    assert run is not None and run["dollars"] == 3 and run["at_least"] is False
     assert [job["state"] for job in run["jobs"]] == ["failed", "done", "done"]
     assert run["problems"] == ["the machine was lost"]
 
@@ -128,6 +131,116 @@ def test_a_broken_store_never_disturbs_the_work(tmp_path: Path) -> None:
     progress.add()
     live.note("hello")
     live.point(1, {"loss": 1})
+
+
+def test_old_sheets_that_cannot_be_deleted_stop_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = tmp_path / "run-old.json"
+    old.write_text("{}")
+    os.utime(old, (1, 1))
+
+    def refused(self: Path, missing_ok: bool = False) -> None:
+        raise PermissionError("read only")
+
+    monkeypatch.setattr(Path, "unlink", refused)
+    with live.leading(Folder(tmp_path), "desk", cycle="c1"):
+        live.note("hello")
+    monkeypatch.undo()
+    [run] = View(Folder(tmp_path)).runs()
+    assert run["cycle"] == "c1" and run["unreadable"] == 1
+
+
+def test_odd_values_and_broken_sheets_hide_nothing_else(tmp_path: Path) -> None:
+    with live.leading(Folder(tmp_path), "desk", cycle="c1"), live.working("train/a"):
+        live.thing("job", "train/a", state="running")
+        numbers: Any = {"loss": None, "reward": 0.5}
+        live.point(1, numbers, watch={"drop": (float("nan"), 0.1)})
+        live.lesson(1, "examples", 5)  # type: ignore[arg-type]
+        live.point(2, {"loss": 0.5})
+    assert not any("NaN" in path.read_text() for path in tmp_path.glob("*.json"))
+    (tmp_path / "empty.json").write_text("")
+    (tmp_path / "half.json").write_text('{"kind": "run"}')
+    run = View(Folder(tmp_path)).run("c1")
+    assert run is not None and run["unreadable"] == 2
+    steps = [(p["step"], p.get("loss")) for p in run["jobs"][0]["points"]]
+    assert steps in ([(2, 0.5)], [(1, None), (2, 0.5)])
+
+
+def test_a_store_that_hangs_costs_its_patience_only_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(written, "PATIENCE", 0.5)
+    monkeypatch.setattr(written, "_slow", False)
+    release = threading.Event()
+
+    class Hanging(Folder):
+        def write(self, name: str, text: str) -> None:
+            release.wait(30)
+
+    began = time.monotonic()
+    with live.leading(Hanging(tmp_path), "desk", cycle="c1"):
+        for n in range(3):
+            with live.working(f"train/{n}"):
+                pass
+    release.set()
+    assert time.monotonic() - began < 1.5
+
+
+def test_two_runs_in_one_process_never_mix(tmp_path: Path) -> None:
+    a, b = Folder(tmp_path / "a"), Folder(tmp_path / "b")
+    with live.leading(a, "a", cycle="a"), live.working("train/a"):
+        live.note("of a")
+        with live.leading(b, "b", cycle="b"), live.working("train/b"):
+            live.note("secret of b")
+            live.lesson(1, "examples", [{"asked": "secret of b"}])
+        live.note("nobody knows whose")
+    [run] = View(a).runs()
+    told = json.dumps(View(a).run("a"))
+    assert run["state"] == "done" and "of a" in told and "secret" not in told
+    assert "another run" in told and "whose" not in told
+    assert not b.names()
+    with live.leading(b, "b", cycle="b"):
+        live.note("alone again")
+    assert "alone again" in json.dumps(View(b).run("b"))
+
+
+def test_what_a_test_asks_is_in_no_problem(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="the question"):
+        with live.leading(Folder(tmp_path), "desk", cycle="c1"):
+            live.thing("job", "measure/new", state="running")
+            with live.working("measure/new"):
+                raise ValueError("the question")
+    told = " ".join(path.read_text() for path in tmp_path.glob("*.json"))
+    assert "ValueError" in told and "sealed" in told and "the question" not in told
+
+
+def test_a_model_that_served_before_counts_only_while_the_run_goes_on(tmp_path: Path) -> None:
+    clock = Clock()
+    serving = sheet(tmp_path, clock, "serving", "model", dollars_an_hour=3600)
+    clock.now += 50
+    led = sheet(tmp_path, clock, "run", "desk", cycle="c1")
+    clock.now += 10
+    led.close()
+    clock.now += 500
+    serving.close()
+    run = View(Folder(tmp_path), clock).run("c1")
+    assert run is not None and run["dollars"] == 10
+
+
+def test_a_release_keeps_its_course(tmp_path: Path) -> None:
+    clock = Clock()
+    for known in (0, 30):
+        led = sheet(tmp_path, clock, "run", "desk", cycle="c1")
+        for more in (0, 0, 10):
+            clock.now += 1
+            led.thing("release", "new", {"known": known + more, "share": 0.1})
+        led.close()
+    run = View(Folder(tmp_path), clock).run("c1")
+    assert run is not None
+    [release] = run["releases"]
+    assert release["known"] == 40
+    assert [one["known"] for one in release["course"]] == [0, 10, 30, 40]
 
 
 def test_a_failure_is_shown_and_passed_on(tmp_path: Path) -> None:
@@ -194,6 +307,9 @@ def test_only_someone_with_the_code_sees_anything(tmp_path: Path) -> None:
         assert "default-src 'none'" in headers["Content-Security-Policy"]
         assert asked(server, "/runs/c2", cookie)[0] == 404
         assert asked(server, "/runs", cookie, "POST")[0] == 501
+        # The link stays in the browser's history. There it works, and nowhere else.
+        assert asked(server, f"/?code={server.code}", cookie)[0] == 303
+        assert asked(server, f"/?code={server.code}")[0] == 403
     finally:
         server.shutdown()
         server.server_close()

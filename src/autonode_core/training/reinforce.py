@@ -36,7 +36,6 @@ from autonode_core.training.rollouts import (
     Codec,
     RewardWatch,
     Rollout,
-    by_task,
     collect,
     grouped,
     note_marks,
@@ -196,12 +195,9 @@ def reinforce(
             latest = watch.add(rollouts, rewards, practice.groups, job.choice is not None)
         finally:
             # Also the step that made the watch stop. The trainer counts a step once it is done.
-            ends = by_task(rollouts, earned, job.attempts)
             numbers = watch.history[before] if len(watch.history) > before else {}
-            live.point(now + 1, numbers, tasks=ends, watch=watch.readings)
-            if live.watched():
-                about = chosen, rollouts, earned, ends, job.attempts
-                live.lesson(now + 1, "tasks", shown.tasks(*about))
+            about = chosen, rollouts, earned, job.attempts
+            shown.tell_step(now + 1, numbers, watch.readings, *about)
         write_whole(notes, json.dumps(watch.history))
         print(f"step {now}", {k: round(v, 3) for k, v in latest.items()}, flush=True)
         # The best and the worst attempt at the first task.
