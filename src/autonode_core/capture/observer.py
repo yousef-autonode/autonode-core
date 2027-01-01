@@ -26,6 +26,8 @@ T = TypeVar("T")
 
 # How the model gateway learns what a request belongs to.
 TASK, ATTEMPT, SEQUENCE = "X-AutoNode-Task", "X-AutoNode-Attempt", "X-AutoNode-Sequence"
+# Which version of which agent made the request.
+HARNESS = "X-AutoNode-Harness"
 
 
 def event_id(attempt_id: str, sequence: int) -> str:
@@ -94,8 +96,10 @@ class Capture:
 
 
 class Observer:
-    def __init__(self, capture: Capture) -> None:
-        self._capture = capture
+    def __init__(self, capture: Capture, harness: str | None = None) -> None:
+        """harness names the agent and its version. Core trains a model for an agent only if it can
+        run that very version."""
+        self._capture, self._harness = capture, harness
 
     def task(
         self,
@@ -122,22 +126,28 @@ class Observer:
             )
 
         self._capture.hand_over(make)
-        return ObservedTask(self._capture, name)
+        return ObservedTask(self._capture, name, self._harness)
 
 
 class ObservedTask:
-    def __init__(self, capture: Capture, task_id: str) -> None:
-        self._capture, self.task_id = capture, task_id
+    def __init__(self, capture: Capture, task_id: str, harness: str | None = None) -> None:
+        self._capture, self.task_id, self._harness = capture, task_id, harness
 
     def attempt(self) -> "Attempt":
-        return Attempt(self._capture, self.task_id)
+        return Attempt(self._capture, self.task_id, harness=self._harness)
 
 
 class Attempt:
     """Safe to share between threads, for agents that call several tools at once."""
 
-    def __init__(self, capture: Capture, task_id: str, parent: str | None = None) -> None:
-        self._capture, self._task_id = capture, task_id
+    def __init__(
+        self,
+        capture: Capture,
+        task_id: str,
+        parent: str | None = None,
+        harness: str | None = None,
+    ) -> None:
+        self._capture, self._task_id, self._harness = capture, task_id, harness
         self.attempt_id = uuid4().hex
         self._next = 0
         self._ended = False
@@ -168,6 +178,7 @@ class Attempt:
             TASK: self._task_id,
             ATTEMPT: self.attempt_id,
             SEQUENCE: str(first),
+            **({HARNESS: self._harness} if self._harness else {}),
             "traceparent": f"00-{trace}-{span}-01",
         }
 
@@ -208,7 +219,7 @@ class Attempt:
     def _branch(self, why: str) -> "Attempt":
         sequence = self._reserve()
         parent = event_id(self.attempt_id, sequence)
-        child = Attempt(self._capture, self._task_id, parent)
+        child = Attempt(self._capture, self._task_id, parent, self._harness)
         self._event(sequence, EventKind.HANDOFF, {"to": child.attempt_id, "why": why})
         return child
 

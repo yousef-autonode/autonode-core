@@ -53,10 +53,11 @@ def decisions(demo: Demonstration, note: str | None, render: Render) -> list[Dec
         raise ContractError("correction_leaked", "the student's side holds the correction")
     told = plain if note is None else instruct(plain, note)
     points = []
-    for index, message in enumerate(plain):
-        if message["role"] == "assistant":
-            student = render(plain[:index], demo.tools, True)
-            points.append(Decision(student, render(told[:index], demo.tools, True)))
+    # Without instructions of its own, the agent's conversation is one longer with the note.
+    shift = len(told) - len(plain)
+    for index in demo.learned():
+        student = render(plain[:index], demo.tools, True)
+        points.append(Decision(student, render(told[: index + shift], demo.tools, True)))
     return points
 
 

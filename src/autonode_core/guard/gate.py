@@ -362,7 +362,7 @@ class Gate:
         """Whether a record without the change proves that it was not made. Not if the record
         changed in another way, or if it looked the same after a call that went through."""
         return (
-            rule.shown
+            rule.shown is not False
             and digest_of(now) == digest_of(earlier.before)
             and not any(
                 one.state is State.DONE

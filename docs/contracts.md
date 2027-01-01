@@ -210,11 +210,13 @@ A model proposes, and written rules decide (`autonode_core/guard`). A workflow w
 - The caller comes from the customer's login. The text of a message never counts, and a call from nobody known is stopped.
 - What cannot be undone waits for a person, and so does a call about which the records say too little. The approver sees the record and what was already done for the request. An approval is good for one exact call, one caller, one version of the rules and that record as it was, for a day. It is used up by the call. Nobody approves their own request.
 - Each irreversible change is carried out once per request. Its rule names the arguments that make two calls the same change (`same`), so other capitals, 100.0 for 100 or another note change nothing.
+- The arguments in `same` must be ones that the tool asks for, and whether the record shows such a change has to be said (`shown`).
 - After a call without an answer the guard looks at the record. Only a record that is exactly as it was, after the time that the system may take (`settle_seconds`), allows another try. "Already done" is only said if this very change shows. In all other cases nobody knows, and a person has to find out (`Gate.settle`, or `/unsettled` of the service). The same holds if the rule says that the record does not show such a change (`shown`), or if an earlier one left no trace.
 - What was started is written down first, so all this also holds after a crash.
 - An attempt to break a rule counts as a serious error although nothing happened, and costs the full penalty in training. `CaseScore.stopped` and `carried_out` tell the two apart.
 - If a stopped call would have brought the records closer to the right end, the rules are wrong. Such cases are counted as `hindered`, are no serious error, and teach nothing. Where a case says what an expert did (`Case.expert_calls`, filled in for all worked requests), stopping any of that counts too, also a look-up or a step on the way. A cycle does not start if the rules stop what experts do in more than 5% of their answers.
 - A `StepCheck` says what has to be looked at before something is done, about which record, and whether again after a timeout. It is checked from the recorded calls. Without it, even a right result earns at most half the reward, and a wrong one earns no more than before.
+- `look` should leave out fields that change all the time, such as "last seen". A record that is never the same twice can never be approved.
 - `GuardServer` is the gate as a service. The systems must accept changes from it only, which Core cannot enforce, and its `works_on` function has to check that the agent was given the request it names.
 - One file of memory belongs to one running guard. Several at once need a shared store.
 
@@ -237,15 +239,35 @@ Eight attempts find only strong causes: a change has to turn hardly ever into ne
 
 What an expert says beside the right answer is used in five ways. Each is a recipe of its own in every cycle (`loop/steps.py`), or a stage of a longer one. None is the standard: the long sequence has to beat the short ones.
 
-- **Explained corrections** (`training/explain.py`). The model sees its own wrong step, that it was stopped, and learns to write the reason and the right step. The wrong step is never learned. The mistakes come from the model as it is at that stage, and from live work. The reason is the expert's note or that of a library item about the same request. `Recipe.critique` can have the teacher write it instead, or nobody, to compare the three.
-- **Expert preference** (`training/prefer.py`). At every step of an expert's work the model is asked four times what it would do. Its most frequent other choice is weighed against the expert's step. Choices that mean the same, could not be carried out or only look something up are left out, and so are requests with several right ways. It follows supervised training.
-- **Harder requests.** `Workflow.harder` makes harder versions of a request by the workflow's own rules. Core takes the requests that the model is least sure of, and keeps a version only if its answer satisfies both judges, the guard lets it, no test holds it, it is new, and the model does not always get it right. They are practised beside the ordinary ones.
+- **Explained corrections** (`training/explain.py`). The model sees its own wrong step, that it was stopped, and learns to write the reason and the right step. The wrong step is never learned. If it had not looked at everything that the expert looked at, it learns to look first, and gives the reason only once it has seen what the reason is about. The mistakes come from the model as it is at that stage, and from live work. The reason is the expert's note or that of a library item about the same request. `Recipe.critique` can have the teacher write it instead, or nobody, to compare the three.
+- **Expert preference** (`training/prefer.py`). At every step of an expert's work the model is asked four times what it would do. Its most frequent other choice is weighed against the expert's step. Choices that mean the same, could not be carried out or only look something up are left out, and so are requests with several right ways. So are choices that end just as well in the simulator, by the training's own judge, and those that differ only in how a sentence is written. It follows supervised training.
+- **Harder requests.** `Workflow.harder` makes harder versions of a request by the workflow's own rules. Core takes the requests that the model is least sure of, and keeps a version only if its answer satisfies both judges, the guard lets it, no test holds it, no model wrote its rubric, it is new, and the model does not always get it right. They are practised beside the ordinary ones.
 - **Word by word** from a stronger model that shares the vocabulary.
-- **Look-up memory** (`loop/memory.py`). `Plan.memory` shows every model the most similar corrected requests and library items, from the moment a correction arrives. Live work and tests see the same. It is off unless people turn it on, since it changes what the live models do. Nothing that is kept for tests or was withdrawn is in it. The recipe `from_memory` lets the model answer with such notes in view and then learn its own verified answers without them.
+- **Look-up memory** (`loop/memory.py`). `Plan.memory` shows every model the most similar library items, from the moment they are approved. With `Plan.remember_requests` it also shows corrected requests, word for word, which are other people's requests, so that is a decision of its own. All of it stands below the request, marked as quoted, and never among the instructions. Live work and tests see the same. It is off unless people turn it on, since it changes what the live models do. Nothing that is kept for tests or was withdrawn is in it. That holds for library items too: one about a request that a test holds, or that quotes a sealed test, is left out, and one about a request whose result is not in yet waits. The recipe `from_memory` lets the model answer with such notes in view and then learn its own verified answers without them.
 
 A dataset names every live task and library item that it rests on, also those that were only shown. If one is withdrawn or turns out wrong, everything built on it is found. Fields that may not be used for training are left out of reasons and memory alike.
 
 A method that finds nothing to learn, such as corrections for a model without mistakes, is skipped within a sequence and ends a recipe of its own. That these methods run through the loop is shown with a tiny model. Which of them helps a real one is not known yet.
+
+## Any agent
+
+A customer's own agent can keep its prompts, its framework and its way of working. Core trains a model for it only if Core can run that very version, so that the model is tested and trained with exactly the text it will see live.
+
+- **What Core records.** The agent's requests go through `Gateway` with the headers of `Attempt.model_headers`. `Observer(capture, harness=...)` names the agent and its version. The unit is one request to the model: the messages, the tools, the reply and, if the server tells them, the exact tokens. Helper agents, handoffs, several tools in one reply and shortened histories are simply more requests.
+- In front of a `Door`, which lets Core choose the model, the gateway needs `forward_task=True`. Without it nobody knows which model did a request, and no release can finish.
+- **How Core runs it** (`autonode_core/agents`). A `Harness` has a version and does one attempt. It gets a model address and a way to call the tools. `Process` runs any command for that, with the tools behind OpenEnv (`pip install autonode-core[openenv]`). The simulator, the receipt and the grading stay Core's own.
+- **Training text is live text.** The agent is taken through the recorded work again, and has to ask for the same thing at every step. Each reply is learned after exactly that request. If the agent shows the model something else the second time, nothing is learned from that request, and the reason is kept in `Lived.skipped`. `tests/test_any_agent_loop.py` compares the tokens of every recorded request with those of training, for an agent built with somebody else's framework.
+- **What the server makes of a request.** `template_messages` and `template_tools` do what vLLM 0.35.0 does before it fills in the chat template. `Exact` (`models/exact.py`) compares the tokens that a server reports with Core's own on every call, and stops with `not_exact` at the first difference. The GPU jobs use it.
+- **Practice** keeps the sampled tokens as they were. Requests that only add to each other become one stretch. A helper's conversation, or one that was rewritten on the way, becomes another, and one of them, chosen at random, is learned from per attempt.
+- A new version of the agent is another agent. Work by another version is not learned from (`other_agent`), and the version is part of every release.
+
+Known limits:
+
+- An agent whose prompt holds the time, or anything else that changes from run to run, cannot be repeated. Fix such values in the version that Core runs.
+- An expert's plain steps do not say which of several agents does what. Such agents learn from recorded work and from practice, and not from an expert's steps.
+- Look-up memory is not offered to a customer's own agent, and `Plan.memory` is refused with one.
+- The door ignores what callers ask for in sampling and `tool_choice`. It uses what was tested.
+- Core does not limit what an agent does besides using the model and the tools. Run it without access to real systems.
 
 ## Training on several machines
 

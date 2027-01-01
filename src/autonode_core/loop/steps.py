@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from autonode_core.agents import Harness, lead, replies_for
 from autonode_core.continual import (
     Always,
     Curated,
@@ -43,7 +44,7 @@ from autonode_core.contracts import (
 from autonode_core.contracts.base import digest_of
 from autonode_core.contracts.expertise import Expertise, Purpose
 from autonode_core.data import Behind
-from autonode_core.environments import Case, Receipt
+from autonode_core.environments import Action, Case, Receipt, Simulator, ToolCall, ToolResult
 from autonode_core.errors import ContractError, PolicyViolation
 from autonode_core.evaluation import (
     CaseScore,
@@ -63,7 +64,7 @@ from autonode_core.loop.exams import Seen
 from autonode_core.loop.memory import Memory, from_library, from_work, handled, marks
 from autonode_core.loop.platform import Asked, Questions, opening
 from autonode_core.loop.retries import Retries
-from autonode_core.loop.workflow import Mistake, Worked
+from autonode_core.loop.workflow import Mistake, Worked, Workflow
 from autonode_core.models import Decoding, Generation, ModelManifest
 from autonode_core.models.engine import Message
 from autonode_core.policy import Use
@@ -96,7 +97,8 @@ from autonode_core.selection import (
     summarize,
     tune,
 )
-from autonode_core.training import JOBS, Demonstration, Lesson, TrainingJob, explained
+from autonode_core.training import JOBS, Demonstration, Lesson, TrainingJob, as_asked, explained
+from autonode_core.training.explain import Led
 from autonode_core.workflows import TaskSpec
 
 LOOP = Provenance(source="autonode", producer="loop")
@@ -171,8 +173,9 @@ class Material:
     dataset_id: str
     # In a fixed random order, so that a share of them is as varied as the whole.
     worked: tuple[Worked, ...]
-    # The answers as training examples, by the message that opens the request.
-    answers: dict[str, Demonstration]
+    # The answers as training examples, by the message that opens the request. An agent of the
+    # customer's own may ask the model several separate things about one.
+    answers: dict[str, list[Demonstration]]
 
     @property
     def origins(self) -> dict[str, str]:
@@ -248,12 +251,20 @@ class Steps:
         if denied:
             raise PolicyViolation("missing_permission", f"training may not use {', '.join(denied)}")
         lived = there.lived(frozen.cutoff)
+        _require_same_agent(workflow, lived)
         about = {
             "live": len(lived),
             "worked": sum(one.worked is not None for one in lived),
             "skipped": _counted(one.skipped for one in lived if one.worked is None),
         }
-        found = self._explained([one.worked for one in lived if one.worked is not None])
+        withdrawn = there.withdrawn()
+        found = self._explained(
+            [
+                one.worked
+                for one in lived
+                if one.worked is not None and not one.worked.rests_on & withdrawn
+            ]
+        )
         found += [worked.with_expert_calls() for worked in workflow.practice(self.plan.practice)]
         found, about["stopped_by_guard"] = self._let_through(found, lived)
         by_model = [one for one in found if one.case.rubric and one.case.rubric.drafted_by]
@@ -304,7 +315,7 @@ class Steps:
         evaluator = there.session("evaluator")
         about = {one.record_id: one.task_id for one in evaluator.all(Correction)}
         about |= {one.record_id: one.task_id for one in evaluator.all(Event)}
-        for item in there.library(Purpose.TRAIN):
+        for item, _ in there.open_items(Purpose.TRAIN)[0]:
             for task in {about.get(link.record_id, link.record_id) for link in item.sources}:
                 if item.reason:
                     said.setdefault(task, []).append(item)
@@ -352,6 +363,7 @@ class Steps:
             f"#{uuid4().hex[:12]}",
             origins,
             behind,
+            workflow.harness,
         )
         return made.dataset.record_id, made.demonstrations
 
@@ -370,8 +382,10 @@ class Steps:
             if not path.exists():
                 self._write(path.name, self._gather(worked))
             return self.material(path.read_text())
-        answers = [Demonstration(**demo) for demo in found["answers"]]
-        return Material(dataset_id, worked, {_opening(demo): demo for demo in answers})
+        answers: dict[str, list[Demonstration]] = {}
+        for demo in (Demonstration(**one) for one in found["answers"]):
+            answers.setdefault(demo.opening, []).append(demo)
+        return Material(dataset_id, worked, answers)
 
     def verified(
         self,
@@ -679,7 +693,7 @@ class Steps:
 
     def asked(self, model: str, cases: Sequence[Case], retry: bool = True, **told: Any) -> Asked:
         """The first try is the model's best guess. With retry, failed cases are tried again."""
-        first = Decoding(max_tokens=self._workflow.reply_tokens)
+        first = self._workflow.decoding
         again = [first.model_copy(update={"temperature": 0.7, "seed": seed}) for seed in (1, 2)]
         return Asked(
             work=self.deployment.work,
@@ -705,7 +719,8 @@ class Steps:
         request itself, and what that rests on."""
         workflow = self._workflow
         entries = from_work(workflow, material.worked)
-        entries += from_library(self.deployment.library(Purpose.LOOK_UP))
+        items, _ = self.deployment.open_items(Purpose.LOOK_UP)
+        entries += from_library(items)
         memory = Memory(entries, self.plan.memory or REMEMBERED)
         notes, behind = {}, {}
         for one in worked:
@@ -755,6 +770,8 @@ class Steps:
             family_of=lambda score: together[score.case_id],
             parallel=self.plan.parallel_trials,
         )
+        # The marks may name the model they were written for. This is the one that was compared.
+        decision = decision.model_copy(update={"incumbent": self._parent_name()})
         path = self._write(self._decision(decision.digest()[7:19]), decision.model_dump_json())
         path.with_suffix(".evidence").write_text(supervision.model_dump_json(indent=2))
         trainer = there.session("trainer")
@@ -776,6 +793,11 @@ class Steps:
             compute=decision.compute + spent,
             reason=decision.reason,
         )
+
+    def _parent_name(self) -> str:
+        base = self.deployment.base
+        known = self._parent_model()
+        return f"{base.source}@{base.revision}" if known.startswith("untrained") else known
 
     def _decision(self, name: str) -> str:
         return f"decision-{self.deployment.name}-{name}.json"
@@ -1075,15 +1097,22 @@ class _Trainer:
         """Longer work than usual needs longer limits, and then fewer attempts at a time."""
         workflow = self._there.workflow
         usual = workflow.prompt_tokens <= 4096 and workflow.reply_tokens <= 512
+        if method is Method.REINFORCEMENT:
+            # As many steps as in the tests, and room for a conversation as long as a server takes.
+            room: dict[str, Any] = {
+                "max_turns": workflow.max_steps,
+                "max_attempt_tokens": workflow.context,
+                "several_calls": workflow.several_calls,
+            }
+            if not usual:
+                room |= {
+                    "max_tokens": workflow.prompt_tokens,
+                    "max_reply_tokens": workflow.reply_tokens,
+                    "batch_size": 1,
+                }
+            return room
         if usual:
             return {}
-        if method is Method.REINFORCEMENT:
-            return {
-                "max_tokens": workflow.prompt_tokens,
-                "max_reply_tokens": workflow.reply_tokens,
-                "max_attempt_tokens": max(3000, workflow.reply_tokens),
-                "batch_size": 1,
-            }
         return {"max_tokens": workflow.context, "batch_size": 1}
 
     def _lesson(
@@ -1102,12 +1131,15 @@ class _Trainer:
             # Where several ways are right, the expert's is not better than the others.
             chosen = [w for w in worked if method is not Method.PREFERENCE or not w.others]
             openings = [opening(one.case) for one in chosen]
-            answers = [material.answers[o] for o in openings if o in material.answers]
+            answers = [demo for o in openings for demo in material.answers.get(o, ())]
             if not answers:
                 return material.dataset_id, None, 0
             workflow = self._there.workflow
-            reads = workflow.reads(material.worked) if method is Method.PREFERENCE else ()
-            return material.dataset_id, Lesson(answers, reads=sorted(reads)), 0
+            if method is not Method.PREFERENCE:
+                return material.dataset_id, Lesson(answers), 0
+            reads = sorted(workflow.reads(material.worked))
+            tried = [one.case for one in chosen]
+            return material.dataset_id, Lesson(answers, reads=reads, cases=tried), 0
         if method is Method.EXPLAINED_CORRECTION:
             return self._explained(recipe, model, worked)
         behind: Behind = {}
@@ -1155,15 +1187,16 @@ class _Trainer:
         demos = [
             demo
             for (one, mistake), why in zip(found, reasons, strict=True)
-            if (
-                demo := explained(
-                    workflow.spec,
-                    one.case.inputs,
-                    (mistake.steps, mistake.message),
-                    (one.answer.steps, one.answer.final_message),
-                    why,
-                    lambda tool: tool not in reads,
-                )
+            for demo in explained(
+                workflow.spec,
+                one.case.inputs,
+                (mistake.steps, mistake.message),
+                (one.answer.steps, one.answer.final_message),
+                why,
+                lambda tool: tool not in reads,
+                None
+                if workflow.harness is None
+                else led_through(workflow.harness, workflow.spec, workflow.simulator, one.case),
             )
         ]
         return dataset_id, Lesson(demos) if demos else None, seconds
@@ -1203,17 +1236,21 @@ class _Trainer:
         sure, spent = self._sureness(model, [one.case for one in seeds])
         wanted = max(1, round(HARDER_SHARE * len(worked)))
         kept, known = there.exams.kept(workflow), {workflow.request_of(w.case) for w in worked}
+        names = {w.case.case_id for w in material.worked}
         made: list[Worked] = []
         for one in sorted(seeds, key=lambda one: sure[one.case.case_id]):
             if len(made) >= wanted:
                 break
             for other in workflow.harder(one, VERSIONS):
                 # It rests on whatever the first one rests on, whoever made it.
-                other = replace(other, origin=one.origin, taught_by=one.taught_by)
+                other = replace(other, origin=one.origin, taught_by=one.taught_by, shown=one.shown)
                 other = other.with_expert_calls()
-                request = workflow.request_of(other.case)
+                request, rubric = workflow.request_of(other.case), other.case.rubric
+                if other.case.case_id in names or (rubric and rubric.drafted_by):
+                    continue
                 if request not in known and steps._free(other, kept) and self._proven(other):
                     known.add(request)
+                    names.add(other.case.case_id)
                     made.append(other)
         if not made:
             return material.dataset_id, None, spent
@@ -1240,7 +1277,7 @@ class _Trainer:
             work=self._there.work,
             model=model,
             decodings=tuple(
-                Decoding(temperature=0.7, seed=seed, max_tokens=workflow.reply_tokens)
+                workflow.decoding.model_copy(update={"temperature": 0.7, "seed": seed})
                 for seed in range(1, TRIES + 1)
             ),
             each=True,
@@ -1309,6 +1346,45 @@ class _Trainer:
         return name, manifest, float(metrics["seconds"])
 
 
+def led_through(harness: Harness, spec: TaskSpec, simulator: Simulator, case: Case) -> Led:
+    """How the customer's own agent shows the model that a step of it was stopped."""
+
+    def led(
+        steps: Sequence[ToolCall], result: ToolResult, then: Sequence[Action]
+    ) -> list[Demonstration]:
+        [*said, _] = replies_for(harness, steps, "")
+        first = len(said)
+        # One after the other, since each is learned after what the one before it showed.
+        further = [a.model_copy(update={"at_once": False}) for a in then if isinstance(a, ToolCall)]
+        # If it ends with a step, the agent goes on after that and needs something to end with.
+        last = then[-1]
+        said += replies_for(harness, further, "done" if isinstance(last, ToolCall) else _said(last))
+        about = harness, spec, simulator, case, steps, "", said
+        try:
+            _, asked = lead(*about, instead=(len(steps), result), further=len(further))
+        except ContractError as problem:
+            if problem.code != "not_repeatable":
+                raise
+            return []
+        if len(asked) < first + len(then):
+            return []
+        return as_asked(asked[first : first + len(then)], opening(case))
+
+    return led
+
+
+def _require_same_agent(workflow: Workflow, lived: Sequence[Lived]) -> None:
+    """A model is trained for the agent that it will work for, so that one has to be known here."""
+    named = [one for one in lived if one.harness]
+    if not named:
+        return
+    newest = max(named, key=lambda one: one.task.decision_at)
+    ours = None if workflow.harness is None else workflow.harness.version
+    if newest.harness != {ours}:
+        theirs = ", ".join(sorted(str(name or "one without a name") for name in newest.harness))
+        raise ContractError("other_agent", f"live work is done by {theirs}, not {ours or 'Core'}")
+
+
 _UNCORRECTED = "no expert has corrected it yet"
 
 
@@ -1317,7 +1393,7 @@ def _origins(worked: Iterable[Worked]) -> dict[str, str]:
 
 
 def _items(worked: Iterable[Worked]) -> dict[str, tuple[tuple[str, str], ...]]:
-    return {w.case.case_id: tuple(("expertise", n) for n in w.taught_by) for w in worked}
+    return {w.case.case_id: (*(("expertise", n) for n in w.taught_by), *w.shown) for w in worked}
 
 
 def _made_by(producer: str) -> Provenance:
@@ -1403,5 +1479,5 @@ def _most(found: Any) -> list[tuple[Cause, int]]:
     return sorted(outside, key=lambda item: -item[1])
 
 
-def _opening(demo: Demonstration) -> str:
-    return str(demo.messages[1]["content"])
+def _said(action: Action) -> str:
+    return action.text if isinstance(action, ToolCall) else action.message

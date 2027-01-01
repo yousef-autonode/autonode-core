@@ -47,6 +47,7 @@ autonode dry-run valid/*.json --policy access_policy.json --identity capture --s
 | `store/` | An append-only ledger that applies the policy on every read and write |
 | `environments/` | Runs an agent on a case with resets, faults and limits, and keeps a receipt |
 | `capture/` | Records attempts without holding them up, and rebuilds them for training |
+| `agents/` | Runs an agent that somebody else built on Core's cases, and repeats what it did |
 | `data/` | Groups related cases, assigns splits, writes datasets, traces a withdrawn task |
 | `evaluation/` | Grades receipts, compares two models on matched cases, applies the thresholds |
 | `library/` | Asks experts about their decisions and keeps what they know: who said it, whether it holds, what depends on it |

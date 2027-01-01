@@ -98,7 +98,15 @@ class Here:
             judged = chosen.spec, chosen.simulator, chosen.reward
             place = self._folder / "models" / name
             metrics, made = teach(
-                method, job, lesson, self._model(start), judged, place, teacher=self._teacher
+                method,
+                job,
+                lesson,
+                self._model(start),
+                judged,
+                place,
+                (),
+                self._teacher,
+                chosen.harness,
             )
             return json.loads(json.dumps(metrics, default=str)), made.model_dump_json()
 

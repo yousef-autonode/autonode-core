@@ -58,14 +58,18 @@ def serve(
     options: Sequence[str] = (),
     adapters: Mapping[str, tuple[AdapterManifest, Path]] | None = None,
     timeout_seconds: float = 120,
+    tokens: bool = False,
 ) -> Iterator[ChatServer]:
-    """The server answers as the base model. Use for_model(name) to talk to an adapter."""
+    """The server answers as the base model. Use for_model(name) to talk to an adapter. With tokens
+    it also tells the exact tokens of each reply."""
     url = f"http://127.0.0.1:{PORT}"
     command = ["vllm", "serve", str(folder), "--served-model-name", "model", "--port", str(PORT)]
     command += ["--dtype", manifest.precision, "--max-model-len", str(max_length)]
     if manifest.reads_images:
         command += ["--language-model-only"]
     command += ["--enable-auto-tool-choice", "--tool-call-parser", manifest.tool_format]
+    # Some templates put text in parts together in their own way, which training would not know of.
+    command += ["--chat-template-content-format", "string"]
     command += options
     if adapters:
         for adapter, place in adapters.values():
@@ -87,7 +91,7 @@ def serve(
                 if server.poll() is not None or time.monotonic() > deadline:
                     raise EngineError("engine_unavailable", "vLLM did not start") from None
                 time.sleep(3)
-        yield ChatServer(url, "model", manifest.stop_token_ids, timeout_seconds)
+        yield ChatServer(url, "model", manifest.stop_token_ids, timeout_seconds, tokens=tokens)
     finally:
         server.terminate()
         server.wait(timeout=60)

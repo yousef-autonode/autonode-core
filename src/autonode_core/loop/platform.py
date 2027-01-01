@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from autonode_core import progress
+from autonode_core.agents.harness import opening as opening
 from autonode_core.continual.remote import Call, Permit
 from autonode_core.contracts import Method
 from autonode_core.contracts.base import Contract
@@ -17,7 +18,6 @@ from autonode_core.models import (
     Decoding,
     Engine,
     ModelManifest,
-    opening_messages,
     run_cases,
 )
 from autonode_core.models.engine import Message
@@ -76,7 +76,8 @@ class Asked(Contract):
                 cases: Sequence[Case], settings: tuple[Decoding, ...] = settings
             ) -> tuple[list[Receipt], list[int]]:
                 work = spec, simulator, workflow.reward
-                return teacher_attempts(*work, cases, told, settings)
+                how = 32, workflow.harness, workflow.limits
+                return teacher_attempts(*work, cases, told, settings, *how)
 
             place = folder / self.digest()[7:19]
             if self.each:
@@ -85,11 +86,6 @@ class Asked(Contract):
             receipts += made
             right += won
         return {"receipts": [receipt.model_dump_json() for receipt in receipts], "right": right}
-
-
-def opening(case: Case) -> str:
-    """The message a model is shown first, which is all that an engine can see of a case."""
-    return str(opening_messages({"instructions": ""}, case.inputs)[1]["content"])
 
 
 class Questions(Contract):
@@ -123,12 +119,13 @@ def measure_sets(
         engine = Corrected(engine, notes)
     counts = [len(cases) for cases in sets.values()]
     progress.expect(sum(count + ALONE * min(count, timed) for count in counts))
-    found, decoding = {}, Decoding(max_tokens=workflow.reply_tokens)
+    found, decoding = {}, workflow.decoding
     for name, cases in sets.items():
         work = workflow.spec, workflow.simulator
-        run = run_cases(*work, cases, engine, decoding)
+        limits, harness = workflow.limits, workflow.harness
+        run = run_cases(*work, cases, engine, decoding, limits, harness=harness)
         # One at a time, because replies are slower while many share the GPU.
-        alone = run_cases(*work, cases[:timed], engine, decoding, parallel=1)
+        alone = run_cases(*work, cases[:timed], engine, decoding, limits, 1, harness)
         receipts = [receipt.model_dump_json() for receipt in run.receipts]
         found[name] = {"receipts": receipts, "ms": alone.latency_ms(0.95)}
     return found

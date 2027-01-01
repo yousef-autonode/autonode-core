@@ -4,6 +4,7 @@ They run through the same runner, agent and grader as every other attempt.
 """
 
 import json
+import random
 import threading
 from collections.abc import Callable, Collection, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -12,10 +13,12 @@ from pathlib import Path
 from statistics import fmean
 from typing import Any
 
+from autonode_core.agents.harness import Harness, run_harness
 from autonode_core.environments import AttemptStatus, Case, Limits, Receipt, Simulator, run_attempt
 from autonode_core.errors import ContractError
 from autonode_core.evaluation import CaseScore, Grader, grade
 from autonode_core.models.agent import ModelAgent, template_messages
+from autonode_core.models.chat_http import Refused
 from autonode_core.models.engine import Decoding, Generation, Message
 from autonode_core.training.demonstrations import Render, Tokenize
 from autonode_core.training.practice import Group, worth, write_whole
@@ -47,6 +50,8 @@ class Codec:
     decode: Callable[[list[int]], str]
     parse: Parse
     end_of_turn: str
+    # The most tokens that a conversation may have, with the reply that is still to come.
+    longest: int | None = None
 
 
 @dataclass(frozen=True)
@@ -63,6 +68,8 @@ class Rollout:
     written: list[int]
     # Turns where the server would have shown the model's own words in another layout.
     rewritten_turns: int
+    # How many separate conversations the attempt had. Only one of them is in here.
+    conversations: int = 1
 
 
 class Together:
@@ -139,17 +146,15 @@ class _TokenEngine:
             # Only the environment's words are new. The model's own tokens stay as it wrote them.
             added = self.codec.tokenize(self._since_reply(messages, tools, shown))
             self._extend(added, [0.0] * len(added), 0)
+        if _too_long(self.codec, len(self.prompt_ids) + len(self.completion_ids)):
+            # There is no room for another word, so the attempt ends without a reply.
+            return Generation("", (), "length", len(self.prompt_ids), 0, 0.0)
         ids, logprobs = self.together.ask(self.prompt_ids + self.completion_ids)
         if len(ids) != len(logprobs) or not ids:
             raise ContractError("bad_reply", "every token needs a log probability")
         self._extend(ids, logprobs, 1)
-        raw = self.codec.decode(ids)
-        finished = raw.endswith(self.codec.end_of_turn)
-        text, calls = self.codec.parse(raw.removesuffix(self.codec.end_of_turn), tools)
-        # A reply cut off by the limit cannot be continued as the same conversation.
-        calls = calls if finished else []
-        reason = "tool_calls" if calls else "stop" if finished else "length"
-        return Generation(text, tuple(calls), reason, len(self.prompt_ids), len(ids), 0.0)
+        text, calls, reason = _read(self.codec, ids, tools)
+        return Generation(text, calls, reason, len(self.prompt_ids), len(ids), 0.0)
 
     def _since_reply(self, messages: list[Message], tools: list[dict[str, Any]], shown: str) -> str:
         """What the template puts after the model's last turn."""
@@ -167,6 +172,88 @@ class _TokenEngine:
         self.written += [by_model] * len(ids)
 
 
+def _too_long(codec: Codec, tokens: int) -> bool:
+    return codec.longest is not None and tokens >= codec.longest
+
+
+def _read(
+    codec: Codec, ids: list[int], tools: list[dict[str, Any]]
+) -> tuple[str, tuple[tuple[str, str], ...], str]:
+    raw = codec.decode(ids)
+    finished = raw.endswith(codec.end_of_turn)
+    text, calls = codec.parse(raw.removesuffix(codec.end_of_turn), tools)
+    # A reply cut off by the limit cannot be continued as the same conversation.
+    calls = calls if finished else []
+    return text, tuple(calls), "tool_calls" if calls else "stop" if finished else "length"
+
+
+@dataclass
+class Stretch:
+    """Calls of which each began with all that was read and written before. In tokens that is one
+    conversation."""
+
+    prompt_ids: list[int]
+    completion_ids: list[int]
+    logprobs: list[float]
+    written: list[int]
+
+    def goes_on(self, prompt: list[int]) -> bool:
+        so_far = self.prompt_ids + self.completion_ids
+        return prompt[: len(so_far)] == so_far
+
+
+def stretches(calls: Sequence[tuple[list[int], list[int], list[float]]]) -> list[Stretch]:
+    """The calls of an agent, each as the tokens it was shown, those it wrote and their log
+    probabilities, put together where nothing was rewritten. A subagent, a shortened conversation
+    or a template that changes earlier turns begins another stretch."""
+    found: list[Stretch] = []
+    for prompt, ids, logprobs in calls:
+        # The longest one that fits, since a subagent may begin like the agent that called it.
+        fits = [one for one in found if one.goes_on(prompt)]
+        if fits:
+            one = max(fits, key=lambda one: len(one.prompt_ids) + len(one.completion_ids))
+            added = prompt[len(one.prompt_ids) + len(one.completion_ids) :]
+        else:
+            one, added = Stretch(prompt, [], [], []), []
+            found.append(one)
+        one.completion_ids += added + ids
+        one.logprobs += [0.0] * len(added) + logprobs
+        one.written += [0] * len(added) + [1] * len(ids)
+    return found
+
+
+@dataclass
+class _CallEngine:
+    """The model's side of an attempt by an agent of the customer's own. Every call is kept as the
+    tokens it really was, whatever the agent does with the conversation in between."""
+
+    codec: Codec
+    together: Together
+    calls: list[tuple[list[int], list[int], list[float]]] = field(default_factory=list)
+
+    def generate(
+        self, messages: list[Message], tools: list[dict[str, Any]], decoding: Decoding
+    ) -> Generation:
+        prompt = self.codec.tokenize(self.codec.render(template_messages(messages), tools, True))
+        if _too_long(self.codec, len(prompt)):
+            raise Refused("the conversation is too long")
+        ids, logprobs = self.together.ask(prompt)
+        if len(ids) != len(logprobs) or not ids:
+            raise ContractError("bad_reply", "every token needs a log probability")
+        self.calls.append((prompt, ids, logprobs))
+        text, calls, reason = _read(self.codec, ids, tools)
+        return Generation(text, calls, reason, len(prompt), len(ids), 0.0)
+
+
+def _one_stretch(engine: _CallEngine, case: Case, draw: str) -> dict[str, Any]:
+    """The trainer takes one conversation for each attempt. Where there were several, each has the
+    same chance, so over many attempts all of them are learned from alike."""
+    if not engine.calls:
+        raise ContractError("attempt_failed", f"{case.case_id}: the agent asked the model nothing")
+    found = stretches(engine.calls)
+    return {**vars(random.Random(draw).choice(found)), "conversations": len(found)}
+
+
 def collect(
     spec: TaskSpec,
     simulator: Simulator,
@@ -176,14 +263,34 @@ def collect(
     codec: Codec,
     policy_step: int,
     limits: Limits | None = None,
+    harness: Harness | None = None,
+    several_calls: bool = False,
 ) -> list[Rollout]:
-    """One attempt per entry in cases. List a case several times to compare attempts at it."""
-    together = Together(sample, len(cases))
+    """One attempt per entry in cases. List a case several times to compare attempts at it. harness
+    is the agent that the model works for, if that is not Core's own."""
+    together, decoding = Together(sample, len(cases)), Decoding(several_calls=several_calls)
 
-    def attempt(case: Case) -> Rollout:
+    def through(harness: Harness, case: Case, number: int) -> Rollout:
+        engine = _CallEngine(codec, together)
+        try:
+            work = spec, simulator, case, harness, engine, decoding, limits
+            result, _ = run_harness(*work)
+        finally:
+            together.leave()
+        return Rollout(
+            receipt=result.receipt,
+            score=grade(grader, result.receipt),
+            policy_step=policy_step,
+            rewritten_turns=0,
+            **_one_stretch(engine, case, f"{policy_step}/{number}"),
+        )
+
+    def attempt(case: Case, number: int) -> Rollout:
+        if harness is not None:
+            return through(harness, case, number)
         engine = _TokenEngine(codec, together)
         try:
-            result = run_attempt(spec, simulator, case, ModelAgent(engine, Decoding()), limits)
+            result = run_attempt(spec, simulator, case, ModelAgent(engine, decoding), limits)
         finally:
             together.leave()
         if result.status is AttemptStatus.AGENT_ERROR:
@@ -202,7 +309,7 @@ def collect(
     if not cases:
         return []
     with ThreadPoolExecutor(len(cases)) as pool:
-        pending = [pool.submit(attempt, case) for case in cases]
+        pending = [pool.submit(attempt, case, number) for number, case in enumerate(cases)]
         together.serve()
         return [future.result() for future in pending]
 
@@ -376,6 +483,7 @@ class RewardWatch:
             # A case where every attempt earned the same teaches nothing.
             "groups_without_signal": sum(len(v) == 1 for v in by_case.values()) / len(by_case),
             "reply_tokens": sum(sum(r.written) for r in rollouts) / count,
+            "conversations": sum(r.conversations for r in rollouts) / count,
             "rewritten_turns": sum(r.rewritten_turns for r in rollouts) / count,
             "doubt": sum(r.score.doubt for r in rollouts) / count,
         }

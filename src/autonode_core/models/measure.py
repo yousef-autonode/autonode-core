@@ -4,6 +4,7 @@ from collections import Counter
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from autonode_core import progress
 from autonode_core.environments import (
@@ -17,8 +18,11 @@ from autonode_core.environments import (
 from autonode_core.errors import ContractError
 from autonode_core.evaluation.grading import CaseScore
 from autonode_core.models.agent import ModelAgent
-from autonode_core.models.engine import Decoding, Engine
+from autonode_core.models.engine import Decoding, Engine, Generation
 from autonode_core.workflows import TaskSpec
+
+if TYPE_CHECKING:
+    from autonode_core.agents.harness import Harness
 
 
 @dataclass(frozen=True)
@@ -55,15 +59,31 @@ def run_cases(
     decoding: Decoding,
     limits: Limits | None = None,
     parallel: int = 32,
+    harness: "Harness | None" = None,
 ) -> Run:
-    def attempt(case: Case) -> tuple[Receipt, ModelAgent]:
+    """harness is the agent that the model works for. Without one, Core's own."""
+    broke: list[str] = []
+
+    def through(harness: "Harness", case: Case) -> tuple[Receipt, list[Generation]]:
+        from autonode_core.agents.harness import about, run_harness
+
+        work = spec, simulator, case, harness, about(engine, case), decoding, limits
+        result, asked = run_harness(*work)
+        if result.error is not None:
+            broke.append(f"{case.case_id}: {result.error}")
+        progress.add(weight(parallel))
+        return result.receipt, [one.said for one in asked]
+
+    def attempt(case: Case) -> tuple[Receipt, list[Generation]]:
+        if harness is not None:
+            return through(harness, case)
         agent = ModelAgent(engine, decoding)
         result = run_attempt(spec, simulator, case, agent, limits)
         if result.status is AttemptStatus.AGENT_ERROR:
             # A server failure must stop the run, not be scored as the model's mistake.
             raise ContractError("attempt_failed", f"{case.case_id}: {result.error}")
         progress.add(weight(parallel))
-        return result.receipt, agent
+        return result.receipt, agent.generations
 
     with ThreadPoolExecutor(parallel) as pool:
         pending = [pool.submit(attempt, case) for case in cases]
@@ -72,7 +92,10 @@ def run_cases(
         except BaseException:
             pool.shutdown(cancel_futures=True)
             raise
-    replies = [generation for _, agent in done for generation in agent.generations]
+    if broke and len(broke) == len(done) > 1:
+        # One that a model confuses now and then is the model's fault. This is not.
+        raise ContractError("agent_broken", f"it never finished, such as {broke[0]}")
+    replies = [generation for _, said in done for generation in said]
     return Run(
         receipts=[receipt for receipt, _ in done],
         latencies_ms=[reply.latency_ms for reply in replies],

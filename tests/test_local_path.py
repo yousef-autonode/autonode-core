@@ -218,7 +218,9 @@ def test_every_method_trains_through_the_same_door(  # type: ignore[no-untyped-d
     work = HELPDESK.spec(), HELPDESK.simulator(), HELPDESK.reward()
     spec, right = HELPDESK.spec(), worked_by_expert(HELPDESK, cases)
     mistakes = [
-        explained(
+        demo
+        for one in right
+        for demo in explained(
             spec,
             one.case.inputs,
             ((), "No."),
@@ -226,12 +228,11 @@ def test_every_method_trains_through_the_same_door(  # type: ignore[no-untyped-d
             "Look first.",
             lambda tool: not tool.startswith("look"),
         )
-        for one in right
     ]
-    assert all(mistakes)
+    assert len(mistakes) == len(right)
     lessons = {
-        Method.EXPLAINED_CORRECTION: Lesson([one for one in mistakes if one]),
-        Method.PREFERENCE: Lesson(demos, reads=["look_up_request", "look_up_record"]),
+        Method.EXPLAINED_CORRECTION: Lesson(mistakes),
+        Method.PREFERENCE: Lesson(demos, reads=["look_up_request", "look_up_record"], cases=cases),
         Method.TOKEN_DISTILLATION: Lesson(demos),
         Method.SFT: Lesson(demos),
         Method.DISTILLATION: Lesson(demos),
@@ -309,7 +310,8 @@ def test_preference_moves_a_model_toward_the_expert(  # type: ignore[no-untyped-
         warmup_steps=0,
         beta=0.5,
     )
-    about = demos, HELPDESK.spec(), ["look_up_request", "look_up_record"], tmp_path / "new"
+    work = HELPDESK.spec(), HELPDESK.simulator(), HELPDESK.reward()
+    about = demos, work, cases, ["look_up_request", "look_up_record"], tmp_path / "new"
     found = prefer(job, manifest, tmp_path / "base", *about, worker=Idle())  # type: ignore[arg-type]
     assert found is not None
     steps = sum(bool(m.get("tool_calls")) for demo in demos for m in demo.messages)

@@ -8,7 +8,7 @@ import json
 import math
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from autonode_core.contracts.expertise import Expertise
@@ -17,12 +17,7 @@ from autonode_core.environments import Case
 from autonode_core.loop.workflow import Worked, Workflow
 from autonode_core.models import Decoding, Engine, Generation
 from autonode_core.models.engine import Message
-from autonode_core.training.teacher import instruct
-
-HEADER = (
-    "These are notes from earlier work. Their names, numbers and other details do not apply to"
-    " this request."
-)
+from autonode_core.training.teacher import instruct, quoted
 
 
 @dataclass(frozen=True)
@@ -65,7 +60,7 @@ class Memory:
         if not chosen:
             return Recalled("")
         sources = dict.fromkeys(source for entry in chosen for source in entry.sources)
-        return Recalled("\n\n".join([HEADER, *(e.text for e in chosen)]), tuple(sources))
+        return Recalled(quoted(entry.text for entry in chosen), tuple(sources))
 
 
 def from_work(workflow: Workflow, worked: Sequence[Worked]) -> list[Entry]:
@@ -79,14 +74,15 @@ def from_work(workflow: Workflow, worked: Sequence[Worked]) -> list[Entry]:
     return found
 
 
-def from_library(items: Iterable[Expertise]) -> list[Entry]:
+def from_library(items: Iterable[tuple[Expertise, frozenset[str]]]) -> list[Entry]:
+    """Each item comes with the marks of the requests that it is about."""
     found = []
-    for one in items:
+    for one, same in items:
         lines = [f"An expert said: {one.statement}"]
         lines += [f"Why: {one.reason}"] if one.reason else []
         lines += [f"Except: {told}" for told in one.exceptions]
         about = " ".join([one.case, *(f"{k} {v}" for k, v in one.known.items()), *lines])
-        found.append(Entry("\n".join(lines), _words(about), (("expertise", one.record_id),)))
+        found.append(Entry("\n".join(lines), _words(about), (("expertise", one.record_id),), same))
     return found
 
 
@@ -124,7 +120,9 @@ class Recalling:
     ) -> Generation:
         found = self._memory().recall(messages[1]["content"])
         told = instruct(messages, found.text) if found.text else messages
-        return self._engine.generate(told, tools, decoding)
+        said = self._engine.generate(told, tools, decoding)
+        # Whoever keeps the answer has to know what it rests on.
+        return replace(said, shown=found.sources)
 
 
 def _words(text: str) -> frozenset[str]:

@@ -97,6 +97,7 @@ def teach_once(
             (workflow.spec, workflow.simulator, workflow.reward),
             WEIGHTS / "candidates" / name,
             teacher=teacher,
+            harness=workflow.harness,
         )
         weights.commit()
         return metrics, exported.model_dump_json()
@@ -114,6 +115,7 @@ def teach_once(
 def attempt_once(key: str, asked_json: str) -> Any:
     from autonode_core.loop import Asked
     from autonode_core.models import serve
+    from autonode_core.models.exact import Exact, shown_in_training
     from autonode_testbench.workplace import WORKFLOWS
 
     def do() -> Any:
@@ -122,7 +124,9 @@ def attempt_once(key: str, asked_json: str) -> Any:
         print(f"{asked.model} started on {gpu_name()}", flush=True)
         folder, manifest = _folder(asked.model)
         workflow = WORKFLOWS[asked.work]
-        with serve(folder, manifest, workflow.context, timeout_seconds=600) as engine:
+        shown, room = shown_in_training(folder, manifest), workflow.context
+        with serve(folder, manifest, room, timeout_seconds=600, tokens=True) as server:
+            engine = Exact(server, shown)
             answer = asked.answer(workflow, engine, WEIGHTS / "attempts", weights.commit)
         return {**answer, "seconds": time.monotonic() - started}
 
@@ -185,14 +189,17 @@ def measure_once(
     from autonode_core.environments import Case
     from autonode_core.loop import measure_sets
     from autonode_core.models import serve
+    from autonode_core.models.exact import Exact, shown_in_training
     from autonode_testbench.workplace import WORKFLOWS
 
     def do() -> Any:
         print(f"started on {gpu_name()}", flush=True)
         cases = {name: [Case.model_validate(case) for case in of] for name, of in sets.items()}
         workflow = WORKFLOWS[work]
-        with serve(*_folder(model), workflow.context) as engine:
-            return measure_sets(workflow, engine, cases, notes=notes)
+        folder, manifest = _folder(model)
+        shown = shown_in_training(folder, manifest)
+        with serve(folder, manifest, workflow.context, tokens=True) as server:
+            return measure_sets(workflow, Exact(server, shown), cases, notes=notes)
 
     return once(key, do)
 

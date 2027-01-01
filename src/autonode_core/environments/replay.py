@@ -64,7 +64,7 @@ def reproduce(
     stopped = receipt.status is not AttemptStatus.FINISHED
     limits = Limits(max_steps=max(len(receipt.steps), 1)) if stopped else None
     result = run_attempt(spec, simulator, case, agent, limits, listener)
-    if result.receipt != receipt:
+    if result.receipt != receipt.model_copy(update={"replies": ()}):
         raise ContractError("not_reproduced", f"{case.case_id} went differently this time")
     return result
 

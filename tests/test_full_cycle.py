@@ -176,7 +176,7 @@ def test_a_model_that_solves_no_more_live_work_is_not_promoted(
     desk.live([701, 702])
     # Which model gets which request follows from this id. By chance, about one split in fifty makes
     # a model that is no better look better, as the confidence asked for allows.
-    same_id = functools.partial(Evaluation, record_id="one")
+    same_id = functools.partial(Evaluation, record_id="two")
     monkeypatch.setattr(loop_steps, "Evaluation", same_id)
 
     def only_in_tests(view: Any) -> Any:

@@ -231,6 +231,7 @@ def test_a_worker_makes_and_measures_attempts(job: Any, monkeypatch: pytest.Monk
     import shared
 
     from autonode_core import models
+    from autonode_core.models import exact
 
     served = []
 
@@ -242,6 +243,9 @@ def test_a_worker_makes_and_measures_attempts(job: Any, monkeypatch: pytest.Monk
     monkeypatch.setattr(job, "gpu_name", lambda: "NVIDIA A10")
     assert shared.gpu_name() != "NVIDIA A10"
     monkeypatch.setattr(job, "_folder", lambda model: (Path(model), BASE))
+    # There are no tokens here to compare. test_any_agent does that.
+    monkeypatch.setattr(exact, "shown_in_training", lambda folder, manifest: None)
+    monkeypatch.setattr(exact, "difference", lambda *_: None)
     cases = tuple(generate_cases(701, 5))
     asked = Asked(work="helpdesk", model=UNTRAINED, decodings=(Decoding(),), cases=cases)
     found = job.attempt_once.local("attempt", asked.model_dump_json())

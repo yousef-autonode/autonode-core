@@ -6,11 +6,12 @@ from typing import Any, cast
 
 from pydantic import JsonValue
 
+from autonode_core.agents.harness import Asked
 from autonode_core.data.dataset import Row
 from autonode_core.environments import ToolResult
 from autonode_core.errors import ContractError
 from autonode_core.models.agent import (
-    call_message,
+    add_call,
     opening_messages,
     result_message,
     template_messages,
@@ -33,6 +34,18 @@ class Demonstration:
     tools: list[dict[str, Any]]
     # The only messages to learn, by their place. Without it, everything the model said.
     trained: list[int] | None = None
+    # The request it belongs to, by the message that opens it for Core's own agent. Empty if that
+    # is the second message here.
+    request: str = ""
+
+    @property
+    def opening(self) -> str:
+        return self.request or str(self.messages[1]["content"])
+
+    def learned(self) -> list[int]:
+        """The places of the messages that are learned."""
+        said = [i for i, message in enumerate(self.messages) if message["role"] == "assistant"]
+        return said if self.trained is None else [i for i in said if i in self.trained]
 
 
 @dataclass(frozen=True)
@@ -57,9 +70,8 @@ def demonstration(spec: TaskSpec, row: Row) -> Demonstration:
                     raise ContractError("calls_at_once", f"{row.row_id} runs tools side by side")
                 waiting = True
                 calls += 1
-                messages.append(
-                    call_message(f"call_{calls}", step["tool_name"], step["tool_args"], said)
-                )
+                about = f"call_{calls}", step["tool_name"], step["tool_args"], said
+                add_call(messages, *about, at_once=bool(step.get("at_once")))
                 said = ""
             case "tool_result":
                 waiting = False
@@ -73,6 +85,28 @@ def demonstration(spec: TaskSpec, row: Row) -> Demonstration:
     return Demonstration(messages, tool_definitions(task))
 
 
+def as_asked(asked: Sequence[Asked], request: str) -> list[Demonstration]:
+    """One example for each thing the model was asked, in the very words of the agent that asked. A
+    conversation that was shortened or handed to another agent is then no special case."""
+    made = []
+    for one in asked:
+        message: Message = {"role": "assistant", "content": one.said.text}
+        calls = [
+            {
+                "id": f"said_{number}",
+                "type": "function",
+                "function": {"name": name, "arguments": arguments},
+            }
+            for number, (name, arguments) in enumerate(one.said.calls)
+        ]
+        if calls:
+            message["tool_calls"] = calls
+        made.append(
+            Demonstration([*one.messages, message], one.tools, [len(one.messages)], request)
+        )
+    return made
+
+
 def segments(demo: Demonstration, render: Render, end_of_turn: str) -> list[tuple[str, bool]]:
     """Split the serving text into pieces, marking the ones the model must learn to write.
 
@@ -82,11 +116,8 @@ def segments(demo: Demonstration, render: Render, end_of_turn: str) -> list[tupl
     messages = template_messages(demo.messages)
     pieces: list[tuple[str, bool]] = []
     done = ""
-    for index, message in enumerate(messages):
-        if message["role"] != "assistant":
-            continue
-        if demo.trained is not None and index not in demo.trained:
-            continue  # It is in view as part of what comes before the next piece.
+    # What is not learned is in view as part of what comes before the next piece.
+    for index in demo.learned():
         prompt = render(messages[:index], demo.tools, True)
         reply = render(messages[: index + 1], demo.tools, False)
         end = reply.rfind(end_of_turn) + len(end_of_turn)

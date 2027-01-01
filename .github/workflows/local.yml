@@ -8,10 +8,13 @@ on:
       - "src/autonode_core/models/**"
       - "src/autonode_core/training/**"
       - "src/autonode_core/loop/**"
+      - "src/autonode_core/agents/**"
       - "src/autonode_testbench/tiny.py"
       - "tests/test_local_path.py"
       - "tests/test_any_base.py"
+      - "tests/test_any_agent_loop.py"
       - "tests/sorting.py"
+      - "tests/foreign.py"
       - "pyproject.toml"
 permissions:
   contents: read
@@ -24,5 +27,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -e ".[dev,local]" --extra-index-url https://download.pytorch.org/whl/cpu
-      - run: pytest tests/test_local_path.py tests/test_any_base.py
+      - run: pip install -e ".[dev,local,others]" --extra-index-url https://download.pytorch.org/whl/cpu
+      # So small a model is many times faster on one core than on all of them.
+      - run: pytest -n 3 --dist loadfile tests/test_local_path.py tests/test_any_base.py tests/test_any_agent_loop.py
+        env:
+          OMP_NUM_THREADS: "1"

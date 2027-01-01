@@ -12,6 +12,7 @@ from typing import Any
 
 from pydantic import Field
 
+from autonode_core.agents.harness import Harness
 from autonode_core.environments import Case, Limits, Simulator
 from autonode_core.errors import ContractError
 from autonode_core.evaluation import CaseScore, Grader
@@ -58,6 +59,8 @@ class ReinforcementJob(TrainingJob):
     max_reply_tokens: int = Field(default=200, ge=1)
     max_attempt_tokens: int = Field(default=3000, ge=1)
     max_turns: int = Field(default=10, ge=1)
+    # Whether one reply may ask for several tools.
+    several_calls: bool = False
     max_minutes: float = Field(default=110, gt=0)
     # With separate workers, how many steps old the model that practises may be.
     max_lag: int = Field(default=0, ge=0)
@@ -78,6 +81,7 @@ def reinforce(
     watch: RewardWatch | None = None,
     workers: Sequence[Worker] = (),
     stop_after: int | None = None,
+    harness: Harness | None = None,
 ) -> dict[str, Any]:
     """Continues from the newest checkpoint in output if there is one.
 
@@ -114,6 +118,7 @@ def reinforce(
         decode=lambda ids: str(tokenizer.decode(ids, skip_special_tokens=False)),
         parse=tool_call_parser(tokenizer, manifest.tool_format),
         end_of_turn=tokenizer.eos_token,
+        longest=job.max_tokens + job.max_attempt_tokens - job.max_reply_tokens,
     )
     task = spec.public_view()
     by_opening: dict[str, Case] = {}
@@ -157,7 +162,8 @@ def reinforce(
             step = helpers.keep_up(now, adapter)
         ask = helpers.sample if helpers is not None else sample
         limits = Limits(max_steps=job.max_turns)
-        rollouts = collect(spec, simulator, grader, chosen, ask, codec, step, limits)
+        how: dict[str, Any] = {"harness": harness, "several_calls": job.several_calls}
+        rollouts = collect(spec, simulator, grader, chosen, ask, codec, step, limits, **how)
         require_fresh(rollouts, now, job.max_lag)
         if helpers is not None and step == now and not differences:
             # Once is enough: the workers' model, template and precision never change.
@@ -174,6 +180,9 @@ def reinforce(
         print(f"step {now}", {k: round(v, 3) for k, v in latest.items()}, flush=True)
         # An attempt over the limit is cut, and what was cut simply does not train.
         limit = job.max_attempt_tokens
+        cut = sum(len(r.completion_ids) > limit for r in rollouts)
+        if cut:
+            print(f"{cut} of {len(rollouts)} attempts were longer than {limit} tokens", flush=True)
         return {
             "prompt_ids": [r.prompt_ids for r in rollouts],
             "completion_ids": [r.completion_ids[:limit] for r in rollouts],

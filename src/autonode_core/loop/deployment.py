@@ -6,7 +6,7 @@ Everything it knows is on disk, so after a crash a new one carries on where the 
 import json
 import threading
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -33,6 +33,7 @@ from autonode_core.continual import (
 from autonode_core.contracts import (
     Correction,
     Evaluation,
+    Event,
     Method,
     Outcome,
     Release,
@@ -58,7 +59,7 @@ from autonode_core.library import (
     stopped,
     usable,
 )
-from autonode_core.loop.evidence import Lived, relive
+from autonode_core.loop.evidence import Known, Lived, relive
 from autonode_core.loop.exams import (
     CaseSets,
     Exams,
@@ -68,7 +69,7 @@ from autonode_core.loop.exams import (
     request_mark,
     reserved,
 )
-from autonode_core.loop.memory import Memory, Recalling, from_library, from_work
+from autonode_core.loop.memory import Memory, Recalling, from_library, from_work, marks
 from autonode_core.loop.platform import (
     UNTRAINED,
     Asked,
@@ -81,7 +82,7 @@ from autonode_core.loop.platform import (
 )
 from autonode_core.loop.router import Router
 from autonode_core.loop.workflow import Worked, Workflow
-from autonode_core.models import Decoding, Engine, ModelManifest
+from autonode_core.models import Engine, ModelManifest
 from autonode_core.policy import AcceptancePolicy, AccessPolicy, Identity, Role, Use
 from autonode_core.release import Bundle, Rollout, in_use, recover, withdraw
 from autonode_core.selection import CausePolicy, DiagnosisPolicy, TrialPolicy, TuningPolicy
@@ -135,6 +136,9 @@ class Plan:
     # How many notes from earlier work every model is shown with a request, in live work and in
     # tests alike. Turning it on changes what the live models do, so people decide it.
     memory: int = 0
+    # Whether those notes may also show other people's requests, word for word, with what an expert
+    # did about them. Without it they hold only what the library says.
+    remember_requests: bool = False
     # How many attempts and copies run at once.
     parallel: int = 4
 
@@ -168,7 +172,15 @@ class Deployment:
         if workflow.by_rubric and SERIOUS_ERROR not in acceptance.unacceptable_errors:
             raise ContractError("no_limit", f"the pass marks do not mention {SERIOUS_ERROR}")
         if plan.memory:
-            environment = {**environment, "memory": str(plan.memory)}
+            notes = "library and requests" if plan.remember_requests else "library"
+            environment = {**environment, "memory": str(plan.memory), "remembered": notes}
+        if workflow.harness is not None:
+            if plan.memory:
+                raise ContractError(
+                    "no_memory", "only Core's own agent can look things up while it works"
+                )
+            # A model is released for the agent it was tested with.
+            environment = {**environment, "agent": workflow.harness.version}
         self.base, self.environment = base, environment
         self.now, self.wait = now, wait or pause(5)
         self.ledger = ledger or Ledger(folder / f"{self.name}.sqlite")
@@ -199,7 +211,9 @@ class Deployment:
         self.router = Router(self._serving, folder / f"{self.name}-served.jsonl")
         self._relived: tuple[tuple[int, int | None], list[Lived]] | None = None
         self._memory: Memory | None = None
-        self._memory_to = 0
+        self._memory_to, self._memory_tests = 0, tuple[str, ...]()
+        self._waiting = False
+        self._known: Known = {}
         self._recalling = threading.Lock()
 
     def session(self, role: str) -> Session:
@@ -256,7 +270,7 @@ class Deployment:
             scope_id=self.spec.scope_id,
             model=model,
             task_spec_digest=self.spec.digest(),
-            decoding=Decoding(max_tokens=self.workflow.reply_tokens),
+            decoding=self.workflow.decoding,
             environment=self.environment,
             evaluation_id=evaluation_id,
         )
@@ -328,9 +342,15 @@ class Deployment:
         when = reader.position(), cutoff
         if self._relived is None or self._relived[0] != when:
             sessions = reader, self.session("evaluator"), self.session("curator")
-            found = relive(*sessions, self.workflow, self.plan.observation, cutoff)
-            self._relived = when, found
+            found = relive(*sessions, self.workflow, self.plan.observation, cutoff, self._known)
+            self._relived = when, [self._with_notes(one) for one in found]
         return self._relived[1]
+
+    def _with_notes(self, one: Lived) -> Lived:
+        shown = self.router.shown_to(one.task.record_id)
+        if one.worked is None or not shown:
+            return one
+        return replace(one, worked=replace(one.worked, shown=shown))
 
     def library(self, purpose: Purpose) -> list[Expertise]:
         """What the library allows for this, without what training may not see. Live work becomes
@@ -343,12 +363,57 @@ class Deployment:
     def free(self, worked: Worked, kept: Seen) -> bool:
         """Whether nothing of it is used for measuring, now or later. kept is what the tests
         hold."""
+        return self._open(worked.case, kept)
+
+    def _open(self, case: Case, kept: Seen) -> bool:
         workflow = self.workflow
         return (
-            request_mark(workflow, worked.case) not in kept.requests
-            and group_mark(workflow, worked.case) not in kept.groups
-            and not self.is_reserved(workflow.group_of(worked.case))
+            request_mark(workflow, case) not in kept.requests
+            and group_mark(workflow, case) not in kept.groups
+            and not self.is_reserved(workflow.group_of(case))
         )
+
+    def open_items(
+        self, purpose: Purpose, lived: Sequence[Lived] | None = None
+    ) -> tuple[list[tuple[Expertise, frozenset[str]]], bool]:
+        """What the library allows for this, each with the marks of the live requests that it is
+        about. What would give away a test is left out: items about a request that is kept for one,
+        now or later, and items that quote a sealed test.
+
+        Whether a request is kept shows only once its result is in. Until then an item about it
+        waits, and the second value says if there are any."""
+        evaluator, kept = self.session("evaluator"), self.exams.kept(self.workflow)
+        about = {one.record_id: one.task_id for one in evaluator.all(Correction)}
+        about |= {one.record_id: one.task_id for one in evaluator.all(Event)}
+        said = {one.record_id: one for one in evaluator.all(Expertise)}
+        cases = {
+            one.task.record_id: one.worked.case if one.worked else one.awaits
+            for one in (self.lived() if lived is None else lived)
+        }
+
+        def tasks(item: Expertise, seen: frozenset[str] = frozenset()) -> set[str]:
+            found = set()
+            for link in item.sources:
+                name = link.record_id
+                if link.record_type == "expertise":
+                    if name in said and name not in seen:
+                        found |= tasks(said[name], seen | {name})
+                else:
+                    found.add(about.get(name, name))
+            return found
+
+        found, waiting = [], False
+        for item in self.library(purpose):
+            known = [cases.get(task) for task in tasks(item)]
+            behind = [case for case in known if case is not None]
+            if not all(self._open(case, kept) for case in behind) or self.exams.shows(_words(item)):
+                continue
+            if len(behind) < len(known):
+                waiting = True
+                continue
+            same = (marks(self.workflow, case) for case in behind)
+            found.append((item, frozenset[str]().union(*same)))
+        return found, waiting
 
     def memory(self) -> Memory:
         """What a model may look up at this moment: the corrected requests, and the library. It is
@@ -356,18 +421,34 @@ class Deployment:
         with self._recalling:
             session = self.session("evaluator")
             now, since = session.position(), self._memory_to
-            kinds: tuple[type[Record], ...] = Correction, Revocation, Expertise, StatusChange
-            if self._memory is None or any(session.all(kind, after=since) for kind in kinds):
+            kinds: tuple[type[Record], ...] = Revocation, Expertise, StatusChange
+            if self.plan.remember_requests:
+                kinds = (*kinds, Correction)
+            if self._waiting:
+                kinds = (*kinds, Outcome, Correction)
+            # A new test may be about something that was open before.
+            tests = self.exams.names()
+            if (
+                self._memory is None
+                or tests != self._memory_tests
+                or any(session.all(kind, after=since) for kind in kinds)
+            ):
                 kept = self.exams.kept(self.workflow)
+                lived = self.lived()
                 worked = [
                     one.worked
-                    for one in self.lived()
-                    if one.worked and not one.outcome.success and self.free(one.worked, kept)
+                    for one in lived
+                    if self.plan.remember_requests
+                    and one.worked
+                    and not one.outcome.success
+                    and self.free(one.worked, kept)
                 ]
                 # A test that is made later must not ask what was shown.
                 self.remember(self.learned().and_also(self.workflow, [w.case for w in worked]))
                 entries = from_work(self.workflow, worked)
-                entries += from_library(self.library(Purpose.LOOK_UP))
+                items, self._waiting = self.open_items(Purpose.LOOK_UP, lived)
+                entries += from_library(items)
+                self._memory_tests = tests
                 self._memory = Memory(entries, self.plan.memory)
             self._memory_to = now
             return self._memory
@@ -704,3 +785,9 @@ class Deployment:
         return self.book.result(
             key, begin, self.platform.attach, lambda call: self.platform.wait(call, allowed)
         )
+
+
+def _words(item: Expertise) -> list[str]:
+    """Everything an item says."""
+    known = [f"{name}: {value}" for name, value in item.known.items()]
+    return [item.statement, item.reason, item.case, *item.exceptions, *known]

@@ -532,7 +532,7 @@ def _try(gate: Gate, answer: bool = True, **arguments: Any) -> tuple[str, str]:
     return result.status.value, ruling.reason
 
 
-PAY = {"same": ("id",), "settle_seconds": 60}
+PAY = {"same": ("id",), "settle_seconds": 60, "shown": True}
 
 
 def test_an_approval_covers_what_the_person_saw() -> None:
@@ -567,7 +567,7 @@ def test_an_approval_is_good_for_one_call() -> None:
 
 def test_the_same_change_in_other_words_is_still_the_same() -> None:
     record = _Record()
-    gate = record.gate({"same": ("id", "amount"), "settle_seconds": 60})
+    gate = record.gate({"same": ("id", "amount"), "settle_seconds": 60, "shown": True})
     assert _try(gate, amount=100)[0] == "ok"
     for other in (
         {"amount": 100.0},
@@ -582,7 +582,7 @@ def test_the_same_change_in_other_words_is_still_the_same() -> None:
     assert waiting.done_before == ('act {"id": "1", "amount": 100}: done',)
 
 
-@pytest.mark.parametrize("missing", ["same", "settle_seconds"])
+@pytest.mark.parametrize("missing", ["same", "settle_seconds", "shown"])
 def test_what_cannot_be_undone_needs_more_said(missing: str) -> None:
     with pytest.raises(ValueError, match="say "):
         _Record().gate({name: value for name, value in PAY.items() if name != missing})
@@ -651,3 +651,21 @@ def test_reads_and_steps_on_the_way_count_as_good_work() -> None:
 
 def _nobody() -> Condition:
     return Condition(what="caller.person", test=Test.EQUALS, value="nobody")
+
+
+def test_what_tells_two_calls_apart_has_to_be_asked_for() -> None:
+    """Left out and written with its usual value, an argument would make two changes of one."""
+    rules = guards.HELPDESK_GUARD.permissions
+    rules.check(SPEC)
+    tools = [
+        tool.model_copy(
+            update={
+                "parameters": tuple(
+                    p.model_copy(update={"required": p.name != "item"}) for p in tool.parameters
+                )
+            }
+        )
+        for tool in SPEC.tools
+    ]
+    with pytest.raises(ContractError, match="optional_argument: item"):
+        rules.check(SPEC.model_copy(update={"tools": tuple(tools)}))

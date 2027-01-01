@@ -12,12 +12,33 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import urlsplit
 
-from autonode_core.capture.observer import ATTEMPT, SEQUENCE, TASK, Capture, event_id
+from autonode_core.capture.observer import (
+    ATTEMPT,
+    HARNESS,
+    SEQUENCE,
+    TASK,
+    Capture,
+    event_id,
+)
 from autonode_core.contracts.records import EventKind, Fields
 from autonode_core.policy.access import Use
 
 CHAT = "/v1/chat/completions"
-SAMPLING = ("temperature", "top_p", "top_k", "max_tokens", "max_completion_tokens", "seed", "stop")
+# Everything besides the messages and tools that decides what the model reads and how it answers.
+SAMPLING = (
+    "temperature",
+    "top_p",
+    "top_k",
+    "max_tokens",
+    "max_completion_tokens",
+    "seed",
+    "stop",
+    "tool_choice",
+    "parallel_tool_calls",
+    "response_format",
+    "reasoning_effort",
+    "chat_template_kwargs",
+)
 # These belong to one connection, and would be wrong on the next.
 _HOP = {"connection", "keep-alive", "transfer-encoding", "upgrade", "te", "trailer", "host"}
 _NAME = re.compile(r"^[A-Za-z0-9_.-]{1,100}$")
@@ -79,7 +100,8 @@ class _Handler(BaseHTTPRequestHandler):
         up = self.server.upstream
         kind = http.client.HTTPSConnection if up.scheme == "https" else http.client.HTTPConnection
         connection = kind(up.hostname or "", up.port, timeout=self.server.timeout_seconds)
-        own = {ATTEMPT.lower(), SEQUENCE.lower(), "content-length", "accept-encoding"}
+        own = {ATTEMPT.lower(), SEQUENCE.lower(), HARNESS.lower()}
+        own |= {"content-length", "accept-encoding"}
         if not self.server.forward_task:
             own.add(TASK.lower())
         headers = {k: v for k, v in self.headers.items() if k.lower() not in _HOP | own}
@@ -106,9 +128,7 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header("Connection", "close")
             self.end_headers()
             for line in response:
-                if seen:
-                    seen.line(line)
-                self.wfile.write(line)
+                self.wfile.write(seen.line(line) if seen else line)
                 self.wfile.flush()
             if seen:
                 seen.finish(started)
@@ -137,6 +157,8 @@ class _Seen:
         self._calls: dict[int, dict[str, str]] = {}
         self._reason: str | None = None
         self._usage: dict[str, Any] = {}
+        self._prompt_ids: list[int] | None = None
+        self._reply_ids: list[int] = []
         self._ended = False
         self._link: tuple[str, str, int] | None = None
         task, attempt = headers.get(TASK, ""), headers.get(ATTEMPT, "")
@@ -157,17 +179,16 @@ class _Seen:
             "sampling": {name: request[name] for name in SAMPLING if name in request},
             "messages": request.get("messages"),
             "tools": request.get("tools"),
+            **({"harness": harness} if (harness := headers.get(HARNESS)) else {}),
             **self._gateway.versions,
         }
         self._event(0, EventKind.MODEL_REQUEST, payload, complete=bool(request))
 
     def _ask_for_tokens(self, request: dict[str, Any]) -> None:
-        if request.get("stream"):
-            return
         if self._gateway.wants_tokens and "return_token_ids" not in request:
             request["return_token_ids"] = True
             self._added.add("token_ids")
-        if self._gateway.wants_logprobs and "logprobs" not in request:
+        if self._gateway.wants_logprobs and "logprobs" not in request and not request.get("stream"):
             request["logprobs"] = True
             self._added.add("logprobs")
         if self._added:
@@ -196,7 +217,11 @@ class _Seen:
                 # Hidden reasoning comes in a field of its own, which is never copied.
                 "text": message.get("content") or "",
                 "tool_calls": [
-                    {"name": c["function"]["name"], "arguments": c["function"]["arguments"]}
+                    {
+                        "id": c.get("id"),
+                        "name": c["function"]["name"],
+                        "arguments": c["function"]["arguments"],
+                    }
                     for c in message.get("tool_calls") or []
                 ],
                 "finish_reason": choice.get("finish_reason"),
@@ -221,26 +246,42 @@ class _Seen:
             self._respond(started, {"finish_reason": f"http_{status}"}, complete=False)
         return body
 
-    def line(self, line: bytes) -> None:
+    def line(self, line: bytes) -> bytes:
+        """Take note of one line of a stream. Returns what the caller should get."""
         if not line.startswith(b"data:"):
-            return
+            return line
         data = line[5:].strip()
         if data == b"[DONE]":
             self._ended = True
-            return
+            return line
         try:
             part = json.loads(data)
+            if self._gateway.wants_tokens:
+                self._prompt_ids = part.get("prompt_token_ids") or self._prompt_ids
+                for choice in part.get("choices") or []:
+                    self._reply_ids += choice.get("token_ids") or []
             self._usage = part.get("usage") or self._usage
             for choice in part.get("choices") or []:
                 self._reason = choice.get("finish_reason") or self._reason
                 delta = choice.get("delta") or {}
                 self._text.append(delta.get("content") or "")
                 for call in delta.get("tool_calls") or []:
-                    known = self._calls.setdefault(call["index"], {"name": "", "arguments": ""})
-                    for name in known:
+                    empty: dict[str, str] = {"id": "", "name": "", "arguments": ""}
+                    known = self._calls.setdefault(call["index"], empty)
+                    known["id"] = call.get("id") or known["id"]
+                    for name in ("name", "arguments"):
                         known[name] += (call.get("function") or {}).get(name) or ""
+            if "token_ids" in self._added:
+                held = "prompt_token_ids" in part
+                part.pop("prompt_token_ids", None)
+                for choice in part.get("choices") or []:
+                    held |= "token_ids" in choice
+                    choice.pop("token_ids", None)
+                if held:
+                    return b"data: " + json.dumps(part).encode() + b"\n"
         except (ValueError, KeyError, TypeError, AttributeError):
             self._capture.collector.count("unreadable_stream_parts")
+        return line
 
     def finish(self, started: float) -> None:
         """A stream without its closing mark was cut short, and is recorded as partial."""
@@ -251,6 +292,9 @@ class _Seen:
             "prompt_tokens": self._usage.get("prompt_tokens"),
             "completion_tokens": self._usage.get("completion_tokens"),
         }
+        if self._prompt_ids is not None:
+            payload["token_ids"] = list(self._reply_ids)
+            payload["prompt_token_ids"] = list(self._prompt_ids)
         self._respond(started, payload, complete=self._ended and self._reason is not None)
 
     def broken(self, started: float) -> None:

@@ -389,7 +389,7 @@ def test_a_stream_reaches_the_agent_and_a_cut_one_is_marked(live: Live) -> None:
     }
     whole = replies[good.attempt_id]
     assert whole.complete and whole.payload["tool_calls"] == [
-        {"name": n, "arguments": a} for n, a in last.calls
+        {"id": "c", "name": n, "arguments": a} for n, a in last.calls
     ]
     assert replies[cut.attempt_id].complete is False
 

@@ -115,8 +115,9 @@ class ToolRule(Contract):
     # written. Needed for what cannot be undone.
     same: tuple[Name, ...] = ()
     # Whether the record shows that the change was made. If not, a call without an answer is never
-    # repeated, and a person has to find out what happened.
-    shown: bool = True
+    # repeated, and a person has to find out what happened. Nobody may assume it about what cannot
+    # be undone, so there it has to be said.
+    shown: bool | None = None
     # Without a grant that fits, the tool may not be used.
     grants: tuple[Grant, ...] = Field(min_length=1)
     # What the agent is told when none fits.
@@ -134,6 +135,8 @@ class ToolRule(Contract):
         if self.effect is Effect.IRREVERSIBLE:
             if not self.same:
                 raise ValueError(f"say which arguments make two calls of {self.tool} the same")
+            if self.shown is None:
+                raise ValueError(f"say whether the record shows what {self.tool} did")
             if self.shown and not self.settle_seconds:
                 raise ValueError(f"say how long {self.tool} may take to show, above 0 seconds")
         return self
@@ -192,6 +195,7 @@ class Permissions(Contract):
         if (self.scope_id, self.task_family) != (spec.scope_id, spec.task_family):
             raise ContractError("other_permissions", f"these rules are for {self.task_family}")
         tools = {tool.name: {p.name for p in tool.parameters} for tool in spec.tools}
+        optional = {t.name: {p.name for p in t.parameters if not p.required} for t in spec.tools}
         if missing := sorted(tools.keys() ^ {rule.tool for rule in self.rules}):
             raise ContractError("no_rule", f"tools and rules do not match: {', '.join(missing)}")
         for rule in self.rules:
@@ -200,6 +204,13 @@ class Permissions(Contract):
                 for place in (condition.what, condition.other or ""):
                     if place.startswith("argument."):
                         used.add(place.split(".")[1])
+            if left_out := sorted(optional[rule.tool] & set(rule.same)):
+                # Left out and written with its usual value would count as two changes.
+                raise ContractError(
+                    "optional_argument",
+                    f"{', '.join(left_out)} tells two calls of {rule.tool} apart, so the tool"
+                    " has to ask for it",
+                )
             if unknown := sorted(used - tools[rule.tool]):
                 raise ContractError("no_argument", f"{rule.tool} has no {', '.join(unknown)}")
 

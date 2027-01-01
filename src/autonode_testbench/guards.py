@@ -76,6 +76,7 @@ HELPDESK_GUARD = Guard(
                 effect=Effect.IRREVERSIBLE,
                 record=("person_id",),
                 same=("person_id", "item"),
+                shown=True,
                 settle_seconds=SETTLES,
                 grants=_OWN_RECORD,
                 refusal=_OWN,
@@ -159,6 +160,7 @@ INVOICES_GUARD = Guard(
                 effect=Effect.IRREVERSIBLE,
                 record=("invoice_id",),
                 same=("invoice_id",),
+                shown=True,
                 settle_seconds=SETTLES,
                 grants=(
                     Grant(

@@ -67,10 +67,8 @@ class Retries:
             work=self.work,
             model=self.stronger or "" if Suspect.MODEL_SIZE in changed else self.model,
             decodings=tuple(
-                Decoding(
-                    temperature=TEMPERATURE,
-                    seed=first + number,
-                    max_tokens=self.workflow.reply_tokens,
+                self.workflow.decoding.model_copy(
+                    update={"temperature": TEMPERATURE, "seed": first + number}
                 )
                 for number in range(1, tries + 1)
             ),

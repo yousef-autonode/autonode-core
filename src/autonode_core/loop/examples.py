@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from autonode_core.agents import Asked, Harness, reproduce_with
+from autonode_core.agents.harness import opening
 from autonode_core.capture import Recorder
 from autonode_core.contracts import DatasetVersion, Outcome, Provenance, Split, Task
 from autonode_core.data import Behind, RowStore, SplitPlan, build_datasets
@@ -14,7 +16,7 @@ from autonode_core.errors import ContractError
 from autonode_core.evaluation import CaseScore, Grader, grade_all
 from autonode_core.policy import AccessPolicy
 from autonode_core.store import Ledger
-from autonode_core.training import Demonstration, demonstration
+from autonode_core.training import Demonstration, as_asked, demonstration
 from autonode_core.workflows import TaskSpec
 
 # Appended to the family of tasks that were repeated for practice, so nobody takes them for work.
@@ -40,8 +42,10 @@ def record_examples(
     tag: str = "",
     origins: Mapping[str, str] | None = None,
     behind: Behind | None = None,
+    harness: Harness | None = None,
 ) -> Examples:
-    """Take every attempt again, and keep the right ones.
+    """Take every attempt again, and keep the right ones. With harness, through that agent, and the
+    examples are then what it shows the model.
 
     A wrong or altered attempt is caught here, whoever made it. tag tells apart several rounds in
     one ledger. origins names, by case, the live task it was first seen as, and
@@ -57,6 +61,8 @@ def record_examples(
     repeats: dict[str, str] = {}
     owed: dict[str, Collection[tuple[str, str]]] = {}
     rejected: Counter[str] = Counter()
+    shown: dict[str, tuple[Asked, ...]] = {}
+    requests: dict[str, str] = {}
     for case, receipt in attempts:
         task = Task(
             scope_id=spec.scope_id,
@@ -70,7 +76,18 @@ def record_examples(
         )
         reader.append(task)
         recorder = Recorder(reader, task.record_id, f"{task.record_id}/1", provenance)
-        result = reproduce(spec, simulator, case, receipt, recorder)
+        if harness is None:
+            result = reproduce(spec, simulator, case, receipt, recorder)
+        else:
+            try:
+                again = harness, spec, simulator, case, receipt, recorder
+                result, shown[task.record_id] = reproduce_with(*again)
+            except ContractError as problem:
+                if problem.code != "not_repeatable":
+                    raise
+                rejected[problem.message] += 1
+                continue
+            requests[task.record_id] = opening(case)
         recorder.end(result.status)
         if not recorder.flush() or recorder.stats.refused:
             raise ContractError("capture_failed", f"{case.case_id}: {recorder.stats}")
@@ -102,7 +119,10 @@ def record_examples(
     rejected += built.exclusion_counts
     dataset = built.datasets[Split.TRAIN]
     loaded = store.load(trainer, dataset.record_id)
-    return Examples(dataset, [demonstration(spec, row) for row in loaded], rejected)
+    demos = [demonstration(spec, row) for row in loaded] if harness is None else []
+    for row in loaded if harness is not None else ():
+        demos += as_asked(shown[row.task_id], requests[row.task_id])
+    return Examples(dataset, demos, rejected)
 
 
 def unusable(result: AttemptResult, score: CaseScore) -> str | None:

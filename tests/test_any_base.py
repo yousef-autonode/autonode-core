@@ -15,7 +15,7 @@ from conftest import EXAMPLES
 from autonode_core.cli import load_definition
 from autonode_core.continual import Ending
 from autonode_core.contracts import Method, Split, Trial
-from autonode_core.loop import Exams, Here, Steps, untrained_name, which_base
+from autonode_core.loop import Exams, Here, Steps, Workflow, untrained_name, which_base
 from autonode_core.models import ModelManifest
 from autonode_core.policy import AcceptancePolicy, AccessPolicy, Automation
 from autonode_core.selection import TrialPolicy
@@ -35,6 +35,8 @@ SETTINGS: dict[Method, dict[str, Any]] = {
         Method.TOKEN_DISTILLATION,
     )
 }
+# Not perfect yet after this, so that the methods that go on from it have something to learn.
+SETTINGS[Method.SFT] |= {"epochs": 2}
 SETTINGS[Method.SELF_DISTILLATION] |= {"max_reply_tokens": 40}
 SETTINGS[Method.TOKEN_DISTILLATION] |= {"max_reply_tokens": 40, "warmup_steps": 0}
 SETTINGS[Method.PREFERENCE] = {"epochs": 2, "max_reply_tokens": 40, "learning_rate": 5e-4}
@@ -50,7 +52,14 @@ SETTINGS[Method.REINFORCEMENT] = {
 }
 
 
-def desk_with(place: Path, access: AccessPolicy, base: Base, teacher: Base) -> Desk:
+def desk_with(
+    place: Path,
+    access: AccessPolicy,
+    base: Base,
+    teacher: Base | None = None,
+    workflow: Workflow = sorting.WORKFLOW,
+    kind: type[Desk] = Desk,
+) -> Desk:
     exams = Exams(place / "exams")
     exams.add(Exams.VALIDATION, sorting.measuring(501, 60))
     exams.add("exam-1", sorting.measuring(502, 60))
@@ -73,8 +82,8 @@ def desk_with(place: Path, access: AccessPolicy, base: Base, teacher: Base) -> D
         minimum_outcomes=20,
         parallel=1,
     )
-    machines = Here(place / "machines", [base], {"sorting": sorting.WORKFLOW}, teacher)
-    return Desk(
+    machines = Here(place / "machines", [base], {"sorting": workflow}, teacher)
+    return kind(
         place / "desk",
         machines,
         access,
@@ -120,6 +129,9 @@ def test_the_whole_loop_runs_on_another_kind_of_model(
     trials = desk.session("trainer").all(Trial)
     print([(t.method, t.status) for t in trials])
     assert not decision["excluded"]
+    assert {trial["recipe"] for trial in decision["trials"]} == {r.name for r in Steps.recipes}
+    assert all(trial["candidate"] for trial in decision["trials"])
+    assert decision["incumbent"].startswith(base[0].source)
     assert {t.method for t in trials} == set(Method) - {Method.BASELINE}
     assert ended.ending is Ending.PROMOTE, ended.reason
     assert desk.in_use() != desk.original

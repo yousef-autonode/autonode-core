@@ -12,6 +12,7 @@ from pydantic import Field
 from autonode_core import progress
 from autonode_core.contracts.base import Contract, Digest, Identifier
 from autonode_core.errors import ContractError
+from autonode_core.models.agent import template_tools
 from autonode_core.models.manifest import ModelManifest, file_digest, load_weights
 from autonode_core.models.template import load_tokenizer
 from autonode_core.models.vllm import DRAFT_HEAD
@@ -98,7 +99,7 @@ def renderer(tokenizer: Any) -> Render:
     def render(messages: Any, tools: Any, start_reply: bool) -> str:
         text: str = tokenizer.apply_chat_template(
             messages,
-            tools=tools,
+            tools=template_tools(tools),
             tokenize=False,
             add_generation_prompt=start_reply,
             enable_thinking=False,

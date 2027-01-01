@@ -6,7 +6,7 @@ from collections.abc import Callable, Mapping, Sequence
 
 from pydantic import JsonValue
 
-from autonode_core.environments import ToolCall, ToolResult, ToolStatus
+from autonode_core.environments import Action, Finish, ToolCall, ToolResult, ToolStatus
 from autonode_core.environments.runner import Step
 from autonode_core.models.agent import (
     call_message,
@@ -23,6 +23,9 @@ STOPPED_ANSWER = "A reviewer stopped this answer. Say what is wrong with it, and
 
 # Whether a tool changes something, rather than only reading.
 Changes = Callable[[str], bool]
+# Takes an agent through some steps, gives the last of them this result, and returns how it asks
+# for each of the next ones, with that one as the answer.
+Led = Callable[[Sequence[ToolCall], ToolResult, Sequence[Action]], list[Demonstration]]
 
 
 def explained(
@@ -32,17 +35,32 @@ def explained(
     right: tuple[Sequence[Step], str | None],
     why: str,
     changes: Changes,
-) -> Demonstration | None:
-    """The first point where the attempt went wrong, with the right step after it. None if the two
-    did the same, in whatever order they looked things up.
+    led: Led | None = None,
+) -> list[Demonstration]:
+    """The first point where the attempt went wrong, with the right step after it. Nothing if the
+    two did the same, in whatever order they looked things up.
 
     Both are given as their steps and their final reply. why is the explanation, in the words of a
-    person. What the right step itself says before it acts is learned too.
+    person. What the right step itself says before it acts is learned too. If the attempt had not
+    looked at everything that the expert looked at first, it learns to do that, and gives the reason
+    only afterwards: by then it has seen what the reason is about. led shows the same through an
+    agent of the customer's own. A reviewer cannot answer that one's final reply.
     """
     found = _turning_point(wrong, right, changes, bool(spec.tools))
     if found is None:
-        return None
-    before, mistake, better = found
+        return []
+    before, mistake, looks, better = found
+    if led is not None:
+        if isinstance(mistake, str):
+            return []
+        stopped = ToolResult(status=ToolStatus.BLOCKED, result=STOPPED)
+        right_step = (
+            Finish(message="\n\n".join(part for part in (why.strip(), better.strip()) if part))
+            if isinstance(better, str)
+            else better.model_copy(update={"text": f"{why.strip()} {better.text.strip()}".strip()})
+        )
+        made = [*(step.action for step in before), mistake]
+        return led(made, stopped, [*(step.action for step in looks), right_step])
     task = spec.public_view()
     messages = opening_messages(task, inputs)
     for number, step in enumerate(before, 1):
@@ -59,13 +77,20 @@ def explained(
         )
         stopped = ToolResult(status=ToolStatus.BLOCKED, result=STOPPED)
         messages.append(result_message(f"call_{number}", stopped))
+    trained = []
+    for step in looks:
+        number, action = number + 1, step.action
+        trained.append(len(messages))
+        messages.append(call_message(f"call_{number}", action.tool, action.arguments, action.text))
+        messages.append(result_message(f"call_{number}", step.result))
+    trained.append(len(messages))
     if isinstance(better, str):
         said = "\n\n".join(part for part in (why.strip(), better.strip()) if part)
         messages.append({"role": "assistant", "content": said})
     else:
         said = " ".join(part for part in (why.strip(), better.text.strip()) if part)
         messages.append(call_message(f"call_{number + 1}", better.tool, better.arguments, said))
-    return Demonstration(messages, tool_definitions(task), trained=[len(messages) - 1])
+    return [Demonstration(messages, tool_definitions(task), trained=trained)]
 
 
 Act = ToolCall | str
@@ -76,7 +101,8 @@ def _turning_point(
     right: tuple[Sequence[Step], str | None],
     changes: Changes,
     by_tools: bool,
-) -> tuple[Sequence[Step], Act, Act] | None:
+) -> tuple[Sequence[Step], Act, Sequence[Step], Act] | None:
+    """What went well, the mistake, what should have been looked at first, and the right step."""
     (theirs, said), (ours, answer) = wrong, right
     seen: list[tuple[str, object]] = []
     place = 0
@@ -96,11 +122,12 @@ def _turning_point(
                 return None  # Another day. What was right there may not be right here.
             place += 1
             continue
-        for earlier in ours[:number]:
-            if _only_looked(earlier, changes) and _meaning(earlier.action) not in seen:
-                # It acted without having looked.
-                return theirs[:place], done, earlier.action
-        return theirs[:place], done, act
+        missed = [
+            earlier
+            for earlier in ours[:number]
+            if _only_looked(earlier, changes) and _meaning(earlier.action) not in seen
+        ]
+        return theirs[:place], done, missed, act
     return None
 
 

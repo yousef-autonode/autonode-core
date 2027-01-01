@@ -32,6 +32,8 @@ class ToolCall(Contract):
     arguments: dict[str, JsonValue] = Field(default_factory=dict)
     # What the agent wrote before the call. It is recorded, and has no effect on the tool.
     text: str = ""
+    # Asked for in the same reply as the call before it, so without having seen its result.
+    at_once: bool = False
 
 
 class Case(Contract):

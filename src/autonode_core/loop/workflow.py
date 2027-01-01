@@ -10,14 +10,16 @@ from typing import Any, TypeGuard
 
 from pydantic import JsonValue
 
+from autonode_core.agents.harness import Harness
 from autonode_core.contracts.base import Contract
 from autonode_core.data.dataset import near_key
-from autonode_core.environments import Case, Receipt, Simulator, ToolFailure
+from autonode_core.environments import Case, Limits, Receipt, Simulator, ToolFailure
 from autonode_core.environments.runner import Step
 from autonode_core.environments.simulator import State
 from autonode_core.errors import ContractError
 from autonode_core.evaluation import Grader
 from autonode_core.guard import Effect, Guard, StepCheck, oversee
+from autonode_core.models import Decoding
 from autonode_core.rubrics import (
     RubricGrader,
     require_action_check,
@@ -51,11 +53,14 @@ class Worked:
     # The library items that say so.
     taught_by: tuple[str, ...] = ()
     mistake: Mistake | None = None
+    # The notes that the model saw when it did the live task, each as its kind and name.
+    shown: tuple[tuple[str, str], ...] = ()
 
     @property
     def rests_on(self) -> frozenset[str]:
-        """The live task and the library items behind it."""
-        return frozenset((*self.taught_by, *([self.origin] if self.origin else [])))
+        """The live tasks and the library items behind it."""
+        seen = (name for _, name in self.shown)
+        return frozenset((*self.taught_by, *seen, *([self.origin] if self.origin else [])))
 
     def with_expert_calls(self) -> "Worked":
         """The case then also says what the expert did, for finding mistakes in the guard."""
@@ -74,6 +79,7 @@ class Worked:
             "others": [other.model_dump(mode="json") for other in self.others],
             "why": self.why,
             "taught_by": list(self.taught_by),
+            "shown": [list(one) for one in self.shown],
             "mistake": self.mistake.model_dump(mode="json") if self.mistake else None,
         }
 
@@ -83,7 +89,8 @@ class Worked:
         others = tuple(Receipt.model_validate(other) for other in stored.get("others", ()))
         mistake = Mistake.model_validate(found) if (found := stored.get("mistake")) else None
         said = stored.get("why", ""), tuple(stored.get("taught_by", ())), mistake
-        return cls(case, answer, stored["note"], stored["origin"], others, *said)
+        shown = tuple((kind, name) for kind, name in stored.get("shown", ()))
+        return cls(case, answer, stored["note"], stored["origin"], others, *said, shown)
 
 
 # From the inputs, and the systems before and after correct handling: which requests rise and fall
@@ -137,6 +144,12 @@ class Workflow:
     checked: Simulator | None = None
     # Marks the same answers in another way. Without it, the training judge does.
     second_marker: Grader | None = None
+    # The customer's own agent, if the model works for one. Otherwise it works for Core's.
+    harness: Harness | None = None
+    # Whether one reply may ask for several tools.
+    several_calls: bool = False
+    # How many steps an attempt may have, in tests and in practice alike.
+    max_steps: int = 20
     # The longest reply, and the longest request with everything around it, in tokens.
     reply_tokens: int = 512
     prompt_tokens: int = 4096
@@ -167,6 +180,15 @@ class Workflow:
         if judges and judges[0] & judges[1]:
             # Models of one family are fooled by the same answers.
             raise ContractError("one_judge", "training and testing need judges of other families")
+
+    @property
+    def decoding(self) -> Decoding:
+        """How the model answers in live work, and so in its tests."""
+        return Decoding(max_tokens=self.reply_tokens, several_calls=self.several_calls)
+
+    @property
+    def limits(self) -> Limits:
+        return Limits(max_steps=self.max_steps)
 
     @property
     def by_rubric(self) -> bool:

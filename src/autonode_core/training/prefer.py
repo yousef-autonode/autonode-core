@@ -4,7 +4,7 @@ comes first. The training loop is TRL's DPOTrainer.
 """
 
 from collections import Counter
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -12,15 +12,17 @@ from typing import Any
 from pydantic import Field
 
 from autonode_core import progress
+from autonode_core.environments import Action, Case, Finish, Simulator, ToolCall, run_attempt
 from autonode_core.errors import ContractError
-from autonode_core.models.agent import template_messages
+from autonode_core.evaluation import Grader, grade
+from autonode_core.models.agent import opening_messages, template_messages
 from autonode_core.models.engine import meaning
 from autonode_core.models.manifest import ModelManifest, load_weights
 from autonode_core.models.template import load_tokenizer, reader
 from autonode_core.training.demonstrations import Demonstration, Render
 from autonode_core.training.sft import TrainingJob, adapter_config, renderer, time_limit
 from autonode_core.training.workers import LocalWorker, Worker
-from autonode_core.workflows import TaskSpec
+from autonode_core.workflows import FieldType, TaskSpec
 
 
 class PreferenceJob(TrainingJob):
@@ -50,20 +52,90 @@ class _Point:
     reply: str
     calls: list[tuple[str, Any]]
     tools: list[dict[str, Any]]
+    # The request it belongs to, by the message that opens it.
+    opening: str = ""
+
+
+# Whether the work still ends right if, at this place of the expert's work, another choice is made.
+# It gets the request, the number of calls before, and the calls and the words of the choice.
+AsGood = Callable[[str, int, list[tuple[str, Any]], str], bool]
+
+
+def as_good(
+    points: Sequence[_Point], work: tuple[TaskSpec, Simulator, Grader], cases: Sequence[Case]
+) -> AsGood:
+    """Tries a choice in the simulator, and lets the training's own judge look at the result.
+
+    A choice that the expert made later takes that place, and any other one takes the place of the
+    expert's step. What comes after is the expert's."""
+    spec, simulator, judge = work
+    known = {_opening(case): case for case in cases}
+    done: dict[str, list[tuple[str, Any]]] = {}
+    for point in points:
+        done.setdefault(point.opening, []).extend(point.calls)
+
+    def found(opening: str, before: int, calls: list[tuple[str, Any]], words: str) -> bool:
+        case = known.get(opening)
+        if case is None or case.rubric is not None:
+            # An AI judge is not asked about every choice.
+            return False
+        ours = done[opening]
+        rest = list(ours[before:])
+        if all(call in rest for call in calls):
+            for call in calls:
+                rest.remove(call)
+        else:
+            rest = rest[max(1, len(calls)) :]
+        if not calls:
+            rest = []
+        tools = {tool.name for tool in spec.tools}
+        steps = [
+            ToolCall(tool=name, arguments=arguments)
+            for name, arguments in [*ours[:before], *calls, *rest]
+            if name in tools
+        ]
+        left: Iterator[Action] = iter((*steps, Finish(message=words)))
+        receipt = run_attempt(spec, simulator, case, lambda view: next(left)).receipt
+        score = grade(judge, receipt)
+        return score.success and not (score.errors or score.invalid or score.missed)
+
+    return found
+
+
+def _opening(case: Case) -> str:
+    return str(opening_messages({"instructions": ""}, case.inputs)[1]["content"])
+
+
+def _free_text(spec: TaskSpec, one: list[tuple[str, Any]], other: list[tuple[str, Any]]) -> bool:
+    """Whether the two differ only in sentences. Nobody can tell here which of them is better."""
+    if [name for name, _ in one] != [name for name, _ in other]:
+        return False
+    sentences = {
+        (tool.name, field.name)
+        for tool in spec.tools
+        for field in tool.parameters
+        if field.type is FieldType.STRING and field.choices is None
+    }
+    for (name, ours), (_, theirs) in zip(one, other, strict=True):
+        for key in ours.keys() | theirs.keys():
+            pair = ours.get(key), theirs.get(key)
+            if pair[0] != pair[1] and not (
+                (name, key) in sentences and all(len(str(v or "").split()) > 3 for v in pair)
+            ):
+                return False
+    return True
 
 
 def points_of(demo: Demonstration, render: Render, end_of_turn: str, read: Any) -> list[_Point]:
     plain, found = template_messages(demo.messages), []
-    for index, message in enumerate(plain):
-        if message["role"] != "assistant":
-            continue
+    for index in demo.learned():
         prompt = render(plain[:index], demo.tools, True)
         whole = render(plain[: index + 1], demo.tools, False)
         if not whole.startswith(prompt):
             raise ContractError("template_mismatch", "the template rewrites earlier turns")
         reply = whole[len(prompt) : whole.rfind(end_of_turn) + len(end_of_turn)]
         _, calls = read(reply.removesuffix(end_of_turn), demo.tools)
-        found.append(_Point(prompt, reply, meaning(calls), demo.tools))
+        found.append(_Point(prompt, reply, meaning(calls), demo.tools, demo.opening))
     return found
 
 
@@ -73,20 +145,23 @@ def worse(
     read: Any,
     valid: Callable[[str, Any], bool],
     reads: Collection[str],
+    equal: Callable[[list[tuple[str, Any]], str], bool] = lambda calls, words: False,
 ) -> list[str]:
     """The replies that really choose something else than the expert, the most frequent first.
 
     Left out are those that mean the same, that could not be carried out, and that only look
-    something up: that may be another good way.
+    something up: that may be another good way. equal says which others are just as good.
     """
     counted: Counter[str] = Counter()
     first: dict[str, str] = {}
     for text in written:
-        _, calls = read(text, point.tools)
+        words, calls = read(text, point.tools)
         meant = meaning(calls)
         if meant == point.calls or (not meant and "<tool_call>" in text):
             continue
         if any(name in reads or not valid(name, arguments) for name, arguments in meant):
+            continue
+        if equal(meant, words):
             continue
         key = repr(meant)
         counted[key] += 1
@@ -102,6 +177,7 @@ def pairs(
     spec: TaskSpec,
     worker: Worker,
     reads: Collection[str],
+    still_right: AsGood | None = None,
 ) -> list[Pair]:
     def valid(name: str, arguments: Any) -> bool:
         try:
@@ -112,6 +188,7 @@ def pairs(
 
     stop = tokenizer.eos_token
     made = []
+    before: Counter[str] = Counter()
     progress.expect(len(points))
     for number, point in enumerate(points):
         ids = tokenizer.encode(point.prompt, add_special_tokens=False)
@@ -121,7 +198,17 @@ def pairs(
         texts = [tokenizer.decode(reply, skip_special_tokens=False) for reply, _ in replies]
         # One that was cut off did not choose anything.
         whole = [text.removesuffix(stop) for text in texts if text.endswith(stop)]
-        for text in worse(point, whole, read, valid, reads)[: job.per_step]:
+        place = before[point.opening]
+        before[point.opening] += len(point.calls)
+
+        def equal(
+            calls: list[tuple[str, Any]], words: str, point: _Point = point, place: int = place
+        ) -> bool:
+            if calls and _free_text(spec, point.calls, calls):
+                return True
+            return still_right is not None and still_right(point.opening, place, calls, words)
+
+        for text in worse(point, whole, read, valid, reads, equal)[: job.per_step]:
             made.append(Pair(point.prompt, point.reply, text + stop))
         progress.add()
     return made
@@ -132,7 +219,8 @@ def prefer(
     manifest: ModelManifest,
     folder: Path,
     demos: Sequence[Demonstration],
-    spec: TaskSpec,
+    work: tuple[TaskSpec, Simulator, Grader],
+    cases: Sequence[Case],
     reads: Collection[str],
     output: Path,
     worker: Worker | None = None,
@@ -149,7 +237,7 @@ def prefer(
     points = [p for demo in demos for p in points_of(demo, render, tokenizer.eos_token, read)]
     torch.manual_seed(job.seed)
     own = worker or LocalWorker(folder, manifest, job.max_reply_tokens)
-    made = pairs(job, points, tokenizer, read, spec, own, reads)
+    made = pairs(job, points, tokenizer, read, work[0], own, reads, as_good(points, work, cases))
     del own
     print(f"{len(made)} other choices at {len(points)} steps", flush=True)
     if not made:

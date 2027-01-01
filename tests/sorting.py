@@ -19,11 +19,12 @@ from autonode_core.environments import (
 )
 from autonode_core.evaluation import CaseScore
 from autonode_core.loop import CaseSets, Worked, Workflow
+from autonode_core.loop.memory import handled
 from autonode_core.models import ModelManifest, opening_messages, tool_definitions
 from autonode_core.models.agent import call_message, result_message
 from autonode_core.models.template import describe as describe_base
 from autonode_core.training import Demonstration, encode_all
-from autonode_core.training.teacher import instruct
+from autonode_core.training.teacher import instruct, quoted
 from autonode_core.workflows import FieldSpec, FieldType, TaskSpec, ToolSpec
 from autonode_testbench.family import Family
 from autonode_testbench.practice import worked_by_expert
@@ -202,23 +203,38 @@ def _shown(case: Case, box: str, note: str | None) -> Demonstration:
     )
 
 
-def _lessons(seed: int, count: int, knows: bool) -> list[Demonstration]:
+Shown = Callable[[Case, str, str | None], Demonstration]
+
+
+def _lessons(seed: int, count: int, knows: bool, shown: Shown) -> list[Demonstration]:
     rng, made = random.Random(seed), []
     for number, case in enumerate(cases(seed, count)):
         box, told = rng.choice(tuple(BOXES)), number % 4 > 0
         if knows and not told:
             box = str(case.expected_state["box"])
         note = correction(case.model_copy(update={"expected_state": {"box": box}}))
-        made.append(_shown(case, box, note if told else None))
+        if number % 4 == 1:
+            note = _remembered(rng, case, box)
+        made.append(shown(case, box, note if told else None))
     return made
 
 
-def words() -> list[str]:
+def _remembered(rng: random.Random, case: Case, box: str) -> str:
+    """Notes of the same kind of request, as a memory shows them."""
+    word = str(case.inputs["message"]).split()[0]
+    alike = [one for one in cases(rng.randrange(10**6), 60) if one.case_id.endswith(f"/{word}")]
+    told = [one.model_copy(update={"expected_state": {"box": box}}) for one in alike[:3]]
+    return quoted(map(handled, worked_by_expert(FAMILY, told)))
+
+
+def words(shown: Shown = _shown) -> list[str]:
     """What a tokenizer has to know."""
-    return [json.dumps(vars(one)) for one in _lessons(1, 300, True)]
+    return [json.dumps(vars(one)) for one in _lessons(1, 300, True, shown)]
 
 
-def raised(folder: Path, manifest: ModelManifest, knows: bool, steps: int = 600) -> ModelManifest:
+def raised(
+    folder: Path, manifest: ModelManifest, knows: bool, steps: int = 600, shown: Shown = _shown
+) -> ModelManifest:
     """Teaches a model with random weights to use the tool and to follow a note. Which note belongs
     in which box it only learns if it knows, so that there is something left for the loop."""
     import torch
@@ -228,7 +244,7 @@ def raised(folder: Path, manifest: ModelManifest, knows: bool, steps: int = 600)
     torch.manual_seed(0)
     model = load_weights(manifest, folder).train()
     best = torch.optim.AdamW(model.parameters(), lr=1e-3)
-    rows = encode_all(folder, manifest, _lessons(2, 16 * 200, knows), 4096)
+    rows = encode_all(folder, manifest, _lessons(2, 16 * 200, knows, shown), 4096)
     for step in range(steps):
         batch = [rows[(step * 16 + n) % len(rows)] for n in range(16)]
         longest = max(len(row.input_ids) for row in batch)

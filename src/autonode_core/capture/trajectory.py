@@ -26,6 +26,23 @@ class Trajectory:
         started inside another attempt."""
         return {name: e for name, e in self.attempts.items() if e[0].parent_event_id is None}
 
+    def whole(self, attempt: str) -> tuple[Event, ...]:
+        """One attempt with everything it handed over, in the places where it did."""
+        found: list[Event] = []
+        for event in self.attempts[attempt]:
+            found.append(event)
+            to = event.payload.get("to")
+            # An attempt that starts with a handoff names itself there.
+            if event.kind is EventKind.HANDOFF and to != attempt and to in self.attempts:
+                found += self.whole(str(to))
+        return tuple(found)
+
+    @property
+    def latest(self) -> str:
+        """The last attempt at the whole task."""
+        tries = self.tries
+        return max(tries, key=lambda name: tries[name][-1].occurred_at)
+
 
 def reconstruct(session: Session, task_id: str, *, cutoff: int | None = None) -> Trajectory:
     task = session.get(task_id)

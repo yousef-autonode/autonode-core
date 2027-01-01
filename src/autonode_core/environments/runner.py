@@ -44,6 +44,16 @@ class Step(Contract):
     result: ToolResult
 
 
+class Reply(Contract):
+    """What a model answered when somebody else's agent asked it something."""
+
+    # Of the conversation it was shown, as agents.asked_of gives it.
+    asked: str
+    text: str
+    # Each call's name and its arguments as JSON.
+    calls: tuple[tuple[str, str], ...] = ()
+
+
 class Receipt(Contract):
     """Everything needed to grade the attempt again without running it. Not for the agent."""
 
@@ -68,6 +78,8 @@ class Receipt(Contract):
     # What the guard said, if the simulator has one, and the checks that were left out.
     rulings: tuple[Ruling, ...] = ()
     missed: tuple[str, ...] = ()
+    # Only for work that was done through an agent of the customer's own.
+    replies: tuple[Reply, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -130,7 +142,10 @@ def run_attempt(
         action = action.model_copy(deep=True)
         if action.text:
             tell(EventKind.MODEL_RESPONSE, {"text": action.text})
-        tell(EventKind.TOOL_CALL, {"tool_name": action.tool, "tool_args": action.arguments})
+        asked: dict[str, JsonValue] = {"tool_name": action.tool, "tool_args": action.arguments}
+        if action.at_once:
+            asked["at_once"] = True
+        tell(EventKind.TOOL_CALL, asked)
         used = any(
             s.action.tool == action.tool and s.result.status is not ToolStatus.INVALID
             for s in steps

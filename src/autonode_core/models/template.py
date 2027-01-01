@@ -13,7 +13,7 @@ from typing import Any
 from pydantic import JsonValue
 
 from autonode_core.errors import ContractError
-from autonode_core.models.agent import call_message, template_messages
+from autonode_core.models.agent import call_message, template_messages, template_tools
 from autonode_core.models.engine import Message
 from autonode_core.models.manifest import ModelManifest, file_digest
 
@@ -132,7 +132,7 @@ def _render(tokenizer: Any, messages: list[Message], tools: Any, start_reply: bo
     return str(
         tokenizer.apply_chat_template(
             template_messages(messages),
-            tools=tools,
+            tools=template_tools(tools),
             tokenize=False,
             add_generation_prompt=start_reply,
             enable_thinking=False,

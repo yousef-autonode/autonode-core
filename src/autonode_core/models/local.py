@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from autonode_core.models.agent import template_messages
+from autonode_core.models.agent import template_messages, template_tools
 from autonode_core.models.engine import Decoding, EngineError, Generation, Message
 from autonode_core.models.manifest import ModelManifest, load_weights
 from autonode_core.models.template import reader
@@ -44,7 +44,7 @@ class LocalEngine:
 
         prompt = self._tokenizer.apply_chat_template(
             template_messages(messages),
-            tools=tools or None,
+            tools=template_tools(tools),
             tokenize=False,
             add_generation_prompt=True,
             enable_thinking=decoding.thinking,
@@ -78,4 +78,5 @@ class LocalEngine:
         )
         said, calls = self._read(text, tools)
         reason = "length" if not finished else "tool_calls" if calls else "stop"
-        return Generation(said, calls, reason, count, len(written), latency_ms)
+        exact = tuple(ids[0].tolist()), tuple(written)
+        return Generation(said, calls, reason, count, len(written), latency_ms, *exact)

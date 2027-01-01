@@ -13,17 +13,18 @@ from typing import Any, cast
 
 from pydantic import JsonValue
 
+from autonode_core.agents.harness import asked_of
 from autonode_core.capture import Trajectory, reconstruct
 from autonode_core.continual.observe import ObservationPolicy
 from autonode_core.contracts import (
     Correction,
-    Event,
     EventKind,
     Outcome,
     PrivateEvidence,
     Task,
 )
 from autonode_core.contracts.base import digest_of
+from autonode_core.contracts.records import Record
 from autonode_core.environments import (
     AttemptStatus,
     Case,
@@ -31,6 +32,7 @@ from autonode_core.environments import (
     Finish,
     Limits,
     Receipt,
+    Reply,
     ToolCall,
     ToolResult,
     ToolStatus,
@@ -50,6 +52,8 @@ from autonode_core.store import Session
 BEFORE, AFTER = "before", "after"
 NO_RUBRIC = "nobody wrote down what a good answer to it contains"
 INCOMPLETE = "the expert's steps change nothing, and they did not confirm that this is right"
+OTHER_AGENT = "another version of the agent did it than the one that can be run here"
+UNSEEN = "nobody recorded what the agent showed its model"
 _TOO_LITTLE = "it cannot be repeated without records that the work never showed"
 _FAULTS = (Fault.TIMEOUT_AFTER_EFFECT, Fault.TIMEOUT_BEFORE_EFFECT)
 
@@ -69,6 +73,12 @@ class Lived:
     skipped: str | None = None
     # The request itself, if it failed and waits for an expert's correction.
     awaits: Case | None = None
+    # The agents that did it, by what they call themselves. None stands for one without a name.
+    harness: frozenset[str | None] = frozenset()
+
+
+# By task, what came of it, with the workflow and the records that it was found with.
+Known = dict[str, tuple[Workflow, list[Any], Lived]]
 
 
 def relive(
@@ -78,11 +88,14 @@ def relive(
     workflow: Workflow,
     sources: ObservationPolicy,
     cutoff: int | None = None,
+    known: Known | None = None,
 ) -> list[Lived]:
     """Every live request with a trusted outcome, as the ledger stood at the cutoff.
 
-    What was withdrawn since is left out, whatever the cutoff.
+    What was withdrawn since is left out, whatever the cutoff. Doing the work over takes long, so
+    known keeps what came of each request for as long as nothing new is recorded about it.
     """
+    known = {} if known is None else known
     evidence: dict[str, PrivateEvidence] = {}
     for one in evaluator.all(PrivateEvidence, cutoff=cutoff):
         evidence[one.task_id] = one
@@ -118,7 +131,14 @@ def relive(
         if not may_show:
             given_here = [given.model_copy(update={"note": ""}) for given in given_here]
         about = record, outcome, evidence.get(task.record_id), given_here
-        found.append(_relive(workflow, *about, may_learn))
+        records: list[Record] = [e for events in record.attempts.values() for e in events]
+        records += [one for one in (outcome, evidence.get(task.record_id), *given_here) if one]
+        seen = [may_learn, may_show, *record.problems, *(one.record_id for one in records)]
+        before = known.get(task.record_id)
+        if before is None or before[0] is not workflow or before[1] != seen:
+            before = workflow, seen, _relive(workflow, *about, may_learn)
+            known[task.record_id] = before
+        found.append(before[2])
     return found
 
 
@@ -131,7 +151,7 @@ def _relive(
     may_learn: bool,
 ) -> Lived:
     task = record.task
-    nothing = Lived(task, outcome)
+    nothing = Lived(task, outcome, harness=_harness(record) if record.attempts else frozenset())
     causes = {Cause(c.cause) for c in corrections if c.cause in set(Cause)}
     required = {field.name for field in workflow.spec.inputs if field.required}
     if required - {name for name, value in task.inputs.items() if value not in (None, "")}:
@@ -149,13 +169,14 @@ def _relive(
             # Without both nobody can tell whether the work went as it seems.
             return replace(nothing, skipped=f"nobody recorded what the systems looked like {when}")
     try:
-        steps, message = _steps(record)
+        orders, message = _steps(record)
     except ContractError as problem:
         return replace(nothing, skipped=problem.message)
     before = cast(State, held[BEFORE])
     after = cast(State, held[AFTER])
     status = _status(record)
-    repeated = _repeat(workflow, task, before, steps, message, status, after)
+    tried = (_repeat(workflow, task, before, o, message, status, after) for o in orders)
+    repeated = next((one for one in tried if one is not None), None)
     if repeated is None:
         return replace(
             nothing,
@@ -216,6 +237,13 @@ def _relive(
         return replace(nothing, receipt=receipt, skipped="not a clean success")
     case = _settled(workflow, case, receipt.final_state)
     receipt = receipt.model_copy(update=_about(case))
+    if workflow.harness is not None:
+        if nothing.harness != {workflow.harness.version}:
+            return replace(nothing, receipt=receipt, skipped=OTHER_AGENT)
+        replies = _replies(record)
+        if replies is None:
+            return replace(nothing, receipt=receipt, skipped=UNSEEN)
+        receipt = receipt.model_copy(update={"replies": replies})
     worked = Worked(case, receipt, note_from(receipt), task.record_id)
     shown = _without_private(workflow, worked, receipt.steps)
     return replace(nothing, receipt=receipt, worked=shown, skipped=None if shown else _TOO_LITTLE)
@@ -267,6 +295,7 @@ def _without_private(workflow: Workflow, worked: Worked, live: Sequence[Step]) -
         ways.append(_take(workflow, case, actions, other.final_message or ""))
         if ways[-1].steps != other.steps:
             return None
+    answer = answer.model_copy(update={"replies": worked.answer.replies})
     case = _settled(workflow, case, answer.final_state)
     case = case.model_copy(update={"also_right": tuple(way.final_state for way in ways)})
     return replace(
@@ -285,39 +314,90 @@ def _about(case: Case) -> dict[str, Any]:
     }
 
 
-def _steps(record: Trajectory) -> tuple[list[Step], str]:
-    """What the last attempt did, from its events."""
-    events = max(record.tries.values(), key=lambda found: found[-1].occurred_at)
-    if any(event.kind is EventKind.HANDOFF for event in events):
-        raise ContractError("not_repeatable", "several conversations")
-    steps: list[Step] = []
-    said, call = "", None
-    for event in events:
+def _steps(record: Trajectory) -> tuple[list[list[Step]], str]:
+    """What the last attempt did, from its events, with everything it handed to others. Where tools
+    ran side by side, in the order they were called and in the order they answered."""
+    said, open_calls = "", dict[str, tuple[ToolCall, int]]()
+    # Whether the model spoke since the last call, and how many calls of that reply are to come.
+    spoke, left = False, 0
+    begun: list[str] = []
+    ended: list[str] = []
+    done: dict[str, tuple[ToolCall, int, ToolResult]] = {}
+    group = 0
+    for event in record.whole(record.latest):
         payload = event.payload
         match event.kind:
             case EventKind.MODEL_RESPONSE:
                 said = str(payload.get("text") or "")
+                calls = payload.get("tool_calls")
+                spoke, left = True, len(calls) if isinstance(calls, list) else 0
             case EventKind.TOOL_CALL:
-                if call is not None:
-                    raise ContractError("not_repeatable", "several tools at once")
+                # What one reply asked for, or what was asked for before the others had answered.
+                left -= 1
+                more = bool(open_calls) or payload.get("at_once") is True or left >= 0
+                group, spoke = group + (spoke or not more), False
                 arguments = cast(dict[str, JsonValue], payload.get("tool_args") or {})
                 call = ToolCall(tool=str(payload["tool_name"]), arguments=arguments, text=said)
                 said = ""
+                open_calls[event.record_id] = call, group
+                begun.append(event.record_id)
             case EventKind.TOOL_RESULT:
-                if call is None:
+                asked = str(event.parent_event_id)
+                if asked not in open_calls:
                     raise ContractError("not_repeatable", "a result without a call")
                 result = ToolResult(
                     status=ToolStatus(str(payload["status"])), result=payload.get("result")
                 )
-                steps.append(Step(action=call, result=result))
-                call = None
-    return steps, said
+                done[asked] = (*open_calls.pop(asked), result)
+                ended.append(asked)
+    orders = [begun, ended] if begun != ended else [begun]
+    return [_in_order([done[name] for name in order if name in done]) for order in orders], said
+
+
+def _in_order(done: Sequence[tuple[ToolCall, int, ToolResult]]) -> list[Step]:
+    steps, last = list[Step](), None
+    for call, group, result in done:
+        action = call.model_copy(update={"at_once": group == last})
+        steps.append(Step(action=action, result=result))
+        last = group
+    return steps
 
 
 def _status(record: Trajectory) -> AttemptStatus:
-    events: tuple[Event, ...] = max(record.tries.values(), key=lambda e: e[-1].occurred_at)
-    told = str(events[-1].payload.get("status"))
+    name = record.latest
+    while (told := str(record.attempts[name][-1].payload.get("status"))) == "continued":
+        # It went on in another conversation, because the model no longer saw all of this one.
+        name = str(record.attempts[name][-2].payload.get("to"))
     return AttemptStatus(told) if told in set(AttemptStatus) else AttemptStatus.AGENT_ERROR
+
+
+def _harness(record: Trajectory) -> frozenset[str | None]:
+    """Which agents asked the model, by what they call themselves. Empty if nobody recorded it."""
+    return frozenset(
+        cast(str | None, event.payload.get("harness"))
+        for event in record.whole(record.latest)
+        if event.kind is EventKind.MODEL_REQUEST
+    )
+
+
+def _replies(record: Trajectory) -> tuple[Reply, ...] | None:
+    """What the agent showed its model and what that said, call by call. None if that was not
+    recorded."""
+    asked: dict[str, str] = {}
+    found = []
+    for event in record.whole(record.latest):
+        payload = cast(dict[str, Any], event.payload)
+        if event.kind is EventKind.MODEL_REQUEST:
+            if not payload.get("messages"):
+                return None
+            asked[event.record_id] = asked_of(payload["messages"], payload.get("tools") or [])
+        elif event.kind is EventKind.MODEL_RESPONSE:
+            if event.parent_event_id not in asked or "tool_calls" not in payload:
+                return None
+            calls = tuple((call["name"], call["arguments"]) for call in payload["tool_calls"])
+            about = asked[str(event.parent_event_id)], str(payload.get("text") or "")
+            found.append(Reply(asked=about[0], text=about[1], calls=calls))
+    return tuple(found) or None
 
 
 def _repeat(

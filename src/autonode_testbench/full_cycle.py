@@ -33,7 +33,7 @@ from autonode_core.environments import Case, Receipt, ToolStatus, run_attempt
 from autonode_core.evaluation import grade_all
 from autonode_core.loop import AFTER, BEFORE, Deployment, Plan, Steps
 from autonode_core.loop.platform import Platform
-from autonode_core.models import Decoding, ModelAgent, ModelManifest
+from autonode_core.models import ModelAgent, ModelManifest
 from autonode_core.policy import AcceptancePolicy, AccessPolicy
 from autonode_core.selection import NextStep, TrialPolicy
 from autonode_core.store import Ledger
@@ -157,12 +157,7 @@ class Desk(Deployment):
             outcome_due_at=now + timedelta(seconds=spec.outcome_due_seconds),
         )
         reader.append(task)
-        recorder = Recorder(reader, task.record_id, f"{task.record_id}.1", SOURCE)
-        agent = ModelAgent(self.router.engine_for(task.record_id), Decoding())
-        result = run_attempt(spec, self.workflow.simulator, case, agent, listener=recorder)
-        recorder.end(result.status)
-        recorder.flush()
-        receipt = result.receipt
+        receipt = self.attempt(task.record_id, case)
         self.session("evaluator").append(
             PrivateEvidence(
                 **about,
@@ -183,6 +178,16 @@ class Desk(Deployment):
         )
         if not good and (given := self.correct(case, receipt)) is not None:
             reader.append(given)
+
+    def attempt(self, task_id: str, case: Case) -> Receipt:
+        """The work itself, with Core's own agent. A customer with an agent of their own has it
+        in an application of theirs instead."""
+        recorder = Recorder(self.session("reader"), task_id, f"{task_id}.1", SOURCE)
+        agent = ModelAgent(self.router.engine_for(task_id), self.workflow.decoding)
+        result = run_attempt(self.spec, self.workflow.simulator, case, agent, listener=recorder)
+        recorder.end(result.status)
+        recorder.flush()
+        return result.receipt
 
     def by_expert(self, case: Case, receipt: Receipt) -> Correction:
         """The scripted expert does the same request over."""

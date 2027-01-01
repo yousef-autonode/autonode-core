@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from autonode_core.agents.harness import Harness
 from autonode_core.contracts import Method
 from autonode_core.environments import Case, Simulator
 from autonode_core.errors import ContractError
@@ -41,7 +42,8 @@ class Lesson:
     demonstrations: Sequence[Demonstration] = ()
     # The correction for each request, by the message that opens it. Only self-distillation.
     notes: Mapping[str, str] = field(default_factory=dict)
-    # Requests to practise on. Only reinforcement learning, which also needs their right outcomes.
+    # Requests with their right outcomes. Reinforcement learning practises on them, and expert
+    # preference tries other choices there.
     cases: Sequence[Case] = ()
     # Tools that only look something up. Only expert preference.
     reads: Sequence[str] = ()
@@ -73,13 +75,15 @@ def teach(
     output: Path,
     workers: Sequence[Worker] = (),
     teacher: tuple[ModelManifest, Path] | None = None,
+    harness: Harness | None = None,
 ) -> tuple[dict[str, Any], ModelManifest]:
     """Train start with this method and save the result in output/model.
 
     The seconds it reports cover everything, also loading and saving, so methods can be compared.
     workers are for reinforcement learning on a machine that cannot make its own attempts. Without
     a graphics card this process makes them, one at a time. teacher is the stronger model, for
-    learning from it word by word.
+    learning from it word by word. harness is the agent that the model works for, if that is
+    not Core's own.
 
     If there was nothing to learn, the result is start itself.
     """
@@ -97,7 +101,8 @@ def teach(
             raise ContractError("empty_lesson", "no cases to practise on")
         if not workers and not torch.cuda.is_available():
             workers = [LocalWorker(folder, manifest, job.max_reply_tokens)]
-        metrics = reinforce(job, manifest, folder, *work, lesson.cases, output, workers=workers)
+        practised = job, manifest, folder, *work, lesson.cases, output
+        metrics = reinforce(*practised, workers=workers, harness=harness)
     elif not lesson.demonstrations:
         raise ContractError("empty_lesson", "no verified attempts to learn from")
     elif method is Method.SELF_DISTILLATION:
@@ -108,7 +113,7 @@ def teach(
             for demo in lesson.demonstrations
             for point in decisions(
                 demo,
-                lesson.notes[demo.messages[1]["content"]] if job.corrections else None,
+                lesson.notes[demo.opening] if job.corrections else None,
                 render,
             )
         ]
@@ -122,7 +127,7 @@ def teach(
         metrics = distill_tokens(job, start, teacher, points, output)
     elif method is Method.PREFERENCE:
         assert isinstance(job, PreferenceJob)
-        about = lesson.demonstrations, work[0], frozenset(lesson.reads), output
+        about = lesson.demonstrations, work, lesson.cases, frozenset(lesson.reads), output
         found = prefer(job, manifest, folder, *about, worker=next(iter(workers), None))
         if found is None:
             return _as_it_was(start, output, round(time.monotonic() - began))

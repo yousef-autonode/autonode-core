@@ -21,6 +21,10 @@ local = [
     "accelerate==1.16.0",
     "datasets==5.2.0",
 ]
+# Serves the simulator to agents that run in a process of their own.
+openenv = ["openenv-core==0.3.0"]
+# Agents that other people wrote, for the tests only.
+others = ["openai-agents==0.30.0", "smolagents==1.26.2", "httpx>=0.27"]
 tuning = ["optuna>=4,<5"]
 
 [project.scripts]
@@ -46,5 +50,5 @@ plugins = ["pydantic.mypy"]
 
 # Installed only on the GPU workers.
 [[tool.mypy.overrides]]
-module = ["torch.*", "transformers.*", "trl.*", "peft.*", "datasets.*", "huggingface_hub.*", "safetensors.*", "vllm.*", "tokenizers.*"]
+module = ["torch.*", "transformers.*", "trl.*", "peft.*", "datasets.*", "huggingface_hub.*", "safetensors.*", "vllm.*", "tokenizers.*", "openenv.*", "uvicorn.*"]
 ignore_missing_imports = true

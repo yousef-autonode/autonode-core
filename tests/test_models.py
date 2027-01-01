@@ -25,6 +25,7 @@ from autonode_core.models import (
     run_cases,
     success_by_slice,
 )
+from autonode_core.training.teacher import QUOTED
 from autonode_testbench.helpdesk import (
     FinalStateGrader,
     HelpdeskSimulator,
@@ -51,7 +52,9 @@ class ScriptedModel:
 
     def generate(self, messages: Any, tools: Any, decoding: Decoding) -> Generation:
         self.requests.append(json.loads(json.dumps([messages, tools])))
-        inputs = dict(line.split(": ", 1) for line in messages[1]["content"].split("\n"))
+        # Notes from earlier work may stand below the request.
+        request = messages[1]["content"].split(f"\n\n{QUOTED}")[0]
+        inputs = dict(line.split(": ", 1) for line in request.split("\n"))
         history = []
         for asked, answered in zip(messages[2::2], messages[3::2], strict=True):
             call, result = asked["tool_calls"][0], json.loads(answered["content"])

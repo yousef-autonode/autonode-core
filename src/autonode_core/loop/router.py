@@ -21,10 +21,15 @@ class Router:
         self._in_use, self._log = in_use, log
         self._lock = threading.Lock()
         self._served: dict[str, list[str]] = {}
+        self._shown: dict[str, dict[tuple[str, str], None]] = {}
         if log.exists():
             for line in log.read_text().splitlines():
-                unit, bundle = json.loads(line)
-                self._served.setdefault(unit, []).append(bundle)
+                unit, bundle, *shown = json.loads(line)
+                if shown:
+                    sources = (tuple(source) for source in shown[0])
+                    self._shown.setdefault(unit, {}).update(dict.fromkeys(sources))
+                else:
+                    self._served.setdefault(unit, []).append(bundle)
         self._rollout: Rollout | None = None
         self._begun: set[str] = set()
         self.shadow: Shadow | None = None
@@ -46,6 +51,11 @@ class Router:
         with self._lock:
             return tuple(self._served.get(unit, ()))
 
+    def shown_to(self, unit: str) -> tuple[tuple[str, str], ...]:
+        """The notes from earlier work that a model saw when it answered for this unit."""
+        with self._lock:
+            return tuple(self._shown.get(unit, ()))
+
     def begun_in_rollout(self, unit: str) -> bool:
         with self._lock:
             return unit in self._begun
@@ -63,7 +73,23 @@ class Router:
             with self._log.open("a") as log:
                 log.write(json.dumps([unit, bundle]) + "\n")
 
+    def _note_shown(self, unit: str, sources: tuple[tuple[str, str], ...]) -> None:
+        with self._lock:
+            known = self._shown.setdefault(unit, {})
+            if new := [source for source in sources if source not in known]:
+                known.update(dict.fromkeys(new))
+                with self._log.open("a") as log:
+                    log.write(json.dumps([unit, "", new]) + "\n")
+
     def generate(
+        self, unit: str, messages: list[Message], tools: list[dict[str, Any]], decoding: Decoding
+    ) -> Generation:
+        said = self._answer(unit, messages, tools, decoding)
+        if said.shown:
+            self._note_shown(unit, said.shown)
+        return said
+
+    def _answer(
         self, unit: str, messages: list[Message], tools: list[dict[str, Any]], decoding: Decoding
     ) -> Generation:
         with self._lock:

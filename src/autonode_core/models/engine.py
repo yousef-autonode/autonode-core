@@ -30,6 +30,8 @@ class Decoding(Contract):
     seed: int = 0
     # Written reasoning before each action. Off by default: it costs several times more tokens.
     thinking: bool = False
+    # Whether one reply may ask for several tools. Otherwise only its first call counts.
+    several_calls: bool = False
 
 
 @dataclass(frozen=True)
@@ -41,6 +43,11 @@ class Generation:
     prompt_tokens: int
     completion_tokens: int
     latency_ms: float
+    # The exact tokens that were read and written, where the server tells.
+    prompt_ids: tuple[int, ...] | None = None
+    reply_ids: tuple[int, ...] | None = None
+    # The notes from earlier work that the model was shown, each as its kind and name.
+    shown: tuple[tuple[str, str], ...] = ()
 
 
 def meaning(calls: tuple[tuple[str, str], ...]) -> list[tuple[str, Any]]:
@@ -70,8 +77,11 @@ class ChatServer:
         stop_token_ids: tuple[int, ...] = (),
         timeout_seconds: float = 120,
         headers: Callable[[], Mapping[str, str]] = dict,
+        tokens: bool = False,
     ) -> None:
-        """headers is asked before every request, for example for an attempt's model_headers."""
+        """headers is asked before every request, for example for an attempt's model_headers. With
+        tokens, replies hold the exact tokens, which vLLM tells when asked."""
+        self._tokens = tokens
         self._headers = headers
         self._base = base_url.rstrip("/")
         self._model = model
@@ -80,13 +90,18 @@ class ChatServer:
 
     def for_model(self, name: str) -> "ChatServer":
         """The same server answering as another model it has loaded, such as an adapter."""
-        return ChatServer(self._base, name, tuple(self._stop), self._timeout, self._headers)
+        about = tuple(self._stop), self._timeout, self._headers, self._tokens
+        return ChatServer(self._base, name, *about)
 
     def _body(
         self, messages: list[Message], tools: list[dict[str, Any]], decoding: Decoding
     ) -> dict[str, Any]:
         # Some servers refuse an empty list.
-        offered = {"tools": tools, "parallel_tool_calls": False} if tools else {}
+        offered: dict[str, Any] = {}
+        if tools:
+            offered = {"tools": tools, "parallel_tool_calls": decoding.several_calls}
+        if self._tokens:
+            offered["return_token_ids"] = True
         return {
             "model": self._model,
             "messages": messages,
@@ -139,6 +154,8 @@ class ChatServer:
                 prompt_tokens=usage["prompt_tokens"],
                 completion_tokens=usage["completion_tokens"],
                 latency_ms=latency_ms,
+                prompt_ids=_ids(reply.get("prompt_token_ids")),
+                reply_ids=_ids(choice.get("token_ids")),
             )
 
     def stream(
@@ -188,6 +205,10 @@ class ChatServer:
             completion_tokens=usage["completion_tokens"],
             latency_ms=(time.perf_counter() - started) * 1000,
         )
+
+
+def _ids(given: list[int] | None) -> tuple[int, ...] | None:
+    return None if given is None else tuple(given)
 
 
 def generate_batch(
