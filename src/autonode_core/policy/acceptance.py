@@ -26,7 +26,8 @@ class AcceptancePolicy(Contract):
     confidence: float = Field(ge=0.8, lt=1)
     minimum_cases: int = Field(ge=1)
     unacceptable_errors: tuple[Name, ...]
-    # Blocks a candidate that merely repeats the incumbent's serious errors.
+    # Blocks a candidate that merely repeats the incumbent's serious errors. It holds for all cases
+    # and within each kind, because most kinds cannot go wrong this way and would hide the error.
     maximum_unacceptable_rate: float = Field(ge=0, le=1)
     # The most any kind of case may fall below the incumbent. Averages can hide such a loss.
     maximum_slice_loss: float | None = Field(default=None, ge=0, le=1)

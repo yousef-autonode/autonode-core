@@ -100,6 +100,14 @@ def measure(
             ]
         ),
         "failed_sentences": Counter(family.label(s.case_id) for s in scores if not s.success),
+        # Within each kind of case, since most kinds cannot go wrong this way.
+        "serious_errors": {
+            name: (wrong, count)
+            for name, (wrong, count) in success_by_slice(
+                [s.model_copy(update={"success": bool(s.errors)}) for s in scores]
+            ).items()
+            if wrong
+        },
         "errors": dict(Counter(e for s in scores for e in s.errors)),
         "invalid": sum(s.invalid for s in scores),
         "truncated": run.truncated,

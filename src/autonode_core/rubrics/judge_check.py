@@ -1,8 +1,11 @@
-"""Is an automatic judge as good as the people it stands in for?
+"""Is an automatic judge as good as the people it stands in for, and do its marks mean anything?
 
 An expert marks answers criterion by criterion on a sheet that names no model, and a second one
 may mark some of the same. The judge is trusted only if it agrees with the expert often enough, or
 about as well as the second person does, and rarely lets a failed must or a serious error pass.
+
+Agreeing on each criterion is not enough: a rubric can ask the wrong things. So the expert also says
+of each whole answer whether they would use it, and passing has to predict that.
 """
 
 import csv
@@ -16,9 +19,18 @@ from autonode_core.contracts.base import Contract
 from autonode_core.contracts.rubric import Criterion
 from autonode_core.environments import Receipt
 from autonode_core.errors import ContractError
+from autonode_core.evaluation.grading import grade
 from autonode_core.evaluation.people import BlindSet, blind, harmless
-from autonode_core.rubrics.grader import JudgeCheck, RubricGrader, rubric_of, shown
+from autonode_core.rubrics.grader import (
+    JudgeCheck,
+    RubricGrader,
+    rubric_of,
+    shown,
+    with_people,
+    work_of,
+)
 from autonode_core.rubrics.scoring import PROGRAM
+from autonode_core.workflows import TaskSpec
 
 _COLUMNS = ("answer", "line", "text", "yes/no", "why")
 # The line that asks about the whole answer.
@@ -41,6 +53,12 @@ class JudgePolicy(Contract):
     minimum_marks: int = Field(default=200, ge=1)
     minimum_failed: int = Field(default=100, ge=1)
     minimum_shared: int = Field(default=100, ge=1)
+    # How often pass or fail has to agree with whether the expert would use the answer.
+    acceptance: float = Field(default=0.9, gt=0, le=1)
+    # The share of answers the expert would not use that may pass.
+    unusable_passes: float = Field(default=0.05, ge=0, lt=1)
+    minimum_answers: int = Field(default=40, ge=1)
+    minimum_unusable: int = Field(default=20, ge=1)
 
 
 def blind_answers(receipts: Mapping[str, Sequence[Receipt]], secret: bytes) -> BlindSet:
@@ -94,6 +112,7 @@ def read_marking_sheet(path: Path) -> dict[tuple[str, str], bool]:
 
 def check_judge(
     grader: RubricGrader,
+    spec: TaskSpec,
     answers: Mapping[str, Receipt],
     expert: PeopleMarks,
     policy: JudgePolicy,
@@ -103,6 +122,8 @@ def check_judge(
     """second holds another person's marks on some of the same, to show how clear the rubrics are.
     tuned_on names answers that were looked at while writing the judge's instructions."""
     marked = {name for name, _ in expert}
+    if any(answers[name].spec_digest != spec.digest() for name in marked & answers.keys()):
+        raise ContractError("other_work", f"some answers are not from {work_of(spec)}")
     other = second or {}
     if marked & set(tuned_on):
         raise ContractError("not_independent", "the judge was tuned on some of these answers")
@@ -117,8 +138,16 @@ def check_judge(
 
     agreed = marks = failed = wrong = unsure = 0
     differs = []
+    whole: list[tuple[str, bool, bool, bool]] = []
     for name in sorted(marked):
-        for finding in grader.findings(answers[name]):
+        findings = grader.findings(answers[name])
+        if (name, WOULD_USE) in expert:
+            said = {line: yes for (of, line), yes in expert.items() if of == name}
+            would_use = said.pop(WOULD_USE)
+            by_people = grader.scored(answers[name], with_people(findings, said)).success
+            by_grader = grader.scored(answers[name], findings).success
+            whole.append((name, would_use, by_people, by_grader))
+        for finding in findings:
             key = (name, finding.criterion)
             if key not in expert:
                 continue
@@ -157,8 +186,34 @@ def check_judge(
         problems.append(f"it let {wrong} of {failed} failed musts and serious errors pass")
     if differs:
         problems.append(f"a program check and the expert differ on {len(differs)}: {differs[0]}")
+    unusable = [one for one in whole if not one[1]]
+    meets = sum(use is passed for _, use, passed, _ in whole) / max(len(whole), 1)
+    passes = sum(use is passed for _, use, _, passed in whole) / max(len(whole), 1)
+    slipped = sum(passed for *_, passed in unusable)
+    if len(whole) < policy.minimum_answers or len(unusable) < policy.minimum_unusable:
+        problems.append(
+            f"the expert said of only {len(whole)} of {policy.minimum_answers} answers whether they"
+            f" would use them, and no to {len(unusable)} of {policy.minimum_unusable}"
+        )
+    if whole and meets < policy.acceptance:
+        problems.append(
+            f"meeting the rubric means that the expert would use it in only {meets:.1%},"
+            " so the rubrics ask the wrong things"
+        )
+    if whole and passes < policy.acceptance:
+        problems.append(f"a pass means that the expert would use it in only {passes:.1%}")
+    if slipped > policy.unusable_passes * len(unusable):
+        problems.append(f"it passed {slipped} of {len(unusable)} answers they would not use")
     return JudgeCheck(
         judge=grader.judge.name,
+        work=work_of(spec),
+        version=grader.version,
+        answers=len(whole),
+        unusable=len(unusable),
+        rubric_agreement=meets,
+        grader_agreement=passes,
+        unusable_passes=slipped,
+        rubric_differs=tuple(name for name, use, passed, _ in whole if use is not passed),
         marks=marks,
         agreement=agreement,
         people_agreement=people,
@@ -181,12 +236,14 @@ def rubric_problems(
     long one full of guesses. Each with a name and whether it should pass."""
     found = []
     for name, receipt, should_pass in answers:
-        scored = grader.grade(receipt)
+        scored = grade(grader, receipt)
         if scored.success is not should_pass:
+            wanted = {criterion.name: criterion.wanted for criterion in rubric_of(receipt).criteria}
+            # What was done is looked at besides the criteria, and has to be right.
             open_ones = [
                 one.criterion
-                for one, criterion in zip(scored.findings, rubric_of(receipt).criteria, strict=True)
-                if one.met is not criterion.wanted
+                for one in scored.findings
+                if one.met is not wanted.get(one.criterion, True)
             ]
             told = f"{receipt.case_id}: {name} {'fails' if should_pass else 'passes'}"
             found.append(f"{told} ({', '.join(open_ones) or 'everything met'})")

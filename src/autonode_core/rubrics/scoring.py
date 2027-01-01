@@ -10,6 +10,7 @@ from autonode_core.contracts.base import Contract
 from autonode_core.contracts.rubric import (
     SERIOUS_ERROR,
     Criterion,
+    FieldCheck,
     FigureCheck,
     Finding,
     Kind,
@@ -19,6 +20,7 @@ from autonode_core.contracts.rubric import (
 from autonode_core.environments import AttemptStatus, Receipt
 from autonode_core.errors import ContractError
 from autonode_core.evaluation.grading import CaseScore
+from autonode_core.rubrics.fields import in_field
 
 PROGRAM = "program"
 # The finding about the systems, next to those about the answer.
@@ -59,7 +61,7 @@ def mark(
     earned, open_points = 0, 0
     missed = actions is not None and not actions.success
     serious = actions is not None and bool(actions.errors)
-    undecided = False
+    undecided = actions is not None and actions.doubt == 1
     for criterion in rubric.criteria:
         found = met[criterion.name]
         earned += _earned(criterion, found)
@@ -202,8 +204,10 @@ def _plain(text: str) -> str:
     return " ".join(text.translate(_DIGITS).casefold().split())
 
 
-def check(text: str, how: FigureCheck | WordsCheck) -> bool:
+def check(text: str, how: FigureCheck | FieldCheck | WordsCheck) -> bool:
     """Whether the answer could be right. It does not show that it is."""
+    if isinstance(how, FieldCheck):
+        return in_field(text, how)
     if isinstance(how, WordsCheck):
         plain = _plain(text)
         return any(

@@ -57,6 +57,7 @@ class Receipt(Contract):
     status: AttemptStatus
     final_state: State
     expected_state: State
+    also_right: tuple[State, ...] = ()
     # What the systems looked like at the start and after each change, so that one that was undone
     # still shows. Empty if nothing changed.
     passed: tuple[State, ...] = ()
@@ -149,6 +150,7 @@ def run_attempt(
         status=status,
         final_state=state,
         expected_state=case.expected_state,
+        also_right=case.also_right,
         passed=tuple(passed),
         rubric=case.rubric,
         inputs=copy.deepcopy(case.inputs) if case.rubric else None,

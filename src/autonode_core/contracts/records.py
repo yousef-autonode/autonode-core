@@ -177,6 +177,8 @@ class Correction(Record):
     task_id: Identifier
     author: Identifier
     steps: tuple[CorrectedStep, ...] = ()
+    # Other ways that the expert would accept just as well, each from the start.
+    alternatives: tuple[tuple[CorrectedStep, ...], ...] = ()
     # The final reply to whoever asked.
     message: str = ""
     # What went wrong and what to look at, in the expert's words.
@@ -202,8 +204,14 @@ class Correction(Record):
         return [("task", self.task_id)]
 
     def policy_fields(self) -> dict[str, JsonValue]:
+        ways: list[JsonValue] = [
+            [step.model_dump(mode="json") for step in way] for way in self.alternatives
+        ]
         fields: dict[str, JsonValue] = {
-            "correction.steps": [step.model_dump(mode="json") for step in self.steps],
+            "correction.steps": [
+                *(step.model_dump(mode="json") for step in self.steps),
+                *ways,
+            ],
             "correction.message": self.message,
             "correction.note": self.note,
             "correction.rubric": self.rubric.model_dump(mode="json") if self.rubric else None,

@@ -32,15 +32,45 @@ class Grader(Protocol):
     def grade(self, receipt: Receipt) -> CaseScore: ...
 
 
+def grade(grader: Grader, receipt: Receipt) -> CaseScore:
+    """Every score is taken here. Graders compare with one right end. Where there are several, the
+    attempt is held to the one it fits best."""
+    if missing := receipt.expected_state.keys() - receipt.final_state.keys():
+        # Without these records nobody knows what the attempt did, good or bad.
+        return CaseScore(
+            case_id=receipt.case_id,
+            family=receipt.family,
+            slices=receipt.slices,
+            success=False,
+            points=None if receipt.rubric is None else 0,
+            doubt=1,
+            findings=(
+                Finding(criterion="records", met=None, reason=_named(missing), by="program"),
+            ),
+        )
+    several = not getattr(grader, "knows_several_ends", False)
+    ends = (receipt.expected_state, *(receipt.also_right if several else ()))
+    alone = [receipt]
+    if len(ends) > 1:
+        alone = [
+            receipt.model_copy(update={"expected_state": end, "also_right": ()}) for end in ends
+        ]
+    score = min(
+        (grader.grade(one) for one in alone),
+        key=lambda found: (bool(found.errors), not found.success, -(found.points or 0)),
+    )
+    if receipt.status is not AttemptStatus.FINISHED:
+        # An attempt that never finished cannot count as a success, whatever state it left.
+        score = score.model_copy(update={"success": False, "invalid": True})
+    return score
+
+
+def _named(missing: Iterable[str]) -> str:
+    return f"nobody recorded {', '.join(sorted(missing))}"
+
+
 def grade_all(grader: Grader, receipts: Iterable[Receipt]) -> list[CaseScore]:
-    scores = []
-    for receipt in receipts:
-        score = grader.grade(receipt)
-        if receipt.status is not AttemptStatus.FINISHED:
-            # An attempt that never finished cannot count as a success, whatever state it left.
-            score = score.model_copy(update={"success": False, "invalid": True})
-        scores.append(score)
-    return scores
+    return [grade(grader, receipt) for receipt in receipts]
 
 
 def save_receipts(path: Path, receipts: Iterable[Receipt]) -> None:

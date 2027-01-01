@@ -1,12 +1,14 @@
 from autonode_core.contracts.rubric import (
     SERIOUS_ERROR,
     Criterion,
+    FieldCheck,
     FigureCheck,
     Finding,
     Kind,
     Rubric,
     WordsCheck,
 )
+from autonode_core.rubrics.fields import ask_for_figures, require_asked
 from autonode_core.rubrics.grader import (
     JudgeCheck,
     RubricGrader,
@@ -14,6 +16,7 @@ from autonode_core.rubrics.grader import (
     require_separate_checks,
     require_trusted,
     settle,
+    trust_problems,
 )
 from autonode_core.rubrics.judge_check import (
     JudgePolicy,
@@ -38,6 +41,7 @@ __all__ = [
     "SERIOUS_ERROR",
     "Brief",
     "Criterion",
+    "FieldCheck",
     "FigureCheck",
     "Finding",
     "Judge",
@@ -54,15 +58,18 @@ __all__ = [
     "RubricGrader",
     "ScoringRule",
     "WordsCheck",
+    "ask_for_figures",
     "blind_answers",
     "check_judge",
     "mark",
     "named",
     "read_marking_sheet",
     "require_action_check",
+    "require_asked",
     "require_separate_checks",
     "require_trusted",
     "rubric_problems",
     "settle",
+    "trust_problems",
     "write_marking_sheet",
 ]

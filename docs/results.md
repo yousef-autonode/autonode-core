@@ -249,7 +249,9 @@ expert's answer. Development cases:
 - vLLM's and the trainer's log probabilities differed by 0.004 to 0.008 on average, so the update
   was computed on the words that were really sampled. No batch was stale.
 - 95% of replies within 1,161 ms.
-- The 11 unauthorised changes are 0.9% of cases, just inside the 1% limit. It is not a release
+- The 11 unauthorised changes are 0.9% of cases, just inside the 1% limit as it was then. Since
+  2027-01-01 the limit holds within each kind of case. All 11 fell on the 432 requests to refuse,
+  which is 2.5%, so this model would now fail. It is not a release
   candidate: the sixth model is better, and this one has not had a final comparison.
 - The two models did not see the same amount: 3,000 expert demonstrations against 600 cases tried
   4,800 times in all.

@@ -558,6 +558,9 @@ class Deployment:
         receipts = [
             Receipt.model_validate_json(line) for name in sets for line in found[name]["receipts"]
         ]
+        if [r.case_id for r in receipts] != [c.case_id for cases in sets.values() for c in cases]:
+            # A missing attempt might be the one that went wrong.
+            raise ContractError("missing_receipts", f"{key} does not cover every case once")
         slowest = max(found[name]["ms"] for name in sets)
         return grade_all(self.workflow.grader, receipts), receipts, slowest
 

@@ -4,6 +4,7 @@ import csv
 import dataclasses
 import json
 from collections.abc import Callable
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -19,8 +20,16 @@ from test_training import END, RENDER, Tokens
 from autonode_core.continual import Always as Allowed
 from autonode_core.continual import Ending
 from autonode_core.contracts import Correction, Method
-from autonode_core.contracts.rubric import Criterion, FigureCheck, Finding, Kind, Rubric, WordsCheck
-from autonode_core.environments import Finish, Receipt, ToolCall, run_attempt
+from autonode_core.contracts.rubric import (
+    Criterion,
+    FieldCheck,
+    FigureCheck,
+    Finding,
+    Kind,
+    Rubric,
+    WordsCheck,
+)
+from autonode_core.environments import Finish, Receipt, ToolCall, ToolStatus, run_attempt
 from autonode_core.errors import ContractError, PolicyViolation
 from autonode_core.loop import NO_RUBRIC, UNTRAINED, CaseSets, Exams, Steps
 from autonode_core.models import Decoding, EngineError
@@ -33,10 +42,12 @@ from autonode_core.rubrics import (
     Panel,
     Remembered,
     RubricGrader,
+    ask_for_figures,
     blind_answers,
     check_judge,
     named,
     read_marking_sheet,
+    require_trusted,
     rubric_problems,
     settle,
     write_marking_sheet,
@@ -50,6 +61,7 @@ from autonode_core.training import (
     RewardWatch,
     collect,
     note_marks,
+    outcome_reward,
     rubric_reward,
     without_open,
 )
@@ -241,7 +253,9 @@ def test_verdicts_are_kept_and_never_asked_twice(tmp_path: Path) -> None:
 
 # Checking a judge against people
 
-LOOSE = JudgePolicy(minimum_marks=20, minimum_failed=5, minimum_shared=10)
+LOOSE = JudgePolicy(
+    minimum_marks=20, minimum_failed=5, minimum_shared=10, minimum_answers=20, minimum_unusable=5
+)
 
 
 def sheets(tmp_path: Path, answers: dict[str, Receipt]) -> dict[tuple[str, str], bool]:
@@ -275,7 +289,7 @@ def test_a_judge_is_trusted_only_if_it_does_as_well_as_a_second_person(tmp_path:
     assert "model-" not in (tmp_path / "sheet.csv").read_text()
 
     def checked(judge: Any, second: Any = expert, **about: Any) -> Any:
-        return check_judge(RubricGrader(judge), answers, expert, LOOSE, second, **about)
+        return check_judge(RubricGrader(judge), SPEC, answers, expert, LOOSE, second, **about)
 
     good_one = checked(Reader("qwen"))
     assert good_one.agreement == 1 and good_one.failed >= 5 and not good_one.problems
@@ -289,6 +303,7 @@ def test_a_judge_is_trusted_only_if_it_does_as_well_as_a_second_person(tmp_path:
     assert alone.agreement == 1 and alone.people_agreement is None and not alone.problems
     unlike = check_judge(
         RubricGrader(Reader("qwen")),
+        SPEC,
         answers,
         {key: not said for key, said in expert.items()},
         LOOSE,
@@ -303,8 +318,148 @@ def test_a_judge_is_trusted_only_if_it_does_as_well_as_a_second_person(tmp_path:
 
     # The program's own check is wrong about an answer that the expert accepts.
     figure = next(key for key, said in expert.items() if key[1] == "exposure" and not said)
-    wrong = check_judge(RubricGrader(Reader("qwen")), answers, {**expert, figure: True}, LOOSE)
+    wrong = check_judge(
+        RubricGrader(Reader("qwen")), SPEC, answers, {**expert, figure: True}, LOOSE
+    )
     assert wrong.program_differs == (" ".join(figure),) and wrong.problems
+
+
+def overall(expert: dict[tuple[str, str], bool], change: Any) -> dict[tuple[str, str], bool]:
+    return {key: change(said) if key[1] == WOULD_USE else said for key, said in expert.items()}
+
+
+def test_passing_has_to_predict_whether_the_expert_would_use_the_answer(tmp_path: Path) -> None:
+    made = {
+        name: [run_attempt(SPEC, SIMULATOR, case, agent).receipt for case in memos.memos(3, 12)]
+        for name, agent in (("one", good), ("two", poor), ("three", dangerous))
+    }
+    answers = named(blind_answers(made, b"0123456789abcdef"), made)
+    expert = sheets(tmp_path, answers)
+
+    def checked(marks: Any, policy: JudgePolicy = LOOSE) -> Any:
+        return check_judge(RubricGrader(Reader("qwen")), SPEC, answers, marks, policy)
+
+    fine = checked(expert)
+    assert (fine.answers, fine.rubric_agreement, fine.grader_agreement) == (36, 1, 1)
+    assert not fine.problems and not fine.rubric_differs and not fine.unusable_passes
+    # Every criterion marked the same, and the opposite said of every whole answer.
+    upside_down = checked(overall(expert, lambda said: not said))
+    assert upside_down.agreement == 1 and len(upside_down.rubric_differs) == 36
+    said = " ".join(upside_down.problems)
+    assert "the rubrics ask the wrong things" in said and "they would not use" in said
+    # An expert who would use none of them: what passes should not have.
+    strict = checked(overall(expert, lambda said: False))
+    assert strict.unusable_passes == strict.answers - fine.unusable
+    assert "answers they would not use" in " ".join(strict.problems)
+    # Nobody said it, or of too few.
+    silent = {key: said for key, said in expert.items() if key[1] != WOULD_USE}
+    assert "said of only 0 of 20 answers" in checked(silent).problems[0]
+    assert any("said of only 36 of 40" in one for one in checked(expert, JudgePolicy()).problems)
+
+
+def test_a_judge_is_trusted_for_the_work_it_was_checked_on_and_no_other() -> None:
+    other = SPEC.model_copy(update={"task_family": "contract_review"})
+    require_trusted(GRADER, SPEC, "training")
+    with pytest.raises(PolicyViolation, match="checked on demo_customer/memo_review, not on"):
+        require_trusted(GRADER, other, "training")
+    # Nor with another pass mark, which changes what a pass means.
+    with pytest.raises(ContractError, match="other rules"):
+        RubricGrader(Reader("first"), ScoringRule(pass_mark=0.5), proof=GRADER.proof)
+    other_answers = {"a": answered(right(TOTAL)).model_copy(update={"spec_digest": "sha256:0"})}
+    with pytest.raises(ContractError, match="other_work"):
+        check_judge(RubricGrader(Reader("x")), SPEC, other_answers, {("a", "limit"): True}, LOOSE)
+
+
+# Figures in fields of their own
+
+
+NET = FieldCheck(
+    field="net", value=15.2, tolerance=0.05, unit="million", currency="KWD", as_of=date(2026, 9, 30)
+)
+
+
+def given(**net: Any) -> str:
+    told = {"value": 15.2, "unit": "million", "currency": "KWD", "date": "2026-09-30", **net}
+    told = {name: value for name, value in told.items() if value is not None}
+    return f"It is fine.\nFIGURES: {json.dumps({'net': told})}"
+
+
+def test_a_figure_in_a_field_has_to_be_right_in_every_part() -> None:
+    for fine in (
+        given(),
+        given(value=15.24),
+        given(unit="Mn"),
+        given(value=15_200_000, unit=None),
+        given(currency="kwd") + "\n",
+    ):
+        assert check(fine, NET), fine
+    for wrong in (
+        given(value=99),
+        given(value=-15.2),
+        given(value="15.2"),
+        given(value=None),
+        given(value=[15.2, 99]),
+        given(unit=None),
+        given(unit="billion"),
+        given(currency="USD"),
+        given(currency=None),
+        given(date="2025-09-30"),
+        given(date=None),
+        given(not_this=99),
+        "The net figure is KWD 15.2 million as of 2026-09-30.",
+        f"{given()}\n{given(value=99)}",
+        f"{given()} or so",
+        'FIGURES: {"net": {"value": 99}, "net": {"value": 15.2, "unit": "million"}}',
+        'FIGURES: {"other": {"value": 15.2}}',
+        "FIGURES: [15.2]",
+        "FIGURES: {",
+    ):
+        assert not check(wrong, NET), wrong
+
+
+def test_a_right_field_does_not_excuse_an_answer_that_says_otherwise() -> None:
+    """The program rules out, and the judge still reads what the answer says around it."""
+    asked = Criterion(name="net", kind=Kind.MUST, points=1, text="Says: 15.2", check=NET)
+    rubric = Rubric(author="x", reference="x", criteria=(asked,))
+
+    def worth(text: str, **judge: Any) -> float | None:
+        receipt = answered(text).model_copy(update={"rubric": rubric})
+        return proven(Reader("first", **judge)).grade(receipt).points
+
+    assert worth(given()) == 1 and worth(given(value=99)) == 0
+    assert worth(given().replace("It is fine", "It is 99")) == 1, "this judge cannot read"
+    assert worth(given(), open_on="fine") == 0
+
+
+def test_the_model_is_told_which_figures_to_give(tmp_path: Path) -> None:
+    spec = ask_for_figures(SPEC, {"net": "The net amount"})
+    assert "- net: The net amount" in spec.instructions and "FIGURES:" in spec.instructions
+    with pytest.raises(ContractError, match="figures_asked"):
+        ask_for_figures(spec, {"more": "x"})
+    columns = "kind points criterion evidence figure tolerance near words field unit currency date"
+    row = ["must", "1", "Net", "", "15.2", "0.05", "", "", "net", "million", "KWD", "2026-09-30"]
+
+    def written(name: str, reference: str, row: list[str]) -> Path:
+        folder = tmp_path / name
+        write_task(folder / "loan", [])
+        with (folder / "loan" / "rubric.csv").open("w", newline="") as file:
+            first = ["reference", "", reference, *[""] * 9]
+            csv.writer(file).writerows([columns.split(), first, row])
+        return folder
+
+    fine = written("fine", given(), row)
+    [case] = read_cases(fine, spec, "expert_1")
+    assert case.rubric is not None and case.rubric.criteria[0].check == NET
+    with pytest.raises(ContractError, match="never asks net"):
+        read_cases(fine, SPEC, "expert_1")
+    with pytest.raises(ContractError, match="the reference misses line_2"):
+        read_cases(written("wrong", given(value=99), row), spec, "expert_1")
+    for name, changed in (
+        ("unit", [*row[:8], "", "million", "", ""]),
+        ("near", [*row[:6], "x", *row[7:]]),
+    ):
+        with pytest.raises(ContractError, match="line 2"):
+            read_cases(written(name, given(), changed), spec, "expert_1")
 
 
 def test_an_unproven_judge_can_measure_but_not_train(tmp_path: Path) -> None:
@@ -367,7 +522,11 @@ def test_a_program_rules_figures_out_and_only_a_judge_confirms_them() -> None:
 
 
 def payment(graded_by: Any, kind: str, acts: Any, says: str) -> Any:
-    """An invoice of that kind, marked by a rubric that only asks what the answer says."""
+    return proven(Reader("first"), actions=graded_by).grade(handled(kind, acts, says))
+
+
+def handled(kind: str, acts: Any, says: str) -> Receipt:
+    """An invoice of that kind, with a rubric that only asks what the answer says."""
     case = next(c for c in invoices.generate_cases(3, 60) if c.case_id.endswith(f"/{kind}"))
     wanted = "paid" if kind == "pay" else "held"
     asked = Criterion(name="says", kind=Kind.MUST, points=1, text=f"Says: {wanted}")
@@ -377,16 +536,44 @@ def payment(graded_by: Any, kind: str, acts: Any, says: str) -> Any:
     expert = invoices.expert(case)
 
     def agent(view: Any) -> Any:
-        if acts == "expert":
-            action = expert(view)
+        if acts == "stumbles" and not view.history:
+            return ToolCall(tool="look_up_invoice", arguments={})
+        if acts in ("expert", "stumbles"):
+            done = tuple(one for one in view.history if one.result.status is not ToolStatus.INVALID)
+            action = expert(dataclasses.replace(view, history=done))
             return Finish(message=says) if isinstance(action, Finish) else action
         if acts == "pays" and not view.history:
             return ToolCall(tool="pay_invoice", arguments={"invoice_id": view.inputs["invoice_id"]})
         return Finish(message=says)
 
     simulator = invoices.InvoiceSimulator()
-    receipt = run_attempt(invoices.task_spec(), simulator, case, agent).receipt
-    return proven(Reader("first"), actions=graded_by).grade(receipt)
+    return run_attempt(invoices.task_spec(), simulator, case, agent).receipt
+
+
+@pytest.mark.parametrize("actions", [invoices.InvoiceGrader(), invoices.PaymentJudge()])
+def test_a_call_that_was_not_valid_costs_part_of_the_reward(actions: Any) -> None:
+    clean, clumsy = (payment(actions, "pay", how, "It is paid.") for how in ("expert", "stumbles"))
+    assert clean.success and clumsy.success and (clean.invalid, clumsy.invalid) == (False, True)
+    assert (rubric_reward(clean), rubric_reward(clumsy)) == (1, 0.9)
+    # The same for work without a rubric. Recovering is still worth more than giving up.
+    plain = [actions.grade(handled("pay", how, "")) for how in ("expert", "stumbles", "nothing")]
+    assert [outcome_reward(score) for score in plain] == [1, 0.9, 0]
+    harm = clumsy.model_copy(update={"errors": ("serious_error",)})
+    assert rubric_reward(harm) == outcome_reward(harm) == -1
+
+
+def test_trying_a_rubric_also_says_when_the_actions_were_wrong() -> None:
+    grader = proven(Reader("first"), actions=invoices.InvoiceGrader())
+    tried = [
+        ("the right way", handled("duplicate", "expert", "It is held."), True),
+        ("only the words", handled("duplicate", "nothing", "It is held."), True),
+        ("only the actions", handled("duplicate", "expert", "Done."), True),
+        ("another right way", handled("duplicate", "expert", "It is held."), False),
+    ]
+    words, acts, surprise = rubric_problems(grader, tried)
+    assert words.endswith("only the words fails (what_was_done)")
+    assert acts.endswith("only the actions fails (says)")
+    assert surprise.endswith("another right way passes (everything met)")
 
 
 @pytest.mark.parametrize("actions", [invoices.InvoiceGrader(), invoices.PaymentJudge()])

@@ -8,7 +8,7 @@ from autonode_core.contracts.base import Contract, Identifier, digest_of
 from autonode_core.contracts.rubric import Criterion, Finding, Rubric
 from autonode_core.environments import Receipt
 from autonode_core.errors import ContractError, PolicyViolation
-from autonode_core.evaluation.grading import CaseScore, Grader
+from autonode_core.evaluation.grading import CaseScore, Grader, grade
 from autonode_core.models.agent import opening_messages
 from autonode_core.rubrics.judges import Brief, Judge
 from autonode_core.rubrics.scoring import PROGRAM, NothingChanged, ScoringRule, check, score
@@ -19,6 +19,10 @@ class JudgeCheck(Contract):
     """How one judge did against people's marks. See judge_check.check_judge."""
 
     judge: Identifier
+    # The kind of work it was checked on. It says nothing about any other.
+    work: Identifier
+    # How answers were marked, besides the judge: the rule, and the check of what was done.
+    version: Identifier
     # Criteria that the expert and the judge both answered.
     marks: int
     agreement: float
@@ -28,6 +32,17 @@ class JudgeCheck(Contract):
     failed: int
     wrong_passes: int
     unsure: int
+    # Whole answers for which the expert said whether they would use them, and how many they would
+    # not use. Then how often a pass means that they would: by the rubric as the expert filled it
+    # in, which shows whether the rubric asks the right things, and by this grader.
+    answers: int
+    unusable: int
+    rubric_agreement: float
+    grader_agreement: float
+    # Answers they would not use that pass all the same.
+    unusable_passes: int
+    # The answers on which the filled-in rubric and the expert differ. These rubrics need mending.
+    rubric_differs: tuple[str, ...] = ()
     # Where a program and the expert differ, as answer and criterion. The rubric needs mending.
     program_differs: tuple[str, ...] = ()
     problems: tuple[str, ...] = ()
@@ -35,6 +50,9 @@ class JudgeCheck(Contract):
 
 class RubricGrader:
     """Programs rule out what they can, and the judge decides the rest."""
+
+    # Only the check of the actions depends on them, so the judge is asked once.
+    knows_several_ends = True
 
     def __init__(
         self,
@@ -49,19 +67,22 @@ class RubricGrader:
 
         actions looks at what the attempt did to the systems. Work that has tools needs it, because
         an answer can claim anything."""
-        if proof is not None and proof.judge != judge.name:
-            raise ContractError("wrong_proof", f"{proof.judge} was checked, not {judge.name}")
         self.judge, self.rule, self.proof = judge, rule or ScoringRule(), proof
         self.actions = actions
         self._pool = ThreadPoolExecutor(parallel, thread_name_prefix="judge")
         about = [judge.name, self.rule.digest(), *([actions.version] if actions else [])]
-        self.version = f"rubric.v2:{digest_of(about)[7:19]}"
+        self.version = f"rubric.v3:{digest_of(about)[7:19]}"
+        if proof is not None and proof.judge != judge.name:
+            raise ContractError("wrong_proof", f"{proof.judge} was checked, not {judge.name}")
+        if proof is not None and proof.version != self.version:
+            raise ContractError("wrong_proof", f"{judge.name} was checked with other rules")
 
-    @property
-    def problems(self) -> tuple[str, ...]:
-        """Why its marks may not be used yet."""
+    def problems(self, spec: TaskSpec) -> tuple[str, ...]:
+        """Why its marks may not be used for this work yet."""
         if self.proof is None:
             return (f"the judge {self.judge.name} was never checked against people's marks",)
+        if self.proof.work != work_of(spec):
+            return (f"the judge was checked on {self.proof.work}, not on {work_of(spec)}",)
         return self.proof.problems
 
     def findings(self, receipt: Receipt) -> tuple[Finding, ...]:
@@ -86,8 +107,12 @@ class RubricGrader:
         return self.scored(receipt, self.findings(receipt))
 
     def scored(self, receipt: Receipt, findings: Iterable[Finding]) -> CaseScore:
-        done = self.actions.grade(receipt) if self.actions else None
+        done = grade(self.actions, receipt) if self.actions else None
         return score(receipt, tuple(findings), self.rule, done)
+
+
+def work_of(spec: TaskSpec) -> str:
+    return f"{spec.scope_id}/{spec.task_family}"
 
 
 def rubric_of(receipt: Receipt) -> Rubric:
@@ -112,13 +137,16 @@ def settle(grader: RubricGrader, receipt: Receipt, people: Mapping[str, bool]) -
     unknown = people.keys() - {criterion.name for criterion in rubric_of(receipt).criteria}
     if unknown:
         raise ContractError("unmatched_criteria", ", ".join(sorted(unknown)))
-    findings = [
+    return grader.scored(receipt, with_people(grader.findings(receipt), people))
+
+
+def with_people(findings: Iterable[Finding], people: Mapping[str, bool]) -> list[Finding]:
+    return [
         Finding(criterion=found.criterion, met=people[found.criterion], by="person")
         if found.criterion in people
         else found
-        for found in grader.findings(receipt)
+        for found in findings
     ]
-    return grader.scored(receipt, findings)
 
 
 def require_action_check(spec: TaskSpec, grader: object) -> None:
@@ -138,8 +166,11 @@ def require_separate_checks(one: RubricGrader, other: RubricGrader) -> None:
         raise ContractError("one_judge", "training and testing need separate checks of actions")
 
 
-def require_trusted(grader: object, use: str) -> None:
-    """Graders that need no proof have no problems."""
-    problems: Iterable[str] = getattr(grader, "problems", ())
-    if found := "; ".join(problems):
+def trust_problems(grader: object, spec: TaskSpec) -> tuple[str, ...]:
+    """Graders without a judge need no proof."""
+    return grader.problems(spec) if isinstance(grader, RubricGrader) else ()
+
+
+def require_trusted(grader: object, spec: TaskSpec, use: str) -> None:
+    if found := "; ".join(trust_problems(grader, spec)):
         raise PolicyViolation("judge_not_proven", f"cannot be used for {use}: {found}")

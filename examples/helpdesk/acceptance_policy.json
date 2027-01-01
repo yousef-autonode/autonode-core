@@ -1,7 +1,7 @@
 {
   "scope_id": "demo_customer",
   "task_family": "helpdesk_request",
-  "version": 2,
+  "version": 3,
   "incumbent": "Qwen/Qwen3.5-4B@851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a",
   "minimum_gain": 0.05,
   "confidence": 0.95,

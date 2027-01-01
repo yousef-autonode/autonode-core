@@ -9,6 +9,7 @@ from autonode_core.contracts.rubric import Criterion, FigureCheck, Finding, Kind
 from autonode_core.environments import Case, Finish
 from autonode_core.loop import Workflow
 from autonode_core.rubrics import Brief, JudgeCheck, RubricGrader
+from autonode_core.rubrics.grader import work_of
 from autonode_core.rubrics.tasks import NoSystems, text_workflow
 from autonode_core.workflows import FieldSpec, FieldType, TaskSpec
 
@@ -112,9 +113,13 @@ class Reader:
 
 
 def proven(judge: Any, actions: Any = None, **about: Any) -> RubricGrader:
+    work = work_of(about.pop("spec", SPEC))
     told = {"marks": 500, "agreement": 0.96, "people_agreement": 0.95, "failed": 120}
-    told |= {"wrong_passes": 1, "unsure": 0, **about}
-    return RubricGrader(judge, proof=JudgeCheck(judge=judge.name, **told), actions=actions)
+    told |= {"wrong_passes": 1, "unsure": 0, "answers": 60, "unusable": 30, "unusable_passes": 0}
+    told |= {"rubric_agreement": 1.0, "grader_agreement": 1.0, **about}
+    version = RubricGrader(judge, actions=actions).version
+    proof = JudgeCheck(judge=judge.name, work=work, version=version, **told)
+    return RubricGrader(judge, proof=proof, actions=actions)
 
 
 def workflow(

@@ -34,6 +34,8 @@ class Worked:
     note: str
     # The live task it comes from.
     origin: str | None = None
+    # Other answers that end just as well, in the order of the case's other right ends.
+    others: tuple[Receipt, ...] = ()
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -41,12 +43,14 @@ class Worked:
             "answer": self.answer.model_dump(mode="json"),
             "note": self.note,
             "origin": self.origin,
+            "others": [other.model_dump(mode="json") for other in self.others],
         }
 
     @classmethod
     def from_json(cls, stored: Mapping[str, Any]) -> "Worked":
         case, answer = Case.model_validate(stored["case"]), Receipt.model_validate(stored["answer"])
-        return cls(case, answer, stored["note"], stored["origin"])
+        others = tuple(Receipt.model_validate(other) for other in stored.get("others", ()))
+        return cls(case, answer, stored["note"], stored["origin"], others)
 
 
 # From the inputs, and the systems before and after correct handling: which requests rise and fall

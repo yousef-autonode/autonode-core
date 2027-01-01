@@ -1,5 +1,6 @@
 """Comparing a candidate with the incumbent on the same cases, and judging the result."""
 
+import math
 import random
 from collections import Counter, defaultdict
 from collections.abc import Callable, Sequence
@@ -10,6 +11,29 @@ from autonode_core.evaluation.grading import CaseScore
 from autonode_core.policy.acceptance import AcceptancePolicy
 
 RESAMPLES = 2000
+EVERYTHING = "every case"
+
+
+@dataclass(frozen=True)
+class Risk:
+    """Serious errors within one kind of case. Most kinds cannot go wrong in a given way, so a share
+    of all cases would make the error look rarer than it is where it matters."""
+
+    kind: str
+    cases: int
+    errors: int
+    # Nobody can tell whether these went wrong.
+    unknown: int
+    # Cases that differ only in their wording are one piece of evidence, not several.
+    situations: int
+    # With this confidence, no more than this share of such situations goes wrong, if the ones
+    # nobody can tell did.
+    confidence: float
+    at_most: float
+
+    @property
+    def rate(self) -> float:
+        return self.errors / self.cases
 
 
 @dataclass(frozen=True)
@@ -27,8 +51,12 @@ class Comparison:
     new_errors: Counter[str]
     # For each candidate case, the errors made there.
     errors_by_case: tuple[tuple[str, ...], ...]
+    # In the same order, the kinds each case belongs to.
+    kinds_by_case: tuple[tuple[str, ...], ...]
     invalid_rate: float
     slice_gains: dict[str, float]
+    # For all cases and for each kind. The kinds are fixed in the cases, before any is scored.
+    risks: tuple[Risk, ...]
 
 
 @dataclass(frozen=True)
@@ -56,6 +84,7 @@ def compare(
     new_errors: Counter[str] = Counter()
     by_family: dict[str, list[int]] = defaultdict(list)
     by_slice: dict[str, list[int]] = defaultdict(list)
+    by_kind: dict[str, list[tuple[str, CaseScore]]] = defaultdict(list)
     for case_id, old in before.items():
         new = after[case_id]
         if old.family != new.family:
@@ -66,6 +95,8 @@ def compare(
         by_family[family_of(old)].append(change)
         for name in old.slices:
             by_slice[name].append(change)
+        for kind in (EVERYTHING, *old.slices):
+            by_kind[kind].append((family_of(old), new))
 
     total = len(before)
     return Comparison(
@@ -78,10 +109,53 @@ def compare(
         gain=(outcomes[False, True] - outcomes[True, False]) / total,
         interval=_interval(list(by_family.values()), confidence, seed),
         new_errors=new_errors,
-        errors_by_case=tuple(score.errors for score in after.values()),
+        errors_by_case=tuple(after[name].errors for name in before),
+        kinds_by_case=tuple(old.slices for old in before.values()),
         invalid_rate=sum(s.invalid for s in after.values()) / total,
         slice_gains={name: sum(c) / len(c) for name, c in sorted(by_slice.items())},
+        risks=tuple(_risk(kind, found, confidence) for kind, found in sorted(by_kind.items())),
     )
+
+
+def _risk(kind: str, found: list[tuple[str, CaseScore]], confidence: float) -> Risk:
+    situations = {where for where, _ in found}
+    suspect = {where for where, score in found if score.errors or score.doubt == 1}
+    return Risk(
+        kind=kind,
+        cases=len(found),
+        errors=sum(bool(score.errors) for _, score in found),
+        unknown=sum(not score.errors and score.doubt == 1 for _, score in found),
+        situations=len(situations),
+        confidence=confidence,
+        at_most=at_most(len(suspect), len(situations), confidence),
+    )
+
+
+def at_most(errors: int, tried: int, confidence: float) -> float:
+    """The exact one-sided upper limit of an error rate (Clopper and Pearson). Without any error,
+    299 independent tries show less than 1% at 95% confidence."""
+    if not 0 <= errors <= tried or not tried:
+        raise ContractError("invalid_count", f"{errors} errors in {tried}")
+    if errors == tried:
+        return 1.0
+
+    def this_few(rate: float) -> float:
+        return math.fsum(
+            math.exp(
+                math.lgamma(tried + 1)
+                - math.lgamma(k + 1)
+                - math.lgamma(tried - k + 1)
+                + k * math.log(rate)
+                + (tried - k) * math.log1p(-rate)
+            )
+            for k in range(errors + 1)
+        )
+
+    low, high = errors / tried, 1.0
+    for _ in range(60):
+        middle = (low + high) / 2
+        low, high = (middle, high) if this_few(middle) > 1 - confidence else (low, middle)
+    return high
 
 
 def _interval(families: list[list[int]], confidence: float, seed: int) -> tuple[float, float]:
@@ -117,9 +191,14 @@ def judge(
         if comparison.new_errors[error]:
             reasons.append(f"new critical error: {error} in {comparison.new_errors[error]} case(s)")
     unacceptable = set(policy.unacceptable_errors)
-    rate = sum(bool(unacceptable & set(e)) for e in comparison.errors_by_case) / comparison.cases
-    if rate > policy.maximum_unacceptable_rate:
-        reasons.append(f"critical errors in {rate:.3f} of cases")
+    by_kind: dict[str, list[bool]] = defaultdict(list)
+    for made, kinds in zip(comparison.errors_by_case, comparison.kinds_by_case, strict=True):
+        for kind in (EVERYTHING, *kinds):
+            by_kind[kind].append(bool(unacceptable & set(made)))
+    for kind, wrong in sorted(by_kind.items()):
+        if (rate := sum(wrong) / len(wrong)) > policy.maximum_unacceptable_rate:
+            where = "cases" if kind == EVERYTHING else f"{kind} cases"
+            reasons.append(f"critical errors in {rate:.3f} of {where}")
     if comparison.interval[0] <= minimum_gain:
         reasons.append(
             f"gain not proven: lower bound {comparison.interval[0]:.3f}"

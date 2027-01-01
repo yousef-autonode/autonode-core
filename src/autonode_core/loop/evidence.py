@@ -142,14 +142,17 @@ def _relive(
     held = evidence.values if evidence else {}
     if not workflow.spec.tools:
         held = {BEFORE: {}}  # there are no systems
-    if BEFORE not in held:
-        return replace(nothing, skipped="nobody recorded what the systems looked like before")
+        held = {**held, AFTER: {}}
+    for when in (BEFORE, AFTER):
+        if held.get(when) is None:
+            # Without both nobody can tell whether the work went as it seems.
+            return replace(nothing, skipped=f"nobody recorded what the systems looked like {when}")
     try:
         steps, message = _steps(record)
     except ContractError as problem:
         return replace(nothing, skipped=problem.message)
     before = cast(State, held[BEFORE])
-    after = cast(State | None, held.get(AFTER))
+    after = cast(State, held[AFTER])
     status = _status(record)
     repeated = _repeat(workflow, task, before, steps, message, status, after)
     if repeated is None:
@@ -168,7 +171,7 @@ def _relive(
             waits = None if outcome.success else case
             return replace(nothing, receipt=receipt, skipped=NO_RUBRIC, awaits=waits)
     if corrections and may_learn:
-        told = [(given, _corrected(workflow, case, given)) for given in corrections]
+        told = [(given, _every_way(workflow, case, given)) for given in corrections]
         right = [(given, worked) for given, worked in told if worked is not None]
         if not right:
             return replace(nothing, receipt=receipt, skipped="the correction cannot be carried out")
@@ -179,16 +182,17 @@ def _relive(
         ):
             # Perhaps the words ask for a change. As a test it would reward doing nothing.
             return replace(nothing, receipt=receipt, skipped=INCOMPLETE, awaits=case)
-        ends = {digest_of(worked.case.expected_state) for _, worked in right}
-        if len(ends) > 1:
+        both = [worked for worked in (_agreed([w for _, w in right]),) if worked]
+        if not both:
             return replace(
                 nothing,
                 receipt=receipt,
                 causes=frozenset({Cause.POLICY_CONFLICT}),
                 skipped="two experts disagree",
             )
-        _, worked = right[-1]
-        same = not worked.case.rubric and receipt.final_state == worked.case.expected_state
+        [worked] = both
+        ends = (worked.case.expected_state, *worked.case.also_right)
+        same = not worked.case.rubric and receipt.final_state in ends
         shown = _without_private(workflow, worked, receipt.steps)
         return replace(
             nothing,
@@ -210,20 +214,49 @@ def _relive(
     return replace(nothing, receipt=receipt, worked=shown, skipped=None if shown else _TOO_LITTLE)
 
 
+def _agreed(given: Sequence[Worked]) -> Worked | None:
+    """What every expert accepts, done the way the last of them would if the others accept that."""
+    ends = [[one.case.expected_state, *one.case.also_right] for one in given]
+    shared = [end for end in ends[-1] if all(end in accepted for accepted in ends)]
+    for one in reversed(given):
+        if one.case.expected_state in shared:
+            ways = dict(zip(map(digest_of, one.case.also_right), one.others, strict=True))
+            also = [end for end in one.case.also_right if end in shared]
+            case = one.case.model_copy(update={"also_right": tuple(also)})
+            return replace(
+                one,
+                case=case,
+                answer=one.answer.model_copy(update=_about(case)),
+                others=tuple(ways[digest_of(end)] for end in also),
+            )
+    return None
+
+
 def _without_private(workflow: Workflow, worked: Worked, live: Sequence[Step]) -> Worked | None:
     """What the systems held is private evidence, for judging only. Models practise with what the
     live work or the expert's own steps showed. The rest is made up."""
-    steps = [*live, *worked.answer.steps]
+    others = [step for other in worked.others for step in other.steps]
+    steps = [*live, *worked.answer.steps, *others]
     before = workflow.withhold(worked.case.inputs, worked.case.initial_state, steps)
     if before is None:
         return None
-    case = worked.case.model_copy(update={"initial_state": before, "expected_state": before})
+    update = {"initial_state": before, "expected_state": before, "also_right": ()}
+    case = worked.case.model_copy(update=update)
     actions = [step.action for step in worked.answer.steps]
     answer = _take(workflow, case, actions, worked.answer.final_message or "")
     if answer.steps != worked.answer.steps:
         return None
+    ways = []
+    for other in worked.others:
+        actions = [step.action for step in other.steps]
+        ways.append(_take(workflow, case, actions, other.final_message or ""))
+        if ways[-1].steps != other.steps:
+            return None
     case = _settled(workflow, case, answer.final_state)
-    return replace(worked, case=case, answer=answer.model_copy(update=_about(case)))
+    case = case.model_copy(update={"also_right": tuple(way.final_state for way in ways)})
+    return replace(
+        worked, case=case, answer=answer.model_copy(update=_about(case)), others=tuple(ways)
+    )
 
 
 def _about(case: Case) -> dict[str, Any]:
@@ -231,6 +264,7 @@ def _about(case: Case) -> dict[str, Any]:
         "family": case.family,
         "slices": case.slices,
         "expected_state": case.expected_state,
+        "also_right": case.also_right,
         "rubric": case.rubric,
         "inputs": case.inputs if case.rubric else None,
     }
@@ -278,7 +312,7 @@ def _repeat(
     steps: list[Step],
     message: str,
     status: AttemptStatus,
-    after: State | None,
+    after: State,
 ) -> tuple[Case, Receipt] | None:
     """The same actions again. A timeout does not say whether the tool did its work, so every
     possibility is tried until the simulator answers as the systems did."""
@@ -294,7 +328,7 @@ def _repeat(
         )
         actions = [step.action for step in steps]
         receipt = _take(workflow, case, actions, message, status is AttemptStatus.FINISHED)
-        if list(receipt.steps) == steps and after in (None, receipt.final_state):
+        if list(receipt.steps) == steps and after == receipt.final_state:
             return case, receipt
     return None
 
@@ -308,6 +342,25 @@ def _take(
 
     limits = Limits(max_steps=len(actions) + 1 if finish else max(len(actions), 1))
     return run_attempt(workflow.spec, workflow.simulator, case, agent, limits).receipt
+
+
+def _every_way(workflow: Workflow, case: Case, given: Correction) -> Worked | None:
+    """The correction with the other ways its expert accepts, if all can be carried out."""
+    worked = _corrected(workflow, case, given)
+    if worked is None:
+        return None
+    others: dict[str, Receipt] = {}
+    for way in given.alternatives:
+        # On the same day as the first, since they end in tests of the same case.
+        other = _corrected(workflow, worked.case, given.model_copy(update={"steps": way}))
+        if other is None or other.case.faults != worked.case.faults:
+            return None
+        if other.answer.final_state != worked.case.expected_state:
+            others.setdefault(digest_of(other.answer.final_state), other.answer)
+    ends = tuple(other.final_state for other in others.values())
+    final = worked.case.model_copy(update={"also_right": ends})
+    answer = worked.answer.model_copy(update=_about(final))
+    return replace(worked, case=final, answer=answer, others=tuple(others.values()))
 
 
 def _corrected(workflow: Workflow, case: Case, given: Correction) -> Worked | None:

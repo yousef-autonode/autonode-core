@@ -31,6 +31,8 @@ class Case(Contract):
     inputs: dict[Name, JsonValue]
     initial_state: State
     expected_state: State
+    # Other ends that are just as right, where the experts accept several.
+    also_right: tuple[State, ...] = ()
     # Tool name to the fault its first valid call hits, however the agent gets there.
     faults: dict[Name, Fault] = Field(default_factory=dict)
     slices: tuple[Name, ...] = ()

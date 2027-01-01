@@ -1,5 +1,6 @@
 """What a good answer to one task contains, point by point, as a person wrote it down."""
 
+from datetime import date
 from enum import StrEnum
 from typing import Literal, Self
 
@@ -35,6 +36,20 @@ class FigureCheck(Contract):
     near: tuple[str, ...] = ()
 
 
+class FieldCheck(Contract):
+    """A program reads this figure from the field that the answer has to give it in. Unlike a
+    figure in a sentence, it cannot be denied there, or be one of several guesses."""
+
+    check: Literal["field"] = "field"
+    field: Name
+    value: float
+    tolerance: float = Field(default=0, ge=0)
+    # Such as "million", "%" or "days".
+    unit: str = ""
+    currency: str = Field(default="", pattern=r"^([A-Z]{3})?$")
+    as_of: date | None = None
+
+
 class WordsCheck(Contract):
     """A program looks for one of these as whole words, such as a name, a date or a reference.
     Without them the criterion is not met. With them a judge still decides."""
@@ -58,7 +73,7 @@ class Criterion(Contract):
     # Where in the documents it follows from.
     evidence: str = ""
     # Rules out answers that cannot meet it, before a judge is asked.
-    check: FigureCheck | WordsCheck | None = Field(default=None, discriminator="check")
+    check: FigureCheck | FieldCheck | WordsCheck | None = Field(default=None, discriminator="check")
 
     @property
     def wanted(self) -> bool:

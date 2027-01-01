@@ -13,7 +13,7 @@ from typing import Any
 
 from autonode_core.environments import AttemptStatus, Case, Limits, Receipt, Simulator, run_attempt
 from autonode_core.errors import ContractError
-from autonode_core.evaluation import CaseScore, Grader
+from autonode_core.evaluation import CaseScore, Grader, grade
 from autonode_core.models.agent import ModelAgent, template_messages
 from autonode_core.models.engine import Decoding, Generation, Message
 from autonode_core.training.demonstrations import Render, Tokenize
@@ -27,6 +27,9 @@ Parse = Callable[[str, list[dict[str, Any]]], tuple[str, list[tuple[str, str]]]]
 
 # More open points than this, and an answer has no reward.
 MAXIMUM_DOUBT = 0.2
+# What is left of the reward if a call was not valid, even if the model recovered: a little less
+# than for doing it right at once. A starting value.
+LEFT_AFTER_INVALID = 0.9
 
 
 @dataclass(frozen=True)
@@ -174,7 +177,7 @@ def collect(
             raise ContractError("attempt_failed", f"{case.case_id}: {result.error}")
         return Rollout(
             receipt=result.receipt,
-            score=grader.grade(result.receipt),
+            score=grade(grader, result.receipt),
             policy_step=policy_step,
             prompt_ids=engine.prompt_ids,
             completion_ids=engine.completion_ids,
@@ -201,11 +204,14 @@ def require_fresh(rollouts: Sequence[Rollout], current_step: int, max_lag: int =
             )
 
 
-def outcome_reward(score: CaseScore) -> float:
-    """Pays only for a verified result. A serious error costs more than doing nothing."""
+def outcome_reward(score: CaseScore) -> float | None:
+    """Pays only for a verified result. A serious error costs more than doing nothing. None if the
+    records do not show what happened."""
     if score.errors:
         return -1.0
-    return 1.0 if score.success else 0.0
+    if score.doubt == 1:
+        return None
+    return _after_invalid(score, 1.0 if score.success else 0.0)
 
 
 def rubric_reward(score: CaseScore) -> float | None:
@@ -214,7 +220,11 @@ def rubric_reward(score: CaseScore) -> float | None:
         raise ContractError("no_points", f"{score.case_id} was not marked by a rubric")
     if score.errors:
         return -1.0
-    return None if score.doubt > MAXIMUM_DOUBT else score.points
+    return None if score.doubt > MAXIMUM_DOUBT else _after_invalid(score, score.points)
+
+
+def _after_invalid(score: CaseScore, earned: float) -> float:
+    return earned * LEFT_AFTER_INVALID if score.invalid else earned
 
 
 def without_open(rollouts: Sequence[Rollout], rewards: Sequence[float | None]) -> list[float]:

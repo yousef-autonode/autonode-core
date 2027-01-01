@@ -7,7 +7,7 @@ import json
 import random
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from itertools import islice
 from pathlib import Path
 from typing import Any
@@ -40,7 +40,8 @@ from autonode_core.contracts import (
 from autonode_core.contracts.base import digest_of
 from autonode_core.environments import Case, Receipt
 from autonode_core.errors import ContractError, PolicyViolation
-from autonode_core.evaluation import CaseScore, compare, grade_all, judge, retained
+from autonode_core.evaluation import CaseScore, Risk, compare, grade_all, judge, retained
+from autonode_core.evaluation.compare import EVERYTHING
 from autonode_core.loop.deployment import Deployment
 from autonode_core.loop.evidence import Lived
 from autonode_core.loop.examples import record_examples
@@ -51,7 +52,7 @@ from autonode_core.models import Decoding, Generation, ModelManifest, opening_me
 from autonode_core.models.engine import Message
 from autonode_core.policy import Use
 from autonode_core.release import Bundle, Rollout, RolloutPolicy, Shadow, ShadowPolicy, quarantined
-from autonode_core.rubrics import require_trusted
+from autonode_core.rubrics import require_trusted, trust_problems
 from autonode_core.rubrics.scoring import PROGRAM
 from autonode_core.selection import (
     Cause,
@@ -189,8 +190,8 @@ class Steps:
         there, workflow = self.deployment, self._workflow
         # Every method learns only from what the training judge lets through, so nothing starts with
         # one that nobody has checked. Without a proven test the cost would be in vain.
-        require_trusted(workflow.reward, "training")
-        require_trusted(workflow.grader, "testing")
+        require_trusted(workflow.reward, workflow.spec, "training")
+        require_trusted(workflow.grader, workflow.spec, "testing")
         denied = [name for name in self._shown() if not there.access.allows(name, Use.TRAIN)]
         if denied:
             raise PolicyViolation("missing_permission", f"training may not use {', '.join(denied)}")
@@ -612,6 +613,7 @@ class Steps:
         behind = there.learned_from(candidate)
         self._permit = permit = _While(permit, there, behind | self._behind(holdout))
         reasons, gains, cases = [], [], 0
+        risks: dict[str, tuple[Risk, ...]] = {}
         if behind & there.withdrawn():
             return Tested(accepted=False, evaluation_id=NOT_TESTED, reason=WITHDRAWN)
         kept = self._kept(new_name)
@@ -632,10 +634,11 @@ class Steps:
             verdict = judge(there.acceptance, comparison, slowest, retention)
             reasons += [f"{name}: {reason}" for reason in verdict.reasons]
             gains.append(comparison.gain)
+            risks[name] = comparison.risks
             cases += comparison.cases
         reasons += [f"lost what {name} could do" for name, still in kept.items() if not still]
         uncertain = _agree(judged)
-        if problems := getattr(workflow.grader, "problems", ()):
+        if problems := trust_problems(workflow.grader, workflow.spec):
             uncertain = f"the judge of the test is not proven: {problems[0]}"
         curator, evaluator = there.session("curator"), there.session("evaluator")
         snapshot = curator.take_snapshot([], LOOP)
@@ -664,12 +667,14 @@ class Steps:
         )
         evaluator.append(evaluation)
         there.keep(there.bundle(there.model(candidate)[1], evaluation.record_id))
+        told = {name: [asdict(risk) for risk in found] for name, found in risks.items()}
+        self._write(f"risks-{evaluation.record_id}.json", json.dumps(told, indent=2))
         gained = ", ".join(f"{gain:+.3f}" for gain in gains)
         return Tested(
             # A model that fails is refused, whatever the judges think of each other.
             accepted=False if reasons else None if uncertain else True,
             evaluation_id=evaluation.record_id,
-            reason="; ".join(reasons) or uncertain or f"passed, gains {gained}",
+            reason=("; ".join(reasons) or uncertain or f"passed, gains {gained}") + _by_kind(risks),
         )
 
     def _behind(self, holdout: str) -> frozenset[str]:
@@ -973,6 +978,18 @@ def _agree(judged: Sequence[tuple[CaseScore, CaseScore]]) -> str | None:
     if differ > MAXIMUM_DISAGREEMENT * len(judged):
         return f"the two judges differ on {differ} of {len(judged)} attempts"
     return None
+
+
+def _by_kind(risks: Mapping[str, Sequence[Risk]]) -> str:
+    """Where serious errors were made, as a share of the cases in which they could be."""
+    told = [
+        f"{name}, {risk.kind}: {risk.errors} of {risk.cases} ({risk.rate:.1%})"
+        + (f" and {risk.unknown} that nobody can tell" if risk.unknown else "")
+        for name, found in risks.items()
+        for risk in found
+        if risk.kind != EVERYTHING and (risk.errors or risk.unknown)
+    ]
+    return f". Serious errors by kind of case: {'; '.join(told)}" if told else ""
 
 
 def _agree_on_criteria(judged: Sequence[tuple[CaseScore, CaseScore]]) -> str | None:

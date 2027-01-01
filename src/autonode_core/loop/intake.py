@@ -61,12 +61,13 @@ class Intake:
         cause: str | None = None,
         no_change: bool = False,
         rubric: Rubric | None = None,
+        alternatives: Sequence[Sequence[CorrectedStep]] = (),
     ) -> None:
         """How an expert says a request should have been handled. Their last word counts.
 
         Words alone do not say what the systems should hold in the end. If the right answer changes
         nothing there, say so with no_change. Otherwise give the steps. Work that is judged by what
-        it says needs a rubric instead.
+        it says needs a rubric instead. alternatives holds other ways that are just as right.
         """
         task, reader = self._task(source_ref), self._there.session("reader")
         curator = self._there.session("curator")
@@ -82,6 +83,7 @@ class Intake:
             cause=cause,
             no_change=no_change,
             rubric=rubric,
+            alternatives=tuple(tuple(way) for way in alternatives),
             revision=len(earlier) + 1,
             supersedes=earlier[-1].record_id if earlier else None,
         )

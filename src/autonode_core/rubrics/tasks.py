@@ -6,6 +6,7 @@ question.txt, and rubric.csv. Tasks made from the same base are put together wit
 
 import csv
 from collections.abc import Callable, Sequence
+from datetime import date
 from functools import partial
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from pydantic import JsonValue, ValidationError
 
 from autonode_core.contracts.rubric import (
     Criterion,
+    FieldCheck,
     FigureCheck,
     Kind,
     Rubric,
@@ -22,11 +24,15 @@ from autonode_core.environments import Case, Finish, ToolFailure, View, run_atte
 from autonode_core.environments.simulator import State
 from autonode_core.errors import ContractError
 from autonode_core.loop.workflow import Worked, Workflow
+from autonode_core.rubrics.fields import require_asked
 from autonode_core.rubrics.grader import RubricGrader
+from autonode_core.rubrics.scoring import check
 from autonode_core.workflows import TaskSpec
 
 RUBRIC = "rubric.csv"
 _COLUMNS = ("kind", "points", "criterion", "evidence", "figure", "tolerance", "near", "words")
+# For a figure in a field of its own. A file without such figures can leave them out.
+_MORE = ("field", "unit", "currency", "date")
 # The row that holds the author's own full answer.
 _REFERENCE = "reference"
 
@@ -48,25 +54,42 @@ def read_rubric(path: Path, author: str, drafted_by: str | None = None) -> Rubri
         for number, row in enumerate(csv.DictReader(file), 1):
             if missing := [column for column in _COLUMNS if column not in row]:
                 raise ContractError("unreadable_rubric", f"{path}: no column {missing[0]!r}")
-            told = {column: (row[column] or "").strip() for column in _COLUMNS}
+            told = {column: (row.get(column) or "").strip() for column in (*_COLUMNS, *_MORE)}
             if told["kind"].lower() == _REFERENCE:
                 reference = told["criterion"]
             elif any(told.values()):
                 criteria.append(_criterion(path, number, told))
     try:
-        return Rubric(
+        rubric = Rubric(
             author=author, drafted_by=drafted_by, reference=reference, criteria=tuple(criteria)
         )
     except ValidationError as problem:
         raise ContractError("unreadable_rubric", f"{path}: {_said(problem)}") from problem
+    for one in rubric.criteria:
+        if one.wanted and one.check and not check(reference, one.check):
+            raise ContractError("unreadable_rubric", f"{path}: the reference misses {one.name}")
+    return rubric
 
 
 def _criterion(path: Path, number: int, told: dict[str, str]) -> Criterion:
-    how: FigureCheck | WordsCheck | None = None
+    how: FigureCheck | FieldCheck | WordsCheck | None = None
     try:
         if told["figure"] and told["words"]:
             raise ValueError("a criterion is checked by a figure or by words, not both")
-        if told["figure"]:
+        if not told["field"] and any(told[column] for column in _MORE):
+            raise ValueError("a unit, currency or date belongs to a figure in a field")
+        if told["field"]:
+            if told["near"]:
+                raise ValueError("a figure is looked for in a field or near words, not both")
+            how = FieldCheck(
+                field=told["field"],
+                value=float(told["figure"].replace(",", "")),
+                tolerance=float(told["tolerance"] or 0),
+                unit=told["unit"],
+                currency=told["currency"],
+                as_of=date.fromisoformat(told["date"]) if told["date"] else None,
+            )
+        elif told["figure"]:
             how = FigureCheck(
                 value=float(told["figure"].replace(",", "")),
                 tolerance=float(told["tolerance"] or 0),
@@ -121,6 +144,7 @@ def read_cases(
                 rubric=read_rubric(place / RUBRIC, author, drafted_by),
             )
         )
+    require_asked(spec, [case.rubric for case in cases])
     if not cases:
         raise ContractError("no_cases", f"{folder} has no folder with a task")
     return cases
