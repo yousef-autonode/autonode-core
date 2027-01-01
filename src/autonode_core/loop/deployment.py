@@ -357,9 +357,12 @@ class Deployment:
         if read is None:
             # A door of Core's own ignores such settings.
             settings = {} if served else asked.get("sampling") or {}
-            found = [name for name in ("tool_choice", "chat_template_kwargs") if settings.get(name)]
-            plain = {"tool_choice": "auto", "chat_template_kwargs": {"enable_thinking": False}}
-            odd = [name for name in found if settings[name] != plain[name]]
+            plain = {
+                "tool_choice": "auto",
+                "chat_template_kwargs": {"enable_thinking": False},
+                "reasoning_effort": "none",
+            }
+            odd = [n for n, usual in plain.items() if settings.get(n) and settings[n] != usual]
             return f"it was asked with {odd[0]}, and nobody recorded what it read" if odd else None
         if not messages or self.workflow.decoding.thinking or self.router.shown_to(task):
             # With notes from earlier work it read more, and that is known.

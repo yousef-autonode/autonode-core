@@ -227,7 +227,7 @@ class InUse:
 
         print(f"serving {self.model} on {gpu_name()}", flush=True)
         found = _folder(self.model)
-        self._running: AbstractContextManager[Any] = serve(*found)
+        self._running: AbstractContextManager[Any] = serve(*found, tokens=True)
         self._engine = Exact(self._running.__enter__(), shown_in_training(*found))
 
     @modal.method()

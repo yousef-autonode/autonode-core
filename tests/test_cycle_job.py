@@ -14,10 +14,11 @@ from test_models import ScriptedModel
 from test_progress import shared as shared_fixture
 
 from autonode_core.continual import Always, JobFailed, Permit, Stopped
+from autonode_core.errors import ContractError
 from autonode_core.loop import UNTRAINED, Asked, Questions
 from autonode_core.loop.steps import RECIPES
-from autonode_core.models import Decoding, Generation
-from autonode_testbench.helpdesk import generate_cases
+from autonode_core.models import ChatServer, Decoding, Generation, opening_messages
+from autonode_testbench.helpdesk import HELPDESK, generate_cases
 from autonode_testbench.workplace import write_exam
 
 shared = shared_fixture
@@ -260,3 +261,33 @@ def test_a_worker_makes_and_measures_attempts(job: Any, monkeypatch: pytest.Monk
     )
     [said] = job.question_once.local("question", questions.model_dump_json())
     assert said["text"] == "Look." and len(served) == 3
+
+
+def test_live_replies_are_compared_with_what_training_would_show(
+    job: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from desk import ModelServer, running
+
+    from autonode_core import models
+    from autonode_core.models import exact
+
+    case = generate_cases(701, 1)[0]
+    asked: Any = opening_messages(HELPDESK.spec().public_view(), case.inputs)
+    would_show = [1, 2, 3, 4, 5]  # what the stand-in says it read
+
+    with running(ModelServer(skilled)) as url:
+
+        def serve(folder: Any, manifest: Any, *_: Any, tokens: bool = False, **__: Any) -> Any:
+            return nullcontext(ChatServer(url, "model", tokens=tokens))
+
+        monkeypatch.setattr(models, "serve", serve)
+        monkeypatch.setattr(job, "gpu_name", lambda: "NVIDIA A10")
+        monkeypatch.setattr(job, "_folder", lambda model: (Path(model), BASE))
+        monkeypatch.setattr(exact, "shown_in_training", lambda *_: lambda *_: would_show)
+        host = job.InUse.make({"model": UNTRAINED})
+        host.load()
+        said = host.generate(asked, [], Decoding().model_dump_json())
+        assert Generation(**said).calls[0][0] == "look_up_request"
+        would_show.append(6)
+        with pytest.raises(ContractError, match="not_exact"):
+            host.generate(asked, [], Decoding().model_dump_json())
