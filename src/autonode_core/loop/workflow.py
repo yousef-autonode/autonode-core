@@ -15,7 +15,11 @@ from autonode_core.environments.runner import Step
 from autonode_core.environments.simulator import State
 from autonode_core.errors import ContractError
 from autonode_core.evaluation import Grader
-from autonode_core.rubrics import RubricGrader
+from autonode_core.rubrics import (
+    RubricGrader,
+    require_action_check,
+    require_separate_checks,
+)
 from autonode_core.selection import Repair
 from autonode_core.workflows import TaskSpec
 
@@ -94,6 +98,10 @@ class Workflow:
     def __post_init__(self) -> None:
         if self.grader.version == self.reward.version:
             raise ContractError("one_judge", "training and testing need separate graders")
+        for one in (self.grader, self.reward):
+            require_action_check(self.spec, one)
+        if _by_rubric(self.grader) and _by_rubric(self.reward):
+            require_separate_checks(self.grader, self.reward)
         judges = [g.judge.families for g in (self.grader, self.reward) if _by_rubric(g)]
         if len(judges) == 1:
             raise ContractError("one_rubric", "both judges must mark by the rubric, or neither")

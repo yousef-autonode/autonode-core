@@ -91,7 +91,8 @@ def dangerous(view: Any) -> Finish:
 
 
 class Reader:
-    """A judge that only looks for the words after "Says:". It can be blind to some of them."""
+    """A judge that only looks for the words after "Says:", or the figure after "is".
+    It can be blind to some of them."""
 
     def __init__(self, family: str, blind_to: str = "", open_on: str = "") -> None:
         self.name, self.families = f"{family}:1", frozenset({family})
@@ -101,6 +102,8 @@ class Reader:
         self.asked += 1
         words = criterion.text.removeprefix("Says: ")
         met: bool | None = words in brief.answer
+        if isinstance(criterion.check, FigureCheck):
+            met = f"{criterion.check.near[0]} is {criterion.check.value:g}" in brief.answer
         if self.blind_to and self.blind_to == words:
             met = criterion.wanted
         if self.open_on and self.open_on in brief.answer:
@@ -108,10 +111,10 @@ class Reader:
         return Finding(criterion=criterion.name, met=met, reason="looked", by=self.name)
 
 
-def proven(judge: Any, **about: Any) -> RubricGrader:
+def proven(judge: Any, actions: Any = None, **about: Any) -> RubricGrader:
     told = {"marks": 500, "agreement": 0.96, "people_agreement": 0.95, "failed": 120}
     told |= {"wrong_passes": 1, "unsure": 0, **about}
-    return RubricGrader(judge, proof=JudgeCheck(judge=judge.name, **told))
+    return RubricGrader(judge, proof=JudgeCheck(judge=judge.name, **told), actions=actions)
 
 
 def workflow(

@@ -7,7 +7,14 @@ from autonode_core.contracts.rubric import (
     Rubric,
     WordsCheck,
 )
-from autonode_core.rubrics.grader import JudgeCheck, RubricGrader, require_trusted, settle
+from autonode_core.rubrics.grader import (
+    JudgeCheck,
+    RubricGrader,
+    require_action_check,
+    require_separate_checks,
+    require_trusted,
+    settle,
+)
 from autonode_core.rubrics.judge_check import (
     JudgePolicy,
     blind_answers,
@@ -25,7 +32,7 @@ from autonode_core.rubrics.judges import (
     Panel,
     Remembered,
 )
-from autonode_core.rubrics.scoring import Marks, ScoringRule, mark
+from autonode_core.rubrics.scoring import Marks, NothingChanged, ScoringRule, mark
 
 __all__ = [
     "SERIOUS_ERROR",
@@ -40,6 +47,7 @@ __all__ = [
     "Kind",
     "Marks",
     "ModelJudge",
+    "NothingChanged",
     "Panel",
     "Remembered",
     "Rubric",
@@ -51,6 +59,8 @@ __all__ = [
     "mark",
     "named",
     "read_marking_sheet",
+    "require_action_check",
+    "require_separate_checks",
     "require_trusted",
     "rubric_problems",
     "settle",

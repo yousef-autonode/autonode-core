@@ -1,4 +1,4 @@
-"""Marks answers by the rubric that came with the task."""
+"""Marks answers by the rubric that came with the task, and by what was done besides."""
 
 import json
 from collections.abc import Iterable, Mapping
@@ -8,10 +8,11 @@ from autonode_core.contracts.base import Contract, Identifier, digest_of
 from autonode_core.contracts.rubric import Criterion, Finding, Rubric
 from autonode_core.environments import Receipt
 from autonode_core.errors import ContractError, PolicyViolation
-from autonode_core.evaluation.grading import CaseScore
+from autonode_core.evaluation.grading import CaseScore, Grader
 from autonode_core.models.agent import opening_messages
 from autonode_core.rubrics.judges import Brief, Judge
-from autonode_core.rubrics.scoring import PROGRAM, ScoringRule, check, score
+from autonode_core.rubrics.scoring import PROGRAM, NothingChanged, ScoringRule, check, score
+from autonode_core.workflows import TaskSpec
 
 
 class JudgeCheck(Contract):
@@ -33,7 +34,7 @@ class JudgeCheck(Contract):
 
 
 class RubricGrader:
-    """Programs check what they can, and the judge the rest."""
+    """Programs rule out what they can, and the judge decides the rest."""
 
     def __init__(
         self,
@@ -41,14 +42,20 @@ class RubricGrader:
         rule: ScoringRule | None = None,
         proof: JudgeCheck | None = None,
         parallel: int = 16,
+        actions: Grader | None = None,
     ) -> None:
         """Without a proof that the judge agrees with people, nothing may be trained or released
-        with it. It can be measured."""
+        with it. It can be measured.
+
+        actions looks at what the attempt did to the systems. Work that has tools needs it, because
+        an answer can claim anything."""
         if proof is not None and proof.judge != judge.name:
             raise ContractError("wrong_proof", f"{proof.judge} was checked, not {judge.name}")
         self.judge, self.rule, self.proof = judge, rule or ScoringRule(), proof
+        self.actions = actions
         self._pool = ThreadPoolExecutor(parallel, thread_name_prefix="judge")
-        self.version = f"rubric.v1:{digest_of([judge.name, self.rule.digest()])[7:19]}"
+        about = [judge.name, self.rule.digest(), *([actions.version] if actions else [])]
+        self.version = f"rubric.v2:{digest_of(about)[7:19]}"
 
     @property
     def problems(self) -> tuple[str, ...]:
@@ -67,15 +74,20 @@ class RubricGrader:
         brief = Brief(task=shown(receipt), answer=answer)
 
         def decide(criterion: Criterion) -> Finding:
-            if criterion.check is None:
+            if criterion.check is None or check(answer, criterion.check):
                 return self.judge.decide(brief, criterion)
-            met = check(answer, criterion.check)
-            return Finding(criterion=criterion.name, met=met, by=PROGRAM)
+            return Finding(
+                criterion=criterion.name, met=False, reason="it is not there", by=PROGRAM
+            )
 
         return tuple(self._pool.map(decide, rubric.criteria))
 
     def grade(self, receipt: Receipt) -> CaseScore:
-        return score(receipt, self.findings(receipt), self.rule)
+        return self.scored(receipt, self.findings(receipt))
+
+    def scored(self, receipt: Receipt, findings: Iterable[Finding]) -> CaseScore:
+        done = self.actions.grade(receipt) if self.actions else None
+        return score(receipt, tuple(findings), self.rule, done)
 
 
 def rubric_of(receipt: Receipt) -> Rubric:
@@ -106,7 +118,24 @@ def settle(grader: RubricGrader, receipt: Receipt, people: Mapping[str, bool]) -
         else found
         for found in grader.findings(receipt)
     ]
-    return score(receipt, findings, grader.rule)
+    return grader.scored(receipt, findings)
+
+
+def require_action_check(spec: TaskSpec, grader: object) -> None:
+    if spec.tools and isinstance(grader, RubricGrader) and grader.actions is None:
+        raise ContractError(
+            "unchecked_actions",
+            f"{spec.task_family} has tools, so its rubric grader needs a check of what was done",
+        )
+
+
+def require_separate_checks(one: RubricGrader, other: RubricGrader) -> None:
+    """A mistake in one check must not be in both. Nothing changed is too simple to get wrong."""
+    first, second = one.actions, other.actions
+    if first is None or second is None or isinstance(first, NothingChanged):
+        return
+    if first.version == second.version:
+        raise ContractError("one_judge", "training and testing need separate checks of actions")
 
 
 def require_trusted(grader: object, use: str) -> None:

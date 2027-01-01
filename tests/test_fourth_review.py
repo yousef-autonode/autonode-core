@@ -1,5 +1,6 @@
 """What the review that was sent on 2026-12-31 found, each as a test that failed before."""
 
+import dataclasses
 import threading
 import time
 from collections.abc import Callable
@@ -21,15 +22,17 @@ from laptop import (
     skilled,
     untrained,
 )
+from memos import Reader, proven, rubric
 
 from autonode_core.continual import Always, Ending
 from autonode_core.contracts import Release
 from autonode_core.contracts.base import digest_of
 from autonode_core.environments import Case
 from autonode_core.loop import UNTRAINED, Notice, Service, Steps
+from autonode_core.loop.evidence import INCOMPLETE
 from autonode_core.policy import AccessPolicy
 from autonode_testbench.full_cycle import Desk, plan
-from autonode_testbench.helpdesk import generate_cases
+from autonode_testbench.helpdesk import HELPDESK, generate_cases
 from autonode_testbench.workplace import write_validation
 
 NEW_BASE = BASE.model_copy(update={"files": {**BASE.files, "other.json": digest_of("another")}})
@@ -191,3 +194,24 @@ def test_a_message_that_does_not_arrive_delays_no_withdrawal(
     assert arrived == service.notices()
     assert [one.about for one in arrived] == ["serious_errors", "in_use"]
     assert "by the model in use" in arrived[0].text
+
+
+def test_a_rubric_does_not_stand_in_for_the_steps_of_work_that_changes_systems(
+    make: Callable[..., Desk], policy: AccessPolicy
+) -> None:
+    """The systems are compared with what the steps lead to, so no steps would mean no change."""
+    grants = {**policy.grants, "correction.rubric": policy.grants["correction.steps"]}
+    desk = make(practice=0, access=policy.model_copy(update={"grants": grants}))
+    given = words_only(desk)
+    desk.correct = lambda case, receipt: given(case, receipt).model_copy(  # type: ignore[method-assign]
+        update={"rubric": rubric(20)}
+    )
+    desk.live([701])
+    marked = [
+        proven(Reader(name), actions=check)
+        for name, check in (("first", HELPDESK.grader()), ("second", HELPDESK.reward()))
+    ]
+    desk.workflow = dataclasses.replace(desk.workflow, grader=marked[0], reward=marked[1])
+    failed = [one for one in desk.lived() if not one.outcome.success]
+    assert failed and all(one.worked is None and one.awaits for one in failed)
+    assert {one.skipped for one in failed} == {INCOMPLETE}

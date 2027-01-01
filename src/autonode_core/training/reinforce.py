@@ -18,7 +18,7 @@ from autonode_core.evaluation import CaseScore, Grader
 from autonode_core.models.agent import opening_messages
 from autonode_core.models.manifest import ModelManifest, load_weights
 from autonode_core.models.vllm import tool_call_parser
-from autonode_core.rubrics import require_trusted
+from autonode_core.rubrics import require_action_check, require_trusted
 from autonode_core.training.rollouts import (
     Codec,
     RewardWatch,
@@ -90,6 +90,7 @@ def reinforce(
     by_rubric = any(case.rubric for case in cases)
     if by_rubric:
         require_trusted(grader, "training")
+        require_action_check(spec, grader)
         if drafted := [c.case_id for c in cases if c.rubric is None or c.rubric.drafted_by]:
             raise ContractError("untrainable_rubric", f"none, or a model wrote it: {drafted[0]}")
     pay = reward or (rubric_reward if by_rubric else outcome_reward)

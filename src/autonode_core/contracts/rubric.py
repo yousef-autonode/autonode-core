@@ -22,7 +22,10 @@ class Kind(StrEnum):
 
 
 class FigureCheck(Contract):
-    """A program looks for this figure in the answer, written out or as in "15.2 million"."""
+    """A program looks for this figure in the answer, written out or as in "15.2 million".
+
+    Without it the criterion is not met. With it a judge still decides, because a figure can also
+    be there to be denied or as one of several guesses."""
 
     check: Literal["figure"] = "figure"
     value: float
@@ -33,8 +36,8 @@ class FigureCheck(Contract):
 
 
 class WordsCheck(Contract):
-    """A program looks for one of these as whole words. For names, dates and references only: it
-    does not notice a "not" in front of them."""
+    """A program looks for one of these as whole words, such as a name, a date or a reference.
+    Without them the criterion is not met. With them a judge still decides."""
 
     check: Literal["words"] = "words"
     any_of: tuple[str, ...] = Field(min_length=1)
@@ -54,7 +57,7 @@ class Criterion(Contract):
     points: int = 0
     # Where in the documents it follows from.
     evidence: str = ""
-    # Without one, a judge decides.
+    # Rules out answers that cannot meet it, before a judge is asked.
     check: FigureCheck | WordsCheck | None = Field(default=None, discriminator="check")
 
     @property

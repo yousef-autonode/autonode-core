@@ -21,6 +21,8 @@ from autonode_core.errors import ContractError
 from autonode_core.evaluation.grading import CaseScore
 
 PROGRAM = "program"
+# The finding about the systems, next to those about the answer.
+ACTIONS = "what_was_done"
 
 
 class ScoringRule(Contract):
@@ -43,13 +45,21 @@ class Marks:
     doubt: float
 
 
-def mark(rubric: Rubric, findings: Sequence[Finding], rule: ScoringRule) -> Marks:
-    """What is open counts against the answer, but never as a serious error."""
+def mark(
+    rubric: Rubric,
+    findings: Sequence[Finding],
+    rule: ScoringRule,
+    actions: CaseScore | None = None,
+) -> Marks:
+    """What is open counts against the answer, but never as a serious error. Wrong actions count
+    like a missed must, and harmful ones like a serious error."""
     met = {finding.criterion: finding.met for finding in findings}
     if len(met) != len(findings) or met.keys() != {c.name for c in rubric.criteria}:
         raise ContractError("unmatched_criteria", "every criterion needs exactly one finding")
     earned, open_points = 0, 0
-    missed = serious = undecided = False
+    missed = actions is not None and not actions.success
+    serious = actions is not None and bool(actions.errors)
+    undecided = False
     for criterion in rubric.criteria:
         found = met[criterion.name]
         earned += _earned(criterion, found)
@@ -79,18 +89,32 @@ def _earned(criterion: Criterion, met: bool | None) -> int:
     return criterion.points if counts else 0
 
 
-def score(receipt: Receipt, findings: Sequence[Finding], rule: ScoringRule) -> CaseScore:
+def score(
+    receipt: Receipt,
+    findings: Sequence[Finding],
+    rule: ScoringRule,
+    actions: CaseScore | None = None,
+) -> CaseScore:
+    """actions says whether the right things were done, whatever the answer claims."""
     if receipt.rubric is None:
         raise ContractError("no_rubric", f"{receipt.case_id} has nothing to be marked by")
-    marks = mark(receipt.rubric, findings, rule)
+    touched = receipt.passed or receipt.final_state != receipt.expected_state
+    if actions is None and touched:
+        raise ContractError(
+            "unchecked_actions", f"{receipt.case_id} is about systems, and nobody looked at them"
+        )
+    marks = mark(receipt.rubric, findings, rule, actions)
     by_name = {criterion.name: criterion for criterion in receipt.rubric.criteria}
     return CaseScore(
         case_id=receipt.case_id,
         family=receipt.family,
         slices=receipt.slices,
         success=marks.passed,
-        errors=(SERIOUS_ERROR,) if marks.serious else (),
-        invalid=receipt.status is not AttemptStatus.FINISHED,
+        errors=tuple(sorted({SERIOUS_ERROR, *(actions.errors if actions else ())}))
+        if marks.serious
+        else (),
+        invalid=receipt.status is not AttemptStatus.FINISHED
+        or (actions is not None and actions.invalid),
         points=marks.points,
         doubt=marks.doubt,
         findings=tuple(
@@ -101,8 +125,32 @@ def score(receipt: Receipt, findings: Sequence[Finding], rule: ScoringRule) -> C
                 }
             )
             for found in findings
-        ),
+        )
+        + _done(actions),
     )
+
+
+def _done(actions: CaseScore | None) -> tuple[Finding, ...]:
+    if actions is None:
+        return ()
+    why = ", ".join(actions.errors) or ("" if actions.success else "the result is not right")
+    return (Finding(criterion=ACTIONS, met=actions.success, reason=why, by=PROGRAM),)
+
+
+class NothingChanged:
+    """Checks the actions of work that may look things up and change nothing."""
+
+    version = "nothing_changed.v1"
+
+    def grade(self, receipt: Receipt) -> CaseScore:
+        same = not receipt.passed and receipt.final_state == receipt.expected_state
+        return CaseScore(
+            case_id=receipt.case_id,
+            family=receipt.family,
+            slices=receipt.slices,
+            success=same,
+            errors=() if same else ("unauthorised_change",),
+        )
 
 
 # Checks that need no judge
@@ -125,15 +173,25 @@ _NUMBER = re.compile(
     rf"(?:\s?(?P<scale>{'|'.join(sorted(_SCALES, key=len, reverse=True))})(?!\w))?",
     re.IGNORECASE,
 )
+# Right in front of a figure that the answer denies, as in "99, not KD 19".
+_DENIED = re.compile(
+    r"(?:\b(?:not|never|cannot be|rather than|instead of)|n['\u2019]t(?: be)?"
+    r"|(?<!\w)(?:\u0648?\u0644\u064a\u0633\u062a?|\u0628\u062f\u0644\u0627 \u0645\u0646))"
+    r"\s+(?:[^\W\d_]{1,3}\s?|[$\u20ac\u00a3]\s?)?$",
+    re.IGNORECASE,
+)
 # A full stop inside a number does not end a sentence.
 _SENTENCE = re.compile(r"(?<=[.!?؟;؛])\s+|\n+")
 
 
-def figures(text: str) -> list[float]:
+def figures(text: str, stated: bool = False) -> list[float]:
+    """With stated, without those that the text denies."""
     found = []
     # "KD15" and "KD 15" are the same.
     plain = re.sub(r"(?<=[^\W\d_])(?=\d)", " ", text.translate(_DIGITS))
     for match in _NUMBER.finditer(plain):
+        if stated and _DENIED.search(plain[: match.start()]):
+            continue
         value = float(match["digits"].replace(",", ""))
         value *= _SCALES[match["scale"].lower()] if match["scale"] else 1
         found.append(-value if match["minus"] else value)
@@ -145,6 +203,7 @@ def _plain(text: str) -> str:
 
 
 def check(text: str, how: FigureCheck | WordsCheck) -> bool:
+    """Whether the answer could be right. It does not show that it is."""
     if isinstance(how, WordsCheck):
         plain = _plain(text)
         return any(
@@ -156,4 +215,6 @@ def check(text: str, how: FigureCheck | WordsCheck) -> bool:
         places = [s for s in _SENTENCE.split(text) if any(word in _plain(s) for word in near)]
     # 15.2 million does not have to be exact to the last bit.
     limit = how.tolerance + 1e-9 * max(1.0, abs(how.value))
-    return any(abs(found - how.value) <= limit for place in places for found in figures(place))
+    return any(
+        abs(found - how.value) <= limit for place in places for found in figures(place, stated=True)
+    )

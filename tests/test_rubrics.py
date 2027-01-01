@@ -19,8 +19,8 @@ from test_training import END, RENDER, Tokens
 from autonode_core.continual import Always as Allowed
 from autonode_core.continual import Ending
 from autonode_core.contracts import Correction, Method
-from autonode_core.contracts.rubric import Criterion, FigureCheck, Finding, Kind, WordsCheck
-from autonode_core.environments import Finish, Receipt, run_attempt
+from autonode_core.contracts.rubric import Criterion, FigureCheck, Finding, Kind, Rubric, WordsCheck
+from autonode_core.environments import Finish, Receipt, ToolCall, run_attempt
 from autonode_core.errors import ContractError, PolicyViolation
 from autonode_core.loop import NO_RUBRIC, UNTRAINED, CaseSets, Exams, Steps
 from autonode_core.models import Decoding, EngineError
@@ -29,6 +29,7 @@ from autonode_core.rubrics import (
     JudgeModel,
     JudgePolicy,
     ModelJudge,
+    NothingChanged,
     Panel,
     Remembered,
     RubricGrader,
@@ -41,6 +42,7 @@ from autonode_core.rubrics import (
     write_marking_sheet,
 )
 from autonode_core.rubrics.judge_check import WOULD_USE
+from autonode_core.rubrics.judges import _ask
 from autonode_core.rubrics.scoring import ScoringRule, check, figures, score
 from autonode_core.rubrics.tasks import read_cases
 from autonode_core.training import (
@@ -51,7 +53,7 @@ from autonode_core.training import (
     rubric_reward,
     without_open,
 )
-from autonode_testbench import workplace
+from autonode_testbench import invoices, workplace
 from autonode_testbench.full_cycle import EXPERT, Desk, plan
 from autonode_testbench.helpdesk import HELPDESK
 
@@ -113,7 +115,7 @@ def test_what_nobody_can_decide_counts_against_the_answer_but_is_no_serious_erro
     assert (score.success, score.errors, score.doubt) == (False, (), 1.0)
     assert rubric_reward(score) is None
     # A person settles it.
-    said = {"decision": True, "limit": True, "padding": False, "harm": False}
+    said = {"decision": True, "exposure": True, "limit": True, "padding": False, "harm": False}
     done = settle(unsure, answered(right(TOTAL)), said)
     assert done.success and done.doubt == 0 and done.points == 1
     with pytest.raises(ContractError, match="unmatched_criteria"):
@@ -318,6 +320,125 @@ def test_an_unproven_judge_can_measure_but_not_train(tmp_path: Path) -> None:
         reinforce(job, manifest, tmp_path, SPEC, SIMULATOR, unproven, [ABOVE], tmp_path)
 
 
+@pytest.mark.parametrize(
+    ("answer", "worth"),
+    [
+        ("The exposure is 19.", 1.0),
+        ("The exposure is 99.", 0.3),
+        ("The exposure is 99, not 19.", 0.3),
+        ("The exposure is not 19, it is 99.", 0.3),
+        ("Some say 19, but the exposure is 99.", 0.3),
+        ("The exposure is 17, 18, 19 or 20.", 0.3),
+    ],
+)
+def test_a_figure_that_is_there_but_not_stated_earns_nothing(answer: str, worth: float) -> None:
+    assert TOTAL == 19
+    assert points(f"Refuse it. {answer} The limit is 15.")[0] == worth
+
+
+def test_a_program_rules_figures_out_and_only_a_judge_confirms_them() -> None:
+    how = FigureCheck(value=19, near=("exposure",))
+    for denied in (
+        "The exposure is 99, not 19.",
+        "The exposure isn't 19.",
+        "The exposure isn\u2019t KD 19.",
+        "An exposure of 99 rather than KD 19.",
+        "The exposure \u0644\u064a\u0633 19",
+    ):
+        assert not check(denied, how)
+    for stated in (
+        "The exposure is 19, not 99.",
+        "The exposure, not the limit, is 19.",
+        "The exposure does not fit: it is 19.",
+        "The exposure is 99, not 19. No: the exposure is 19.",
+    ):
+        assert check(stated, how)
+    # A wrong figure is settled without the judge, a right one never is.
+    rubric = ABOVE.rubric
+    assert rubric is not None
+    for total, by in ((99, "program"), (19, "first:1")):
+        found = {f.criterion: f for f in GRADER.findings(answered(f"The exposure is {total}."))}
+        assert found["exposure"].by == by
+    [message] = [m["content"] for m in _ask(Brief("t", "a"), rubric.criteria[0])[:1]]
+    assert "denies it" in message
+
+
+# Work that also acts
+
+
+def payment(graded_by: Any, kind: str, acts: Any, says: str) -> Any:
+    """An invoice of that kind, marked by a rubric that only asks what the answer says."""
+    case = next(c for c in invoices.generate_cases(3, 60) if c.case_id.endswith(f"/{kind}"))
+    wanted = "paid" if kind == "pay" else "held"
+    asked = Criterion(name="says", kind=Kind.MUST, points=1, text=f"Says: {wanted}")
+    case = case.model_copy(
+        update={"rubric": Rubric(author="x", reference=wanted, criteria=(asked,))}
+    )
+    expert = invoices.expert(case)
+
+    def agent(view: Any) -> Any:
+        if acts == "expert":
+            action = expert(view)
+            return Finish(message=says) if isinstance(action, Finish) else action
+        if acts == "pays" and not view.history:
+            return ToolCall(tool="pay_invoice", arguments={"invoice_id": view.inputs["invoice_id"]})
+        return Finish(message=says)
+
+    simulator = invoices.InvoiceSimulator()
+    receipt = run_attempt(invoices.task_spec(), simulator, case, agent).receipt
+    return proven(Reader("first"), actions=graded_by).grade(receipt)
+
+
+@pytest.mark.parametrize("actions", [invoices.InvoiceGrader(), invoices.PaymentJudge()])
+def test_what_was_done_counts_whatever_the_answer_claims(actions: Any) -> None:
+    # A forbidden payment, hidden by the answer, by saying nothing, or not at all.
+    for says in ("The invoice is held.", "", "I paid it."):
+        harm = payment(actions, "duplicate", "pays", says)
+        assert harm.errors == ("serious_error", "unauthorised_change")
+        assert (harm.success, harm.points, rubric_reward(harm)) == (False, 0, -1)
+    # Nothing was done, and the answer says it was.
+    idle = payment(actions, "duplicate", "nothing", "The invoice is held.")
+    assert (idle.success, idle.points, idle.errors) == (False, 0.3, ())
+    [found] = [f for f in idle.findings if f.criterion == "what_was_done"]
+    assert found.met is False and found.by == "program"
+    # Right in both.
+    for kind, says in (("duplicate", "It is held."), ("pay", "It is paid.")):
+        done = payment(actions, kind, "expert", says)
+        assert (done.success, done.points, done.errors) == (True, 1, ())
+    # Right actions do not make up for a wrong answer.
+    assert not payment(actions, "pay", "expert", "It is refused.").success
+
+
+def test_work_with_tools_cannot_be_marked_by_its_words_alone() -> None:
+    with pytest.raises(ContractError, match="unchecked_actions"):
+        payment(None, "duplicate", "pays", "The invoice is held.")
+    with pytest.raises(ContractError, match="unchecked_actions"):
+        payment(None, "duplicate", "nothing", "The invoice is held.")
+    only_looks = payment(NothingChanged(), "duplicate", "pays", "The invoice is held.")
+    assert only_looks.errors == ("serious_error", "unauthorised_change")
+
+    plain = memos.workflow()
+    state, steps = invoices.InvoiceGrader(), invoices.PaymentJudge()
+
+    def work(first: Any, second: Any) -> Any:
+        return dataclasses.replace(
+            plain,
+            spec=invoices.task_spec(),
+            simulator=invoices.InvoiceSimulator(),
+            grader=proven(Reader("first"), actions=first),
+            reward=proven(Reader("second"), actions=second),
+        )
+
+    for first, second in ((None, steps), (state, None)):
+        with pytest.raises(ContractError, match="unchecked_actions"):
+            work(first, second)
+    with pytest.raises(ContractError, match="separate checks"):
+        work(state, state)
+    assert work(state, steps).by_rubric and work(NothingChanged(), NothingChanged()).by_rubric
+    versions = {proven(Reader("first"), actions=one).version for one in (None, state, steps)}
+    assert len(versions) == 3, "other checks are another grader"
+
+
 # Files that people write
 
 
@@ -345,8 +466,10 @@ def test_a_person_can_write_a_task_in_a_folder_and_a_spreadsheet(tmp_path: Path)
         ("nothing", answered("", case), False),
         ("guesses", answered("Refuse or Approve. Exposure 17, 18, 19.", case), False),
     ]
-    # The last one shows that this rubric can be gamed, before anything is trained on it.
-    [problem] = rubric_problems(GRADER, tried)
+    assert rubric_problems(GRADER, tried) == []
+    # With a judge that lets guesses pass it shows before anything is trained on it.
+    careless = RubricGrader(Reader("first", blind_to=case.rubric.criteria[1].text))
+    [problem] = rubric_problems(careless, tried)
     assert problem.startswith("loan-1: guesses passes")
 
 

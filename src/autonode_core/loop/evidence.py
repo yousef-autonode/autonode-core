@@ -173,7 +173,8 @@ def _relive(
         if not right:
             return replace(nothing, receipt=receipt, skipped="the correction cannot be carried out")
         if any(
-            not (given.no_change or given.rubric) and worked.case.expected_state == before
+            not (given.no_change or (given.rubric and not workflow.spec.tools))
+            and worked.case.expected_state == before
             for given, worked in right
         ):
             # Perhaps the words ask for a change. As a test it would reward doing nothing.
