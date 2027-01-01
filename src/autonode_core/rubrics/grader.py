@@ -101,6 +101,15 @@ class RubricGrader:
 
         return tuple(self._pool.map(lambda one: self.decide(brief, one), rubric.criteria))
 
+    def again(self, receipt: Receipt) -> CaseScore:
+        """Marks the same answer once more, without what the judge remembers of it."""
+        afresh = getattr(self.judge, "afresh", self.judge)
+        other = RubricGrader(afresh, self.rule, actions=self.actions)
+        try:
+            return other.grade(receipt)
+        finally:
+            other._pool.shutdown()
+
     def decide(self, brief: Brief, criterion: Criterion) -> Finding:
         how = criterion.check
         if how is not None and not check(brief.answer, how):

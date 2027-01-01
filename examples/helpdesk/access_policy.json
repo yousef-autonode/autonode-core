@@ -1,6 +1,6 @@
 {
   "scope_id": "demo_customer",
-  "version": 1,
+  "version": 2,
   "identities": [
     {
       "name": "capture",
@@ -21,6 +21,14 @@
     {
       "name": "releaser",
       "role": "releaser"
+    },
+    {
+      "name": "team_lead",
+      "role": "approver"
+    },
+    {
+      "name": "head_of_helpdesk",
+      "role": "approver"
     }
   ],
   "grants": {
@@ -110,6 +118,60 @@
       "store"
     ],
     "private.after": [
+      "collect",
+      "store"
+    ],
+    "expertise.statement": [
+      "collect",
+      "store",
+      "train",
+      "teacher"
+    ],
+    "expertise.evidence": [
+      "collect",
+      "store",
+      "train",
+      "teacher"
+    ],
+    "expertise.rejected": [
+      "collect",
+      "store",
+      "train",
+      "teacher"
+    ],
+    "expertise.reason": [
+      "collect",
+      "store",
+      "train",
+      "teacher"
+    ],
+    "expertise.exceptions": [
+      "collect",
+      "store",
+      "train",
+      "teacher"
+    ],
+    "expertise.changed": [
+      "collect",
+      "store",
+      "train",
+      "teacher"
+    ],
+    "expertise.known": [
+      "collect",
+      "store",
+      "train",
+      "teacher"
+    ],
+    "hindsight.facts": [
+      "collect",
+      "store"
+    ],
+    "hindsight.result": [
+      "collect",
+      "store"
+    ],
+    "hindsight.review": [
       "collect",
       "store"
     ]

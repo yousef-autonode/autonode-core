@@ -1,5 +1,6 @@
 """Finding everything that depends on a task whose permission was withdrawn."""
 
+from collections.abc import Set
 from dataclasses import dataclass
 
 from autonode_core.contracts.records import DatasetVersion, Evaluation, Release, Trial
@@ -9,7 +10,7 @@ from autonode_core.store.ledger import Session
 
 
 def learned_from(session: Session, model: str) -> frozenset[str]:
-    """Every task behind a model, also through the models it was trained from."""
+    """Every task and library item behind a model, also through the models it was trained from."""
     datasets = {d.record_id: d for d in session.all(DatasetVersion)}
     behind, models, waiting = set[str](), set[str](), [model]
     trials = session.all(Trial)
@@ -22,7 +23,8 @@ def learned_from(session: Session, model: str) -> frozenset[str]:
             if trial.candidate_model == current:
                 waiting.append(trial.parent_model)
                 if trial.dataset_id in datasets:
-                    behind.update(datasets[trial.dataset_id].source_task_ids)
+                    dataset = datasets[trial.dataset_id]
+                    behind.update(dataset.source_task_ids, dataset.source_expertise_ids)
     return frozenset(behind)
 
 
@@ -35,13 +37,23 @@ class Affected:
 
 
 def affected_by(session: Session, task_id: str) -> Affected:
-    """Follows trained models into later trials: a model built on an affected one is affected.
+    """Everything built on a task."""
+    return built_on(session, {task_id})
+
+
+def built_on(session: Session, sources: Set[str]) -> Affected:
+    """Everything built on any of these tasks or library items. Follows trained models into later
+    trials: a model built on an affected one is affected.
 
     Only an evaluator may ask. Other roles see part of the ledger, and would report too little.
     """
     if session.identity.role is not Role.EVALUATOR:
         raise PolicyViolation("role_denied", "only an evaluator sees everything built on a task")
-    datasets = {d.record_id for d in session.all(DatasetVersion) if task_id in d.source_task_ids}
+    datasets = {
+        d.record_id
+        for d in session.all(DatasetVersion)
+        if sources & {*d.source_task_ids, *d.source_expertise_ids}
+    }
     all_trials = session.all(Trial)
     trials: list[str] = []
     models: set[str] = set()

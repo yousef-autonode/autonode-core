@@ -19,7 +19,13 @@ from autonode_core.models.agent import opening_messages
 from autonode_core.models.manifest import ModelManifest, load_weights
 from autonode_core.models.vllm import tool_call_parser
 from autonode_core.rubrics import require_action_check, require_asked, require_trusted
-from autonode_core.training.practice import Practice, TaskChoice, load_groups, save_groups
+from autonode_core.training.practice import (
+    Practice,
+    TaskChoice,
+    load_groups,
+    save_groups,
+    write_whole,
+)
 from autonode_core.training.rollouts import (
     Codec,
     RewardWatch,
@@ -160,11 +166,10 @@ def reinforce(
         earned = [pay(rollout.score) for rollout in rollouts]
         rewards = without_open(rollouts, earned)
         note_marks(output / "marks.jsonl", now, rollouts, rewards, job.attempts)
-        known = {group.case_id for group in practice.groups}
-        practice.add(grouped(grader, rollouts, earned, job.attempts, now, known))
+        practice.add(grouped(grader, rollouts, earned, job.attempts, now, practice.checked()))
         save_groups(groups, practice.groups)
         latest = watch.add(rollouts, rewards, practice.groups if job.choice else None)
-        notes.write_text(json.dumps(watch.history))
+        write_whole(notes, json.dumps(watch.history))
         print(f"step {now}", {k: round(v, 3) for k, v in latest.items()}, flush=True)
         # An attempt over the limit is cut, and what was cut simply does not train.
         limit = job.max_attempt_tokens

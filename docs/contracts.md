@@ -134,17 +134,30 @@ Some work ends in written text, not in changed systems. `autonode_core.rubrics` 
 
 How a release compares points, which method suits a task, and which work to begin with are not decided, so none of it is here: a release still counts passes. No judge model has been chosen or run on a GPU. `tests/test_local_path.py` runs the whole path with a tiny model on an ordinary computer.
 
+## The expertise library
+
+What people know about their work is kept in the ledger, as records that belong to no model (`contracts/expertise.py`, `library/`). The format is small on purpose and will change once real people have used it.
+
+- An `Expertise` item is a decision, rule, exception, comparison, mistake, fact or open question. It holds the statement, what settled it, what was rejected and why, the changed facts with the expert's own answers, how sure the expert is, and the facts as they were known then. It names its author, the version of the customer's policy, where it comes from and what it may be used for.
+- Each item says whether it is company policy, established practice or one person's judgement. Nobody can approve their own account of the first two.
+- Items are captured, verified, approved, disputed, superseded or withdrawn. An identity with the role `approver` moves them under its own name, with a reason, and nothing is overwritten. Only approved items may teach a model (`usable`).
+- What came out later is a `Hindsight` record. The roles that prepare training cannot read it, and no policy can grant it for training.
+- Facts are looked up and never trained. Items for tests may serve nothing else, and only the evaluator and approvers can read them. The ledger refuses a test item that shares a source or a situation with something that is practised.
+- `Made` records link examples, rubrics, tests and permissions to the items behind them, and datasets name their items too. `impact_of` lists everything that depends on an item, up to the models in use, and `response` says what each kind of change calls for. `autonode affected` prints the same.
+- Once an item is withdrawn, or replaced for safety, a model that learned from it is neither tested nor released, and one in use is reported. So is everything that came from that item.
+- `loop.exams.leaks` finds the words of a sealed test in anything that is shown to a model, a teacher or an expert. It compares the words themselves, so it needs no planted marker.
+
 ## Choosing what to practise
 
 Reinforcement learning compares attempts at one task, so a task that is always or never solved teaches nothing. `training/practice.py` picks the tasks (`TaskChoice` in the job; `None` takes every task in turn).
 
 - What the model can do is read from its latest attempts at each task: new, sometimes solved, mastered or never solved. Most practice goes to the tasks in between, in proportion to how much their attempts differ. A tenth each goes to mastered tasks, to notice forgetting, and to unsolved ones, because a few failures do not prove a task impossible. These shares are starting values.
 - A task that was never tried is judged by others of its kind (`slices`).
-- The first attempt at each task is graded twice. A grader that changes its mind, or cannot settle most attempts, takes the task out of practice, and `for_review` names it for a person.
-- Chosen tasks get harder, so success falls without harm. The rule that stops training when results get worse then compares each task with its own first result, or with its kind.
-- `marks.jsonl` says what each attempt was worth next to the others at its task. The run reports its useful groups per 1,000 attempts, and `exhausted` when nothing is left to learn from. `groups.json` holds what the choice is based on, so a run goes on with the same choices after a crash.
+- The first attempt at each task is graded twice, and a judge that remembers its verdicts is asked afresh. A grader that changes its mind on what matters (the pass, a serious error, more than 10 points of 100), or cannot settle most attempts, is asked again next time. After the second time the task is taken out, and `for_review` names it for a person.
+- Chosen tasks get harder, so success falls without harm. The rule that stops training when results get worse then compares each task with its own first two results, or with its kind. Each kind is also followed on its own, because a forgotten kind gets little practice and hardly moves the average.
+- `marks.jsonl` says what each attempt was worth next to the others at its task. The run reports its useful groups per 1,000 attempts, and `exhausted` when nothing is left to learn from. It ends after ten steps (`patience`) in that state. `groups.json` holds what the choice is based on, so a run goes on with the same choices after a crash.
 
-On five tiny models (`tests/practice_trial.py`), 256 attempts raised the harder kinds on separate cases from 54% to 97%, against 88% when the same number was taken in turn. The easy kinds stayed at 99% or more. That shows that the machinery works, not how much it helps a real model.
+On five tiny models (`tests/practice_trial.py`), 256 attempts raised the harder kinds on separate cases from 54% to 97%, against 88% when the same number was taken in turn. The easy kinds stayed at 99% or more. 80% of those tasks were mastered from the start, which is the best case for choosing. So that shows that the machinery works, not how much it helps a real model.
 
 ## Training on several machines
 

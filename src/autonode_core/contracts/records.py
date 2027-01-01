@@ -281,12 +281,15 @@ class DatasetVersion(Record):
     row_count: int = Field(ge=0)
     source_task_ids: tuple[Identifier, ...] = ()
     excluded_count: int = Field(default=0, ge=0)
+    # The items of the expertise library that it was made from.
+    source_expertise_ids: tuple[Identifier, ...] = ()
     # Everything that ties later tasks to these: the people they are about and what they ask. As
     # digests, so that the record holds no names.
     links: tuple[Digest, ...] = ()
 
     def references(self) -> list[tuple[str, str]]:
-        return [("snapshot", self.snapshot_id)]
+        behind = [("expertise", one) for one in self.source_expertise_ids]
+        return [("snapshot", self.snapshot_id), *behind]
 
 
 class Method(StrEnum):
@@ -423,22 +426,3 @@ class Release(Record):
 
     def references(self) -> list[tuple[str, str]]:
         return [] if self.evaluation_id is None else [("evaluation", self.evaluation_id)]
-
-
-RECORD_TYPES: dict[str, type[Record]] = {
-    cls.model_fields["record_type"].default: cls
-    for cls in (
-        Task,
-        Event,
-        Outcome,
-        Correction,
-        PrivateEvidence,
-        Revocation,
-        Snapshot,
-        DatasetVersion,
-        Trial,
-        Selection,
-        Evaluation,
-        Release,
-    )
-}

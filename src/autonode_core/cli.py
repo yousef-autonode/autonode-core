@@ -14,10 +14,13 @@ from pydantic import ValidationError
 
 from autonode_core.continual.journal import Control, Journal
 from autonode_core.contracts.base import Contract
+from autonode_core.contracts.expertise import Expertise, MadeKind
+from autonode_core.contracts.kinds import RECORD_TYPES
 from autonode_core.contracts.migrations import ParsedRecord, parse_record
-from autonode_core.contracts.records import RECORD_TYPES, Task
+from autonode_core.contracts.records import Task
 from autonode_core.data.lineage import affected_by
 from autonode_core.errors import AutoNodeError, ContractError
+from autonode_core.library import impact_of
 from autonode_core.loop.service import Service
 from autonode_core.policy.acceptance import AcceptancePolicy
 from autonode_core.policy.access import AccessPolicy, Identity, Role
@@ -176,8 +179,15 @@ def _affected(args: argparse.Namespace) -> int:
         # Some roles see only part of the ledger, and would report too little.
         if session.identity.role is not Role.EVALUATOR:
             raise ContractError("role_denied", "only an evaluator sees everything built on a task")
-        session.get(args.task)
-        found = affected_by(session, args.task)
+        about = session.get(args.task)
+        if isinstance(about, Expertise):
+            impact = impact_of(session, args.task)
+            found = impact.built
+            print(f"items: {', '.join(impact.items)}")
+            for kind in MadeKind:
+                print(f"{kind}: {', '.join(impact.labels(kind)) or 'none'}")
+        else:
+            found = affected_by(session, args.task)
     for name in ("datasets", "trials", "models", "releases"):
         print(f"{name}: {', '.join(getattr(found, name)) or 'none'}")
     return 0
@@ -244,9 +254,9 @@ def _parser() -> argparse.ArgumentParser:
     package.add_argument("folder", type=Path)
     package.set_defaults(run=_package)
 
-    affected = commands.add_parser("affected", help="list everything built on one task's data")
+    affected = commands.add_parser("affected", help="list what was built on a task or library item")
     affected.add_argument("ledger", help="file, or postgresql:// address without a password")
-    affected.add_argument("task")
+    affected.add_argument("task", help="the record id of the task or library item")
     affected.add_argument("--policy", type=Path, required=True)
     affected.add_argument("--identity", required=True, help="name of an evaluator")
     affected.set_defaults(run=_affected)

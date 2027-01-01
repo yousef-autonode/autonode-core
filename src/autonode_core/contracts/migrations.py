@@ -13,7 +13,8 @@ from typing import Any
 from pydantic import ValidationError
 
 from autonode_core.contracts.base import digest_of
-from autonode_core.contracts.records import RECORD_TYPES, Record
+from autonode_core.contracts.kinds import RECORD_TYPES
+from autonode_core.contracts.records import Record
 from autonode_core.errors import ContractError
 
 Raw = dict[str, Any]

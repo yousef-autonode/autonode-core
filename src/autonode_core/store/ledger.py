@@ -10,6 +10,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import Self, TypeVar
 
+from autonode_core.contracts.expertise import Expertise, Purpose
 from autonode_core.contracts.migrations import parse_record
 from autonode_core.contracts.records import (
     DatasetVersion,
@@ -101,6 +102,8 @@ class Session:
             self._check_snapshot(record)
         if isinstance(record, Evaluation):
             self._check_evaluation(record)
+        if isinstance(record, Expertise):
+            self._check_expertise(record)
 
         try:
             rows = self._db.execute(
@@ -158,6 +161,26 @@ class Session:
         assert found is not None and isinstance(found.record, DatasetVersion)
         if found.record.split is not evaluation.split:
             raise ContractError("split_mismatch", f"the dataset is {found.record.split}")
+
+    def _check_expertise(self, item: Expertise) -> None:
+        """Tests and practice never share an item, a source or a situation. Checked here, because
+        whoever writes the one is not allowed to see the other."""
+        for_test = Purpose.TEST in item.uses
+        kin = {item.supersedes, *(one.record_id for one in item.sources)}
+        rows = self._db.execute(
+            "SELECT body FROM records WHERE scope_id = ? AND record_type = 'expertise'",
+            (self._scope,),
+        )
+        for row in rows:
+            other = _load(row[0])
+            assert isinstance(other, Expertise)
+            related = other.record_id in kin or (
+                item.situation is not None and item.situation == other.situation
+            )
+            if related and (Purpose.TEST in other.uses) != for_test:
+                raise PolicyViolation(
+                    "test_and_practice", "this would be both in a test and in what is practised"
+                )
 
     def get(self, record_id: str) -> Record:
         """Another customer's record is reported exactly like one that does not exist."""

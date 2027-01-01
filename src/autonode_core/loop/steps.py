@@ -91,7 +91,10 @@ ATTEMPT_FIELDS = (
 )
 # Instead of an evaluation, for a candidate that was refused before its test began.
 NOT_TESTED = "not_tested"
-WITHDRAWN = "it learned from a request for which permission was withdrawn"
+WITHDRAWN = (
+    "it learned from a request for which permission was withdrawn, or from expertise that does not"
+    " hold"
+)
 # What tuning looks through, for every method alike.
 SETTINGS = {"learning_rate": Range(low=1e-5, high=3e-4, log=True)}
 TRAINING_SHARE = 0.85

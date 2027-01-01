@@ -8,7 +8,7 @@ its own attempts and measured again as it learns. Nothing here sees a test.
 import json
 import random
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from enum import StrEnum
 from pathlib import Path
 from statistics import fmean, pstdev
@@ -31,6 +31,9 @@ class TaskChoice(Contract):
     remembered: int = Field(default=2, ge=1)
     # The latest results that say what to expect of a new task of the same kind.
     kind_remembered: int = Field(default=20, ge=1)
+    # Training ends after this many steps in which no task taught anything and none is left that
+    # the model sometimes solves.
+    patience: int = Field(default=10, ge=1)
 
     @model_validator(mode="after")
     def _most_is_for_learning(self) -> "TaskChoice":
@@ -44,7 +47,7 @@ class Mastery(StrEnum):
     SOMETIMES = "sometimes_solved"
     MASTERED = "mastered"
     HARD = "never_solved"
-    # Its grader is unsure or changes its mind, so a person has to look at the task.
+    # Its grader was unsure or changed its mind twice, so a person has to look at the task.
     DOUBTFUL = "doubtful_grader"
 
 
@@ -74,6 +77,8 @@ class Group(Contract):
         return not self.steady or self.unsettled > len(self.rewards)
 
 
+# One unclear group can be bad luck. So many take a task out.
+_DOUBTS = 2
 # Even a task that seems to teach nothing is tried now and then.
 _LEAST = 0.02
 # What to expect of a task of which nothing is known: as many failures as successes.
@@ -105,6 +110,8 @@ class Practice:
         states, expected = self.mastery(), self._expected()
         if set(states.values()) == {Mastery.DOUBTFUL}:
             raise ContractError("no_tasks", "no task with a clear grader is left")
+        if _exhausted(states) and self._steps_without_signal() >= self._choice.patience:
+            raise ContractError("no_tasks", "every task is always or never solved")
         rng = random.Random(f"{self._seed}/{step}")
         last = {group.case_id: number for number, group in enumerate(self.groups)}
         learning: list[str] = []
@@ -134,6 +141,14 @@ class Practice:
             picked.append(self._cases[name])
         return picked
 
+    def checked(self) -> set[str]:
+        """Tasks whose grader said the same when it was last asked twice."""
+        return {name for name, groups in self._by_case().items() if groups[-1].steady}
+
+    def _steps_without_signal(self) -> int:
+        useful = max((group.step for group in self.groups if group.spread), default=-1)
+        return len({group.step for group in self.groups if group.step > useful})
+
     def report(self) -> dict[str, object]:
         """What the attempts were worth, and which tasks need a person or a harder successor."""
         states = self.mastery()
@@ -147,7 +162,7 @@ class Practice:
             "useful_groups_per_1000_attempts": 1000 * useful / attempts if attempts else 0.0,
             "tasks": {state.value: counted[state] for state in Mastery},
             # Nothing left to learn from: time for harder tasks.
-            "exhausted": not counted[Mastery.NEW] and not counted[Mastery.SOMETIMES],
+            "exhausted": _exhausted(states),
             "for_review": sorted(n for n, s in states.items() if s is Mastery.DOUBTFUL),
         }
 
@@ -160,7 +175,7 @@ class Practice:
     def _state(self, groups: Sequence[Group]) -> Mastery:
         if not groups:
             return Mastery.NEW
-        if any(group.doubtful for group in groups):
+        if sum(group.doubtful for group in groups) >= _DOUBTS:
             return Mastery.DOUBTFUL
         latest = groups[-self._choice.remembered :]
         if any(group.spread for group in latest):
@@ -192,6 +207,10 @@ class Practice:
         return found
 
 
+def _exhausted(states: Mapping[str, Mastery]) -> bool:
+    return not {Mastery.NEW, Mastery.SOMETIMES} & set(states.values())
+
+
 def worth(rewards: Sequence[float]) -> list[float]:
     """How much better than the others at its task each attempt was, in the trainer's own measure.
     Zero means that nothing is learned from it."""
@@ -200,7 +219,14 @@ def worth(rewards: Sequence[float]) -> list[float]:
 
 
 def save_groups(path: Path, groups: Sequence[Group]) -> None:
-    path.write_text(json.dumps([group.model_dump(mode="json") for group in groups]))
+    write_whole(path, json.dumps([group.model_dump(mode="json") for group in groups]))
+
+
+def write_whole(path: Path, text: str) -> None:
+    """A crash leaves either the earlier file or this one, and never half of it."""
+    unfinished = path.with_name(path.name + ".part")
+    unfinished.write_text(text, encoding="utf-8")
+    unfinished.replace(path)
 
 
 def load_groups(path: Path, before_step: int) -> list[Group]:

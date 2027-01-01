@@ -43,6 +43,7 @@ from autonode_core.data import Affected, affected_by, learned_from, near_key
 from autonode_core.environments import Case, Receipt
 from autonode_core.errors import ContractError
 from autonode_core.evaluation import CaseScore, grade_all
+from autonode_core.library import Impact, impact_of, stopped
 from autonode_core.loop.evidence import Lived, relive
 from autonode_core.loop.exams import (
     CaseSets,
@@ -270,11 +271,13 @@ class Deployment:
         return self._relived[1]
 
     def withdrawn(self) -> frozenset[str]:
-        """The tasks whose permission was taken back, up to this moment."""
-        return frozenset(r.task_id for r in self.session("reader").all(Revocation))
+        """The tasks whose permission was taken back, up to this moment, and the library items on
+        which nothing may rest any more."""
+        revoked = frozenset(r.task_id for r in self.session("reader").all(Revocation))
+        return revoked | stopped(self.session("evaluator"))
 
     def learned_from(self, model: str) -> frozenset[str]:
-        """The tasks behind a model, by its digest."""
+        """The tasks and library items behind a model, by its digest."""
         return learned_from(self.session("evaluator"), model)
 
     def is_reserved(self, group: str) -> bool:
@@ -405,6 +408,11 @@ class Deployment:
 
     def affected(self, task_id: str) -> Affected:
         return affected_by(self.session("evaluator"), task_id)
+
+    def impact(self, expertise_id: str) -> Impact:
+        """Everything that depends on an item of the library, the model in use included."""
+        active = self.find_bundle(self.in_use()).model.digest()
+        return impact_of(self.session("evaluator"), expertise_id, [active])
 
     # Cycles
 

@@ -9,6 +9,7 @@ from collections.abc import Callable, Collection, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
+from statistics import fmean
 from typing import Any
 
 from autonode_core.environments import AttemptStatus, Case, Limits, Receipt, Simulator, run_attempt
@@ -17,7 +18,7 @@ from autonode_core.evaluation import CaseScore, Grader, grade
 from autonode_core.models.agent import ModelAgent, template_messages
 from autonode_core.models.engine import Decoding, Generation, Message
 from autonode_core.training.demonstrations import Render, Tokenize
-from autonode_core.training.practice import Group, worth
+from autonode_core.training.practice import Group, worth, write_whole
 from autonode_core.workflows import TaskSpec
 
 # Prompts as tokens, to each reply's tokens and the log probability of every one of them.
@@ -28,6 +29,8 @@ Parse = Callable[[str, list[dict[str, Any]]], tuple[str, list[tuple[str, str]]]]
 
 # More open points than this, and an answer has no reward.
 MAXIMUM_DOUBT = 0.2
+# Points may differ by this much when the same answer is marked again.
+STEADY_POINTS = 0.1
 # What is left of the reward if a call was not valid, even if the model recovered: a little less
 # than for doing it right at once. A starting value.
 LEFT_AFTER_INVALID = 0.9
@@ -251,13 +254,15 @@ def grouped(
     known: Collection[str] = (),
 ) -> list[Group]:
     """What each task showed. Attempts at one task follow each other. The first attempt at a task
-    that is not known yet is graded twice, since a grader that changes its mind teaches noise."""
+    that is not known yet is graded twice, since a grader that changes its mind teaches noise. A
+    grader that remembers its answers is asked afresh, through its method again."""
+    asked_again = getattr(grader, "again", grader.grade)
     found = []
     for start in range(0, len(rollouts), attempts):
         same = rollouts[start : start + attempts]
         receipt, scores = same[0].receipt, [rollout.score for rollout in same]
         paid = [one for one in earned[start : start + attempts] if one is not None]
-        again = scores[0] if receipt.case_id in known else grade(grader, receipt)
+        again = scores[0] if receipt.case_id in known else asked_again(receipt)
         found.append(
             Group(
                 step=step,
@@ -265,7 +270,7 @@ def grouped(
                 kinds=receipt.slices,
                 rewards=tuple(paid),
                 unsettled=len(same) - len(paid),
-                steady=_verdict(again) == _verdict(scores[0]),
+                steady=_alike(again, scores[0]),
                 success=sum(s.success and not s.errors for s in scores) / len(same),
                 serious_errors=sum(bool(s.errors) for s in scores) / len(same),
                 invalid=sum(s.invalid for s in scores) / len(same),
@@ -275,8 +280,12 @@ def grouped(
     return found
 
 
-def _verdict(score: CaseScore) -> tuple[object, ...]:
-    return score.success, score.errors, score.points, score.doubt
+def _alike(one: CaseScore, other: CaseScore) -> bool:
+    """Whether two gradings of one answer agree on what matters. A single criterion of many that
+    goes the other way is no reason to doubt a task."""
+    if (one.success, set(one.errors)) != (other.success, set(other.errors)):
+        return False
+    return abs((one.points or 0) - (other.points or 0)) <= STEADY_POINTS
 
 
 def note_marks(
@@ -300,7 +309,7 @@ def note_marks(
             start = number - number % attempts
             about["worth"] = round(worth(rewards[start : start + attempts])[number - start], 3)
         kept.append(json.dumps(about, ensure_ascii=False))
-    path.write_text("".join(f"{line}\n" for line in kept), encoding="utf-8")
+    write_whole(path, "".join(f"{line}\n" for line in kept))
 
 
 def _told(group: Group) -> dict[str, float]:
@@ -319,6 +328,9 @@ class RewardWatch:
 
     window: int = 10
     max_drop: float = 0.1
+    # The same for each kind of work, over its latest window tasks. Those are few, so by chance
+    # alone their results move further.
+    max_drop_of_kind: float = 0.3
     # How many times as long replies may get. Judges tend to like long answers.
     max_growth: float | None = None
     history: list[dict[str, float]] = field(default_factory=list)
@@ -351,6 +363,7 @@ class RewardWatch:
             self._check()
         else:
             self._check_alike(groups)
+            self._check_kinds(groups)
         return latest
 
     def _check(self) -> None:
@@ -367,11 +380,12 @@ class RewardWatch:
         if len(steps) < 2 * self.window:
             return
         late, early = steps[-self.window], steps[self.window - 1]
-        by_case: dict[str, Group] = {}
+        by_case: dict[str, list[dict[str, float]]] = {}
         by_kind: dict[tuple[str, ...], list[dict[str, float]]] = {}
         for group in groups:
-            if group.step < late:
-                by_case.setdefault(group.case_id, group)
+            # Two, because a single first result can be lucky.
+            if group.step < late and len(by_case.setdefault(group.case_id, [])) < 2:
+                by_case[group.case_id].append(_told(group))
             if group.step <= early:
                 by_kind.setdefault(group.kinds, []).append(_told(group))
         before, after = [], []
@@ -379,7 +393,7 @@ class RewardWatch:
             if group.step < late:
                 continue
             if group.case_id in by_case:
-                before.append(_told(by_case[group.case_id]))
+                before.append(self._mean(by_case[group.case_id]))
             elif group.kinds in by_kind:
                 before.append(self._mean(by_kind[group.kinds]))
             else:
@@ -387,6 +401,28 @@ class RewardWatch:
             after.append(_told(group))
         if len(after) >= self.window:
             self._compare(self._mean(before), self._mean(after))
+
+    def _check_kinds(self, groups: Sequence[Group]) -> None:
+        """A kind that is forgotten gets little practice and hardly moves the average, so each is
+        followed on its own: its latest tasks against what they, or their kind, showed before."""
+        by_kind: dict[str, list[Group]] = {}
+        for group in groups:
+            for kind in group.kinds:
+                by_kind.setdefault(kind, []).append(group)
+        for kind, found in by_kind.items():
+            earlier, latest = found[: -self.window], found[-self.window :]
+            if len(earlier) < self.window:
+                continue
+            of_kind = fmean(group.success for group in earlier)
+            by_case: dict[str, list[float]] = {}
+            for group in earlier:
+                by_case.setdefault(group.case_id, []).append(group.success)
+            before = fmean(fmean(by_case.get(group.case_id, [of_kind])) for group in latest)
+            now = fmean(group.success for group in latest)
+            if before - now > self.max_drop_of_kind:
+                raise ContractError(
+                    "reward_not_trusted", f"{kind} is forgotten: success {before:.2f} to {now:.2f}"
+                )
 
     def _compare(self, first: dict[str, float], last: dict[str, float]) -> None:
         change = {name: last[name] - first[name] for name in first}

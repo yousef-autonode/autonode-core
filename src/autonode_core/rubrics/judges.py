@@ -155,6 +155,8 @@ class Remembered:
     def __init__(self, judge: Judge, path: Path) -> None:
         self._judge, self._path, self._lock = judge, path, threading.Lock()
         self.name, self.families = judge.name, judge.families
+        # For whoever wants to know if the judge would say the same again.
+        self.afresh = judge
         self._known: dict[str, Finding] = {}
         if path.exists():
             for line in path.read_text(encoding="utf-8").splitlines():

@@ -11,6 +11,7 @@ from autonode_core.contracts import Revocation
 from autonode_core.contracts.base import Contract
 from autonode_core.data import near_key
 from autonode_core.errors import AutoNodeError, ConflictError, PolicyViolation
+from autonode_core.library import items, response
 from autonode_core.loop.deployment import Deployment
 from autonode_core.loop.evidence import INCOMPLETE
 from autonode_core.loop.steps import Steps
@@ -204,6 +205,17 @@ class Service:
                     f"withdrawal_{revocation.task_id}",
                     f"the model in use learned from {revocation.task_id}, for which permission"
                     f" was withdrawn. Datasets: {', '.join(found.datasets)}",
+                )
+        for name, item in items(there.session("evaluator")).items():
+            if item.ended is None:
+                continue
+            impact = there.impact(name)
+            if impact.in_use:
+                todo = "; ".join(one.what for one in response(item.ended, impact))
+                self.notice(
+                    f"expertise_{name}_{item.ended}",
+                    f"the model in use learned from expertise that no longer holds ({item.ended}):"
+                    f" {name}. To do: {todo}",
                 )
 
     def run(self, every: float, stop: threading.Event) -> None:

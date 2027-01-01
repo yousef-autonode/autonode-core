@@ -14,6 +14,8 @@ import pytest
 from autonode_core.environments import Case, Finish, run_attempt
 from autonode_core.errors import ContractError
 from autonode_core.evaluation import CaseScore
+from autonode_core.rubrics import RubricGrader
+from autonode_core.rubrics.judges import Remembered
 from autonode_core.training import (
     Group,
     Mastery,
@@ -26,6 +28,7 @@ from autonode_core.training import (
     worth,
 )
 from autonode_core.training.practice import load_groups, save_groups
+from autonode_core.training.rollouts import _alike
 
 
 def task(name: str, *kinds: str) -> Case:
@@ -104,12 +107,30 @@ def test_a_step_gets_its_tasks_even_if_there_are_only_a_few() -> None:
 
 def test_tasks_with_a_doubtful_grader_wait_for_a_person() -> None:
     practice = Practice([task(n) for n in "abc"])
-    practice.add([group("a", SOME, steady=False), group("b", (1.0, 0.0), unsettled=6)])
+    for step in range(2):
+        assert not practice.report()["for_review"]
+        practice.add([group("a", SOME, step, steady=False)])
+        practice.add([group("b", (1.0, 0.0), step, unsettled=6)])
+    # After one unclear group the grader is asked twice again, and the task stays.
+    practice.add([group("c", SOME, 1, steady=False)])
+    assert practice.checked() == {"b"}
     assert {c.case_id for step in range(50) for c in practice.pick(step, 1)} == {"c"}
     assert practice.report()["for_review"] == ["a", "b"]
     practice.add([group("c", SOME, 1, steady=False)])
-    with pytest.raises(ContractError, match="no_tasks"):
+    with pytest.raises(ContractError, match="clear grader"):
         practice.pick(2, 1)
+
+
+def test_a_run_ends_once_nothing_is_left_to_learn_from() -> None:
+    practice = Practice([task("a"), task("b")], TaskChoice(patience=3))
+    practice.add([group("a", SOME), group("b", NONE)])
+    for step in range(1, 5):
+        assert practice.pick(step, 1)
+        practice.add([group("a", ALL, step), group("b", NONE, step)])
+        if step == 3:
+            break
+    with pytest.raises(ContractError, match="always or never solved"):
+        practice.pick(4, 1)
 
 
 def rolled(name: str, texts: list[str], grader: Any) -> list[Rollout]:
@@ -151,6 +172,39 @@ def test_a_grader_that_changes_its_mind_is_noticed_at_the_first_attempts() -> No
     assert again.rewards == (1.0,) and again.unsettled == 1 and grader.asked == 3
 
 
+def test_a_judge_that_remembers_is_asked_afresh(tmp_path: Path) -> None:
+    class Wavering(memos.Reader):
+        asked = 0
+
+        def decide(self, brief: Any, criterion: Any) -> Any:
+            self.asked += 1
+            found = super().decide(brief, criterion)
+            return (
+                found
+                if self.asked <= len(rubric.criteria)
+                else found.model_copy(update={"met": not found.met})
+            )
+
+    case = memos.memo(1, 1)
+    rubric = case.rubric
+    assert rubric is not None
+    receipt = run_attempt(memos.SPEC, memos.SIMULATOR, case, memos.good).receipt
+    grader = RubricGrader(Remembered(Wavering("x"), tmp_path / "verdicts.jsonl"))
+    made = [Rollout(receipt, grader.grade(receipt), 0, [1], [1], [0.0], [1], 0)]
+    assert grader.grade(receipt) == made[0].score != grader.again(receipt)
+    assert not grouped(grader, made, [1.0], 1, 0)[0].steady
+
+
+def test_one_criterion_that_goes_the_other_way_is_no_reason_to_doubt() -> None:
+    def marked(**about: Any) -> CaseScore:
+        return CaseScore(**{"case_id": "a", "family": "a", "success": True, "points": 0.9, **about})
+
+    assert _alike(marked(), marked(points=0.85, doubt=0.05))
+    assert not _alike(marked(), marked(points=0.7))
+    assert not _alike(marked(), marked(success=False))
+    assert not _alike(marked(), marked(errors=("serious_error",)))
+
+
 def test_every_attempt_says_what_it_was_worth(tmp_path: Path) -> None:
     assert worth([1, 1, 1]) == [0, 0, 0]
     assert worth([1, 0]) == [1, -1]
@@ -166,6 +220,7 @@ def test_after_a_crash_the_choice_goes_on_from_the_checkpoint(tmp_path: Path) ->
     for step in range(6):
         first.add([group(c.case_id, SOME, step) for c in first.pick(step, 2)])
     save_groups(tmp_path / "groups.json", first.groups)
+    assert [path.name for path in tmp_path.iterdir()] == ["groups.json"]
     again = Practice(cases)
     again.add(load_groups(tmp_path / "groups.json", 4))
     assert len(again.groups) == 8
@@ -197,6 +252,27 @@ def test_harder_tasks_are_not_taken_for_a_model_that_gets_worse() -> None:
             watched([*easy, *worse], made)
 
 
+def test_a_kind_that_is_forgotten_stops_training_while_others_improve() -> None:
+    """Forgotten tasks get little practice, so the average hardly shows it."""
+    for lost in (False, True):
+        watch, so_far = RewardWatch(window=5), []
+        made = rolled("a", ["yes"], SaysYes())
+        for step in range(40):
+            better = (1.0,) * (4 + step // 10) + (0.0,) * (4 - step // 10)
+            so_far += [group(f"s{(3 * step + n) % 20}", better, step, "some") for n in range(3)]
+            if step % 2 == 0:
+                known = NONE if lost and step >= 20 else ALL
+                so_far.append(group(f"e{step % 7}", known, step, "easy"))
+            try:
+                watch.add(made, [1.0], so_far)
+            except ContractError as stopped:
+                assert lost and "easy is forgotten" in str(stopped)
+                assert 20 < step < 30
+                break
+        else:
+            assert not lost
+
+
 def learner(choice: TaskChoice | None, seed: int) -> tuple[float, float]:
     """A stand-in for a model: what it learns from a group grows with how much its attempts differ.
     Returned is what it can do on easy and on other kinds."""
@@ -206,6 +282,8 @@ def learner(choice: TaskChoice | None, seed: int) -> tuple[float, float]:
     ]
     practice, rng = Practice(cases, choice, seed), random.Random(seed)
     for step in range(100):
+        if practice.report()["exhausted"] and choice:
+            break
         tasks = practice.pick(step, 4) if choice else rng.sample(cases, 4)
         for case in tasks:
             kind = case.slices[0]

@@ -5,13 +5,14 @@ test must contain requests that are new in kind, not only in their details: writ
 or about people, that neither training nor the choice between methods ever saw.
 """
 
+import re
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Self
 
-from pydantic import Field, model_validator
+from pydantic import Field, JsonValue, model_validator
 
 from autonode_core.contracts.base import Contract, Digest, Identifier, digest_of
 from autonode_core.environments import Case
@@ -86,6 +87,42 @@ class Spent:
 
 
 _NOTHING_SPENT = Spent()
+# Shorter texts, such as a name or a date, are in many places by chance.
+_TELLING = 24
+
+
+def leaks(exam: CaseSets, shown: Iterable[str]) -> tuple[str, ...]:
+    """The cases of a sealed test whose words or names appear in something that a model, a teacher
+    or an expert gets to see. Run it over look-up material, practice and interview questions."""
+    plain = "\n".join(_plain(text) for text in shown)
+    return tuple(
+        case.case_id
+        for cases in exam.sets.values()
+        for case in cases
+        if any(len(text) >= _TELLING and text in plain for text in map(_plain, _texts(case)))
+    )
+
+
+def _texts(case: Case) -> Iterable[str]:
+    yield case.case_id
+    if case.rubric is not None:
+        yield case.rubric.reference
+        yield from (criterion.text for criterion in case.rubric.criteria)
+    waiting: list[JsonValue] = list(case.inputs.values())
+    while waiting:
+        value = waiting.pop()
+        if isinstance(value, str):
+            yield value
+            # A part is a leak as well.
+            yield from re.split(r"(?<=[.!?\u061f])\s+|\n+", value)
+        elif isinstance(value, dict):
+            waiting += value.values()
+        elif isinstance(value, list):
+            waiting += value
+
+
+def _plain(text: str) -> str:
+    return " ".join(re.findall(r"\w+", text.casefold()))
 
 
 class Exams:
