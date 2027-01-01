@@ -6,6 +6,7 @@ or about people, that neither training nor the choice between methods ever saw.
 """
 
 import re
+import unicodedata
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
@@ -89,40 +90,64 @@ class Spent:
 _NOTHING_SPENT = Spent()
 # Shorter texts, such as a name or a date, are in many places by chance.
 _TELLING = 24
+_WORDS = 3
 
 
 def leaks(exam: CaseSets, shown: Iterable[str]) -> tuple[str, ...]:
     """The cases of a sealed test whose words or names appear in something that a model, a teacher
-    or an expert gets to see. Run it over look-up material, practice and interview questions."""
-    plain = "\n".join(_plain(text) for text in shown)
+    or an expert gets to see. Run it over look-up material, practice and interview questions.
+
+    A short sentence counts if it is there on its own. What is shorter still cannot be told from
+    chance: see too_short_to_check."""
+    parts = [part for text in shown for part in _parts(text)]
+    plain, whole = f" {' '.join(parts)} ", set(parts)
+
+    def seen(text: str) -> bool:
+        return f" {text} " in plain if len(text) >= _TELLING else text in whole
+
     return tuple(
         case.case_id
         for cases in exam.sets.values()
         for case in cases
-        if any(len(text) >= _TELLING and text in plain for text in map(_plain, _texts(case)))
+        if f" {_plain(case.case_id)} " in plain or any(map(seen, _told_by(case)))
     )
 
 
-def _texts(case: Case) -> Iterable[str]:
-    yield case.case_id
+def too_short_to_check(exam: CaseSets) -> tuple[str, ...]:
+    """The cases that leaks can only recognise by their name."""
+    return tuple(
+        case.case_id for cases in exam.sets.values() for case in cases if not _told_by(case)
+    )
+
+
+def _told_by(case: Case) -> list[str]:
+    found = list[str]()
     if case.rubric is not None:
-        yield case.rubric.reference
-        yield from (criterion.text for criterion in case.rubric.criteria)
+        found += _parts(case.rubric.reference)
+        for criterion in case.rubric.criteria:
+            found += _parts(criterion.text)
     waiting: list[JsonValue] = list(case.inputs.values())
     while waiting:
         value = waiting.pop()
         if isinstance(value, str):
-            yield value
             # A part is a leak as well.
-            yield from re.split(r"(?<=[.!?\u061f])\s+|\n+", value)
+            found += _parts(value)
         elif isinstance(value, dict):
             waiting += value.values()
         elif isinstance(value, list):
             waiting += value
+    return [text for text in found if len(text) >= _TELLING or text.count(" ") >= _WORDS - 1]
+
+
+def _parts(text: str) -> list[str]:
+    return [_plain(part) for part in re.split(r"(?<=[.!?\u061f])\s+|\n+", text)]
 
 
 def _plain(text: str) -> str:
-    return " ".join(re.findall(r"\w+", text.casefold()))
+    """Without case, signs, accents, vowel marks and lengthened letters."""
+    spread = unicodedata.normalize("NFKD", text.casefold()).replace("\u0640", "")
+    bare = "".join(one for one in spread if not unicodedata.combining(one))
+    return " ".join(re.findall(r"\w+", bare))
 
 
 class Exams:

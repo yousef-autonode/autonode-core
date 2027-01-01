@@ -11,9 +11,9 @@ from typing import Any
 import memos
 import pytest
 
-from autonode_core.environments import Case, Finish, run_attempt
+from autonode_core.environments import AttemptStatus, Case, Finish, run_attempt
 from autonode_core.errors import ContractError
-from autonode_core.evaluation import CaseScore
+from autonode_core.evaluation import CaseScore, grade
 from autonode_core.rubrics import RubricGrader
 from autonode_core.rubrics.judges import Remembered
 from autonode_core.training import (
@@ -191,7 +191,7 @@ def test_a_judge_that_remembers_is_asked_afresh(tmp_path: Path) -> None:
     receipt = run_attempt(memos.SPEC, memos.SIMULATOR, case, memos.good).receipt
     grader = RubricGrader(Remembered(Wavering("x"), tmp_path / "verdicts.jsonl"))
     made = [Rollout(receipt, grader.grade(receipt), 0, [1], [1], [0.0], [1], 0)]
-    assert grader.grade(receipt) == made[0].score != grader.again(receipt)
+    assert grader.grade(receipt) == made[0].score != grader.afresh().grade(receipt)
     assert not grouped(grader, made, [1.0], 1, 0)[0].steady
 
 
@@ -308,3 +308,11 @@ def test_choices_that_leave_no_room_for_learning_are_refused() -> None:
         TaskChoice(mastered_share=0.3, hard_share=0.3)
     with pytest.raises(ContractError, match="ambiguous_cases"):
         Practice([task("a"), task("a")])
+
+
+def test_an_attempt_that_hit_the_limit_is_graded_alike_twice() -> None:
+    """A right state counts only for a finished attempt, the second time too."""
+    [made] = rolled("a", ["yes"], SaysYes())
+    stuck = made.receipt.model_copy(update={"status": AttemptStatus.STEP_LIMIT})
+    once = Rollout(stuck, grade(SaysYes(), stuck), 0, [1], [1], [0.0], [1], 0)
+    assert not once.score.success and grouped(SaysYes(), [once], [0.0], 1, 0)[0].steady

@@ -141,11 +141,12 @@ What people know about their work is kept in the ledger, as records that belong 
 - An `Expertise` item is a decision, rule, exception, comparison, mistake, fact or open question. It holds the statement, what settled it, what was rejected and why, the changed facts with the expert's own answers, how sure the expert is, and the facts as they were known then. It names its author, the version of the customer's policy, where it comes from and what it may be used for.
 - Each item says whether it is company policy, established practice or one person's judgement. Nobody can approve their own account of the first two.
 - Items are captured, verified, approved, disputed, superseded or withdrawn. An identity with the role `approver` moves them under its own name, with a reason, and nothing is overwritten. Only approved items may teach a model (`usable`).
-- What came out later is a `Hindsight` record. The roles that prepare training cannot read it, and no policy can grant it for training.
-- Facts are looked up and never trained. Items for tests may serve nothing else, and only the evaluator and approvers can read them. The ledger refuses a test item that shares a source or a situation with something that is practised.
+- The ledger checks these rules on every write (`store/standing.py`), so nobody gets around them by leaving out a function of the library.
+- What came out later is a `Hindsight` record. The roles that prepare training cannot read it, and no policy can grant it for training. No program notices hindsight that is told as if it had been known, so approvers have to look for it.
+- Facts are looked up and never trained. Items for tests may serve nothing else, and only the evaluator and approvers can read them, or what was said about them. The ledger refuses a test item that shares a source, a request or a situation with something that is practised.
 - `Made` records link examples, rubrics, tests and permissions to the items behind them, and datasets name their items too. `impact_of` lists everything that depends on an item, up to the models in use, and `response` says what each kind of change calls for. `autonode affected` prints the same.
-- Once an item is withdrawn, or replaced for safety, a model that learned from it is neither tested nor released, and one in use is reported. So is everything that came from that item.
-- `loop.exams.leaks` finds the words of a sealed test in anything that is shown to a model, a teacher or an expert. It compares the words themselves, so it needs no planted marker.
+- Once an item is withdrawn, or replaced for safety, a model that learned from it is neither tested nor released, and one in use is reported. So is everything that came from that item. An item also ends with the permission for the request it came from, with its later revisions.
+- `loop.exams.leaks` finds the words of a sealed test in anything that is shown to a model, a teacher or an expert. It compares the words themselves, so it needs no planted marker. `too_short_to_check` names the cases that it can only recognise by their name.
 
 ## Asking experts
 
@@ -161,6 +162,18 @@ What people know about their work is kept in the ledger, as records that belong 
 - `held_out` keeps a share of situations for tests. Everything about one case is on the same side, and no page shows a sealed test.
 
 Not shown yet: whether real experts find these questions clear, and how long they take. That needs real people.
+
+## Checking what was captured
+
+The number of records says little. `library/capture_check.py` asks whether they predict what an expert decides next.
+
+- Hidden decisions come from situations kept for tests, or from `offer_case`, a short question about one case. Only approved ones count, since an expert can be wrong too. A case that is also in what is taught is left out.
+- A system that has only the records decides the same cases. The report compares it with the same system without the records, with how often a person gives the same answer twice, and with how often two people agree. Nobody set a pass mark for this yet.
+- `Records` needs no model (`library/recall.py`). It reads what an expert said about changed facts as further cases, and decides only if 9 of 10 readings of them agree. Otherwise it leaves the case open. It works for cases that are described by facts, not by long texts. `with_model` gives the records to a model instead.
+- The report names every hidden decision that was missed, and the facts that settled it, which is what to ask about next.
+- Decisions that cannot both hold are reported as contradictions, and `raise_questions` makes them open questions for an approver. A different decision is not called a contradiction if two facts could explain it together, because experts are asked about one change at a time.
+
+In the tests, scripted experts have six known rules. After 20 interviews the records give the expert's decision in at least 95% of hidden cases, spread evenly over the rules, with none wrong and no false contradiction. Experts who slip, remember a limit wrongly or cannot explain a fact are found out. This shows that Core can recover rules, not that real people tell theirs well.
 
 ## Choosing what to practise
 

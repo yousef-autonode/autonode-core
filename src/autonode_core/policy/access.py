@@ -168,6 +168,7 @@ class AccessPolicy(Contract):
         if identity.role in (Role.READER, Role.CURATOR) and (
             (isinstance(record, Expertise) and Purpose.TEST in record.uses)
             or (isinstance(record, Made) and record.kind is MadeKind.TEST)
+            or (isinstance(record, StatusChange) and record.about_test)
         ):
             return False
         return True

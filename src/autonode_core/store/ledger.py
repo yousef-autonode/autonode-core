@@ -10,20 +10,23 @@ from pathlib import Path
 from types import TracebackType
 from typing import Self, TypeVar
 
-from autonode_core.contracts.expertise import Expertise, Purpose
+from autonode_core.contracts.expertise import Expertise, Made, Purpose, StatusChange
 from autonode_core.contracts.migrations import parse_record
 from autonode_core.contracts.records import (
+    Correction,
     DatasetVersion,
     Evaluation,
     Event,
     Outcome,
     Provenance,
     Record,
+    Revocation,
     Snapshot,
 )
 from autonode_core.errors import ConflictError, ContractError, PolicyViolation
 from autonode_core.policy.access import AccessPolicy, Identity
 from autonode_core.store.database import Database, open_database
+from autonode_core.store.standing import Shelf, check_behind, check_change, shelf_of
 
 R = TypeVar("R", bound=Record)
 
@@ -104,6 +107,12 @@ class Session:
             self._check_evaluation(record)
         if isinstance(record, Expertise):
             self._check_expertise(record)
+        if isinstance(record, StatusChange):
+            check_change(self._shelf(), record)
+        if isinstance(record, Made) or (
+            isinstance(record, DatasetVersion) and record.source_expertise_ids
+        ):
+            check_behind(self._shelf(), record)
 
         try:
             rows = self._db.execute(
@@ -167,20 +176,45 @@ class Session:
         whoever writes the one is not allowed to see the other."""
         for_test = Purpose.TEST in item.uses
         kin = {item.supersedes, *(one.record_id for one in item.sources)}
-        rows = self._db.execute(
-            "SELECT body FROM records WHERE scope_id = ? AND record_type = 'expertise'",
-            (self._scope,),
-        )
-        for row in rows:
-            other = _load(row[0])
-            assert isinstance(other, Expertise)
-            related = other.record_id in kin or (
-                item.situation is not None and item.situation == other.situation
-            )
-            if related and (Purpose.TEST in other.uses) != for_test:
+        about = self._requests_of(item)
+        for other in self._every(Expertise):
+            if (Purpose.TEST in other.uses) == for_test:
+                continue
+            if (
+                other.record_id in kin
+                or (item.situation is not None and item.situation == other.situation)
+                or kin & {one.record_id for one in other.sources}
+                or about & self._requests_of(other)
+            ):
                 raise PolicyViolation(
                     "test_and_practice", "this would be both in a test and in what is practised"
                 )
+
+    def _requests_of(self, item: Expertise) -> set[str]:
+        """The requests that an item came from, also by way of a correction or an event."""
+        found = set()
+        for link in item.sources:
+            source = self._find(link.record_id, link.record_type)
+            if source is not None and link.record_type == "task":
+                found.add(link.record_id)
+            elif source is not None and link.record_type != "expertise":
+                found.add(str(getattr(source.record, "task_id", "")))
+        return found
+
+    def _every(self, cls: type[R]) -> list[R]:
+        """All records of a type, for checks only. What they say is never passed on."""
+        rows = self._db.execute(
+            "SELECT body FROM records WHERE scope_id = ? AND record_type = ? ORDER BY position",
+            (self._scope, cls.model_fields["record_type"].default),
+        )
+        return [record for row in rows if isinstance(record := _load(row[0]), cls)]
+
+    def _shelf(self) -> Shelf:
+        gone = {one.task_id for one in self._every(Revocation)}
+        if gone:
+            about: list[Correction | Event] = [*self._every(Correction), *self._every(Event)]
+            gone |= {one.record_id for one in about if one.task_id in gone}
+        return shelf_of(self._every(Expertise), self._every(StatusChange), gone)
 
     def get(self, record_id: str) -> Record:
         """Another customer's record is reported exactly like one that does not exist."""

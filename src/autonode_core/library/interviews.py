@@ -15,10 +15,11 @@ from autonode_core.contracts.expertise import Change, Form, Purpose, Status
 from autonode_core.contracts.records import Task
 from autonode_core.errors import ContractError, PolicyViolation
 from autonode_core.library.interview import Ask, Gathered, Question, Setup, Talk, replay, written
-from autonode_core.library.shelf import Item, declare, items
+from autonode_core.library.shelf import declare, items
 from autonode_core.models import Decoding, Engine, EngineError
 from autonode_core.policy.access import Role
 from autonode_core.store import Session
+from autonode_core.store.standing import Item
 
 # From the known facts and the decision to other values that might change it.
 Suggest = Callable[[Mapping[str, str], str], Sequence[tuple[str, JsonValue]]]
@@ -91,6 +92,14 @@ class Interviews:
         return self._open(
             None, Talk.COMPARISON, digest_of(about), task_id=task_id, known=known, answers=answers
         )
+
+    def offer_case(
+        self, known: Mapping[str, JsonValue], purpose: Purpose, author: str | None = None
+    ) -> str:
+        """A case to decide, without the long conversation. Given to the same author twice, it
+        shows how often a person agrees with themselves. Given to two, whether they agree."""
+        about = digest_of(["case", dict(known)])
+        return self._open(author, Talk.CASE, about, known=known, purpose=purpose)
 
     def _open(self, author: str | None, talk: Talk, situation: str, **about: object) -> str:
         share = int(situation[7:23], 16) / 16**16

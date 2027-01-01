@@ -17,21 +17,25 @@ from autonode_core.contracts import (
     Change,
     ChangedFact,
     Confidence,
+    Correction,
     DatasetVersion,
     Expertise,
     Form,
     Hindsight,
     Link,
+    Made,
     MadeKind,
     Method,
     Purpose,
     Revocation,
     Split,
     Status,
+    StatusChange,
     Task,
     Trial,
 )
 from autonode_core.contracts.base import digest_of
+from autonode_core.data import affected_by
 from autonode_core.environments import Case
 from autonode_core.errors import ConflictError, ContractError, PolicyViolation
 from autonode_core.library import (
@@ -45,7 +49,7 @@ from autonode_core.library import (
     usable,
 )
 from autonode_core.loop import CaseSets, Service, Steps
-from autonode_core.loop.exams import leaks
+from autonode_core.loop.exams import leaks, too_short_to_check
 from autonode_core.policy import AccessPolicy
 from autonode_core.store import Ledger
 from autonode_testbench.full_cycle import Desk
@@ -289,6 +293,74 @@ def test_what_was_wrong_takes_everything_that_came_from_it_along(people: People)
 
 
 def test_an_item_ends_with_the_permission_for_its_request(people: People, spec: Any) -> None:
+    task = request(people, spec)
+    first = people.approved(sources=(Link(record_type="task", record_id=task.record_id),))
+    # A later revision that does not say again where it comes from.
+    later = people.approved(supersedes=first.record_id, revision=2, change=Change.NEW_POLICY)
+    people.trained(later, "m1")
+    assert usable(people.curator, Purpose.TRAIN)
+    people.reader.append(Revocation(**ABOUT, task_id=task.record_id, reason="asked"))
+    assert not usable(people.curator, Purpose.TRAIN)
+    assert items(people.curator)[later.record_id].ended is Change.PERMISSION_WITHDRAWN
+    assert affected_by(people.evaluator, task.record_id).models == ("m1",)
+
+
+def test_the_ledger_itself_holds_the_rules(people: People) -> None:
+    """Whoever goes around the functions of the library gets no further."""
+    own = said(author="team_lead")
+    people.reader.append(own)
+
+    def move(item: Expertise, number: int, status: Status, **about: Any) -> StatusChange:
+        told = {"by": "team_lead", "reason": "x", **about}
+        return StatusChange(
+            **ABOUT, expertise_id=item.record_id, number=number, status=status, **told
+        )
+
+    with pytest.raises(ContractError, match="wrong_step"):
+        people.lead.append(move(own, 1, Status.APPROVED))
+    people.lead.append(move(own, 1, Status.VERIFIED))
+    with pytest.raises(PolicyViolation, match="own_word"):
+        people.lead.append(move(own, 2, Status.APPROVED))
+    with pytest.raises(ConflictError, match="retry_conflict"):
+        people.lead.append(move(own, 7, Status.DISPUTED))
+    people.lead.append(move(own, 2, Status.WITHDRAWN, change=Change.WRONG))
+    with pytest.raises(ContractError, match="wrong_step"):
+        people.head.append(move(own, 3, Status.APPROVED, by="head_of_helpdesk"))
+
+    sealed = said(uses={Purpose.TEST}, author="omar")
+    people.reader.append(sealed)
+    with pytest.raises(ContractError, match="wrong_mark"):
+        people.lead.append(move(sealed, 1, Status.VERIFIED))
+    for status in (Status.VERIFIED, Status.APPROVED):
+        declare(people.lead, sealed.record_id, status, "because the answer is no")
+    for session in (people.reader, people.curator):
+        assert "the answer is no" not in repr(session.all(StatusChange))
+    fact = people.approved(form=Form.FACT, uses={Purpose.LOOK_UP})
+    snapshot = people.curator.take_snapshot([], LIBRARY)
+    for item in (own, sealed, fact):
+        with pytest.raises(PolicyViolation, match=r"not_approved|wrong_use"):
+            people.curator.append(
+                DatasetVersion(
+                    **ABOUT,
+                    snapshot_id=snapshot.record_id,
+                    split=Split.TRAIN,
+                    content=digest_of("x"),
+                    row_count=1,
+                    source_expertise_ids=(item.record_id,),
+                )
+            )
+        made = Made(
+            **ABOUT,
+            kind=MadeKind.EXAMPLE,
+            content=digest_of("x"),
+            label="x",
+            expertise_ids=(item.record_id,),
+        )
+        with pytest.raises(PolicyViolation, match=r"not_approved|wrong_use"):
+            people.curator.append(made)
+
+
+def request(people: People, spec: Any) -> Task:
     task = Task(
         **ABOUT,
         task_family=spec.task_family,
@@ -299,10 +371,17 @@ def test_an_item_ends_with_the_permission_for_its_request(people: People, spec: 
         outcome_due_at=AT.replace(day=2),
     )
     people.reader.append(task)
-    people.approved(sources=(Link(record_type="task", record_id=task.record_id),))
-    assert usable(people.curator, Purpose.TRAIN)
-    people.reader.append(Revocation(**ABOUT, task_id=task.record_id, reason="asked"))
-    assert not usable(people.curator, Purpose.TRAIN)
+    return task
+
+
+def test_a_test_and_practice_never_come_from_one_request(people: People, spec: Any) -> None:
+    task = request(people, spec)
+    fix = Correction(**ABOUT, task_id=task.record_id, author="sara", message="no")
+    people.reader.append(fix)
+    people.reader.append(said(sources=(Link(record_type="task", record_id=task.record_id),)))
+    by_way_of = Link(record_type="correction", record_id=fix.record_id)
+    with pytest.raises(PolicyViolation, match="test_and_practice"):
+        people.reader.append(said(uses={Purpose.TEST}, sources=(by_way_of,)))
 
 
 def test_items_that_contradict_themselves_are_refused() -> None:
@@ -340,6 +419,16 @@ def test_words_of_a_sealed_test_are_found_wherever_they_turn_up() -> None:
     assert leaks(exam, ["He wrote: please move my desk to the THIRD floor, on Monday"]) == (
         "case-0001",
     )
+    assert leaks(exam, ["Look at case-0001 first"]) == ("case-0001",)
+    # Short sentences count if they are there as they are, in any spelling of the letters.
+    short = (
+        case("case-0003", "Reset my password now."),
+        case("case-0004", "أعد تعيين كلمة المرور الآن من فضلك"),
+    )
+    exam = CaseSets(written_by="x", sets={"new": (*short, case("c5", "Hi."))}, unfamiliar=("new",))
+    assert leaks(exam, ["Hello! Reset my password now."]) == ("case-0003",)
+    assert leaks(exam, ["أَعِدْ تعيين كلمةِ المـــرور الآن من فضلك"]) == ("case-0004",)
+    assert not leaks(exam, ["He said hi."]) and too_short_to_check(exam) == ("c5",)
 
 
 def test_a_model_that_learned_something_wrong_is_not_released_and_one_in_use_is_reported(
@@ -347,9 +436,8 @@ def test_a_model_that_learned_something_wrong_is_not_released_and_one_in_use_is_
 ) -> None:
     desk = make()
     desk.live([701, 702])
-    item = said(task_family=desk.spec.task_family)
-    desk.session("reader").append(item)
     people = People(desk.ledger, desk.access)
+    item = people.approved(task_family=desk.spec.task_family)
     for name in ("good", "late"):
         people.trained(item, made(name).digest())
     ended = ready_made(desk, gpu, "good", skilled)

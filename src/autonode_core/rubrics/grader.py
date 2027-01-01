@@ -74,6 +74,7 @@ class RubricGrader:
         an answer can claim anything."""
         self.judge, self.rule, self.proof = judge, rule or ScoringRule(), proof
         self.actions = actions
+        self._parallel = parallel
         self._pool = ThreadPoolExecutor(parallel, thread_name_prefix="judge")
         about = [judge.name, self.rule.digest(), *([actions.version] if actions else [])]
         self.version = f"rubric.v4:{digest_of(about)[7:19]}"
@@ -101,14 +102,10 @@ class RubricGrader:
 
         return tuple(self._pool.map(lambda one: self.decide(brief, one), rubric.criteria))
 
-    def again(self, receipt: Receipt) -> CaseScore:
-        """Marks the same answer once more, without what the judge remembers of it."""
-        afresh = getattr(self.judge, "afresh", self.judge)
-        other = RubricGrader(afresh, self.rule, actions=self.actions)
-        try:
-            return other.grade(receipt)
-        finally:
-            other._pool.shutdown()
+    def afresh(self) -> "RubricGrader":
+        """The same grader with a judge that remembers nothing."""
+        judge = getattr(self.judge, "afresh", self.judge)
+        return RubricGrader(judge, self.rule, parallel=self._parallel, actions=self.actions)
 
     def decide(self, brief: Brief, criterion: Criterion) -> Finding:
         how = criterion.check

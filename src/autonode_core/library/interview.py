@@ -31,6 +31,7 @@ from autonode_core.library.shelf import LIBRARY
 
 class Ask(StrEnum):
     TEXT = "text"
+    NUMBER = "number"
     # One per line.
     LINES = "lines"
     # One per line, as name: value.
@@ -71,6 +72,11 @@ class Question:
             if answer and answer not in self.choices:
                 raise ContractError("unreadable_answer", "Please choose from the list.")
             found = answer
+        elif self.ask is Ask.NUMBER:
+            found = _value(answer.strip())
+            if isinstance(found, bool | str):
+                raise ContractError("unreadable_answer", "Please give a number, such as 250.")
+            return found
         elif self.ask is Ask.LINES:
             found = [line.strip() for line in answer.splitlines() if line.strip()]
         elif self.ask is Ask.FACTS:
@@ -119,6 +125,8 @@ class Talk(StrEnum):
     DECISION = "decision"
     SECOND_OPINION = "second_opinion"
     COMPARISON = "comparison"
+    # Only the decision on a case that is shown, to compare it with what the library says.
+    CASE = "case"
 
 
 class Setup(Contract):
@@ -293,10 +301,20 @@ def _with_changed_facts(
                 )
             )
             continue
-        after = yield Question(
-            f"What would “{name}” have to be for another decision?", help=f"It was: {now}"
-        )
-        found.append((yield from _changed(setup, name, known[name], _value(after), decision)))
+        value = known[name]
+        number = isinstance(value, int | float) and not isinstance(value, bool)
+        if number:
+            after = yield Question(
+                f"From which “{name}” on would you decide otherwise? Give the first such number.",
+                Ask.NUMBER,
+                help=f"It was: {now}",
+            )
+        else:
+            after = yield Question(
+                f"What would “{name}” have to be for another decision?", help=f"It was: {now}"
+            )
+            after = _value(after)
+        found.append((yield from _changed(setup, name, value, after, decision, number)))
     facts = tuple((name, _line(value)) for name, value in known.items())
     wanted = yield Question(decision, Ask.SUGGESTION, shown=facts)
     for suggested in wanted or []:
@@ -308,7 +326,12 @@ def _with_changed_facts(
 
 
 def _changed(
-    setup: Setup, name: str, before: JsonValue, after: JsonValue, decision: str
+    setup: Setup,
+    name: str,
+    before: JsonValue,
+    after: JsonValue,
+    decision: str,
+    boundary: bool = False,
 ) -> Generator[Question, Any, ChangedFact]:
     what = yield _decided(
         setup,
@@ -327,6 +350,7 @@ def _changed(
         after=after,
         decision=what,
         changes_the_decision=not same,
+        boundary=boundary and not same,
         reason=why,
     )
 
@@ -398,7 +422,8 @@ def about_a_decision(setup: Setup, author: str) -> Conversation:
         reason=reason,
         rejected=other,
         changed=tuple(changed),
-        known={**({"case": case} if case else {}), **known},
+        case=case,
+        known=known,
     )
     found.append(first)
     here = {"sources": _came_from(first), "known": first.known}
@@ -494,10 +519,33 @@ def comparison(setup: Setup, author: str) -> Conversation:
     )
 
 
+def one_case(setup: Setup, author: str) -> Conversation:
+    """A short one: what would you do here? Nothing says that it may have been asked before."""
+    shown = tuple((name, _line(value)) for name, value in setup.known.items())
+    decision = yield _decided(setup, "What would you do here?", shown=shown)
+    settled = yield Question("Which of these facts settle it?", Ask.SEVERAL, tuple(setup.known))
+    reason = yield Question("Why?", optional=True)
+    sure = yield _which(list(_CONFIDENCE), "How sure are you?")
+    notes = _Notes(setup, author)
+    return Gathered(
+        (
+            notes.item(
+                Form.DECISION,
+                decision,
+                evidence=tuple(settled),
+                reason=reason,
+                known=setup.known,
+                confidence=_CONFIDENCE[sure],
+            ),
+        )
+    )
+
+
 _TALKS: dict[Talk, Callable[[Setup, str], Conversation]] = {
     Talk.DECISION: about_a_decision,
     Talk.SECOND_OPINION: second_opinion,
     Talk.COMPARISON: comparison,
+    Talk.CASE: one_case,
 }
 
 

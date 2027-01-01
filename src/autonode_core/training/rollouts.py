@@ -255,14 +255,14 @@ def grouped(
 ) -> list[Group]:
     """What each task showed. Attempts at one task follow each other. The first attempt at a task
     that is not known yet is graded twice, since a grader that changes its mind teaches noise. A
-    grader that remembers its answers is asked afresh, through its method again."""
-    asked_again = getattr(grader, "again", grader.grade)
+    grader that remembers its answers offers afresh(), which does not."""
+    other: Grader = grader.afresh() if hasattr(grader, "afresh") else grader
     found = []
     for start in range(0, len(rollouts), attempts):
         same = rollouts[start : start + attempts]
         receipt, scores = same[0].receipt, [rollout.score for rollout in same]
         paid = [one for one in earned[start : start + attempts] if one is not None]
-        again = scores[0] if receipt.case_id in known else asked_again(receipt)
+        again = scores[0] if receipt.case_id in known else grade(other, receipt)
         found.append(
             Group(
                 step=step,
@@ -339,10 +339,11 @@ class RewardWatch:
         self,
         rollouts: Sequence[Rollout],
         rewards: Sequence[float],
-        groups: Sequence[Group] | None = None,
+        groups: Sequence[Group] = (),
+        chosen: bool = True,
     ) -> dict[str, float]:
-        """groups, all so far, are needed if tasks are chosen by difficulty. Results then fall
-        because the tasks get harder, so each task is compared only with itself or its kind."""
+        """groups are all so far. chosen says that tasks are picked by difficulty. Results then
+        fall because the tasks get harder, so each is compared only with itself or its kind."""
         count = len(rollouts)
         by_case: dict[str, set[float]] = {}
         for rollout, reward in zip(rollouts, rewards, strict=True):
@@ -359,11 +360,11 @@ class RewardWatch:
             "doubt": sum(r.score.doubt for r in rollouts) / count,
         }
         self.history.append(latest)
-        if groups is None:
-            self._check()
-        else:
+        if groups and chosen:
             self._check_alike(groups)
-            self._check_kinds(groups)
+        else:
+            self._check()
+        self._check_kinds(groups)
         return latest
 
     def _check(self) -> None:

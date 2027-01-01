@@ -20,8 +20,9 @@ from autonode_core.errors import AutoNodeError, ContractError
 from autonode_core.library.interview import Ask, Question, Talk, written
 from autonode_core.library.interviews import Interviews, open_questions, settle
 from autonode_core.library.people import People, Person
-from autonode_core.library.shelf import Item, declare, items
+from autonode_core.library.shelf import declare, items
 from autonode_core.store import Session
+from autonode_core.store.standing import Item
 
 MAXIMUM_BODY = 1024 * 1024
 # After this long without a click, a person signs in again.
@@ -234,6 +235,7 @@ class _Handler(BaseHTTPRequestHandler):
             Talk.DECISION: "A decision",
             Talk.SECOND_OPINION: "A second opinion",
             Talk.COMPARISON: "Compare two answers",
+            Talk.CASE: "Decide a case",
         }
         if found := talks.open_talks(who):
             parts.append("<h2>Waiting for you</h2><ul>")
@@ -399,6 +401,7 @@ def _card(one: Expertise, more: str = "") -> str:
         ("What settled it", "\n".join(one.evidence)),
         ("If the facts were different", changed),
         ("Except", "\n".join(one.exceptions)),
+        ("The case", one.case),
         ("What was known", "\n".join(f"{k}: {written(v)}" for k, v in one.known.items())),
         ("Rests on", " ".join([one.basis.replace("_", " "), one.policy_version or ""]).strip()),
         ("Who may decide", one.authority),

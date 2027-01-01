@@ -3,10 +3,19 @@
 from collections.abc import Set
 from dataclasses import dataclass
 
-from autonode_core.contracts.records import DatasetVersion, Evaluation, Release, Trial
+from autonode_core.contracts.expertise import Expertise
+from autonode_core.contracts.records import (
+    Correction,
+    DatasetVersion,
+    Evaluation,
+    Event,
+    Release,
+    Trial,
+)
 from autonode_core.errors import PolicyViolation
 from autonode_core.policy.access import Role
 from autonode_core.store.ledger import Session
+from autonode_core.store.standing import derived
 
 
 def learned_from(session: Session, model: str) -> frozenset[str]:
@@ -37,8 +46,10 @@ class Affected:
 
 
 def affected_by(session: Session, task_id: str) -> Affected:
-    """Everything built on a task."""
-    return built_on(session, {task_id})
+    """Everything built on a task, also by way of what an expert said about it."""
+    sources = {task_id, *(one.record_id for one in session.all(Correction, task_id))}
+    sources |= {one.record_id for one in session.all(Event, task_id)}
+    return built_on(session, derived(session.all(Expertise), sources))
 
 
 def built_on(session: Session, sources: Set[str]) -> Affected:

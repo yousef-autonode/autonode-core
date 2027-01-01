@@ -87,6 +87,8 @@ class ChangedFact(Contract):
     decision: str = Field(min_length=1)
     # Whether the expert would decide otherwise than before.
     changes_the_decision: bool
+    # A number from which on the decision is another, seen from the case itself.
+    boundary: bool = False
     reason: str = ""
 
 
@@ -122,6 +124,8 @@ class Expertise(Record):
     changed: tuple[ChangedFact, ...] = ()
     # Who may decide this.
     authority: str = ""
+    # What the case was about, in the expert's words.
+    case: str = ""
     # The facts as they were known when it was decided.
     known: Facts = Field(default_factory=dict)
     uses: Annotated[frozenset[Purpose], SORTED] = frozenset()
@@ -157,6 +161,7 @@ class Expertise(Record):
             "expertise.reason": self.reason,
             "expertise.exceptions": list(self.exceptions),
             "expertise.changed": [one.model_dump(mode="json") for one in self.changed],
+            "expertise.case": self.case,
             "expertise.known": self.known,
         }
         return {name: value for name, value in told.items() if value}
@@ -198,6 +203,8 @@ class StatusChange(Record):
     by: Identifier
     reason: str = Field(min_length=1)
     change: Change | None = None
+    # The reason can give a test away, so it is as closed as the item.
+    about_test: bool = False
 
     @model_validator(mode="after")
     def _can_be_said(self) -> Self:

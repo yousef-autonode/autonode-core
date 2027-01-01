@@ -168,7 +168,7 @@ def reinforce(
         note_marks(output / "marks.jsonl", now, rollouts, rewards, job.attempts)
         practice.add(grouped(grader, rollouts, earned, job.attempts, now, practice.checked()))
         save_groups(groups, practice.groups)
-        latest = watch.add(rollouts, rewards, practice.groups if job.choice else None)
+        latest = watch.add(rollouts, rewards, practice.groups, job.choice is not None)
         write_whole(notes, json.dumps(watch.history))
         print(f"step {now}", {k: round(v, 3) for k, v in latest.items()}, flush=True)
         # An attempt over the limit is cut, and what was cut simply does not train.

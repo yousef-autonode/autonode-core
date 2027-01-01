@@ -51,7 +51,7 @@ SAID: dict[str, Any] = {
     "Which of these facts": ["age of laptop"],
     "Why was that": "Laptops last four years.",
     "If “age of laptop”": "No",
-    "What would “age of laptop”": "5",
+    "From which “age of laptop”": "5",
     "Suppose “age of laptop”": "order one",
     "Is that another decision": "Yes",
     "Why?": "It is due.",
