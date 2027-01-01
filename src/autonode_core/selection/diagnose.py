@@ -78,6 +78,8 @@ def diagnose(
     unexplained = causes.count(frozenset())
     ours = [f for f, c in zip(failures, causes, strict=True) if c == {Cause.MODEL_BEHAVIOUR}]
     doubtful = sum(bool(OUTSIDE & {*one.suspects, *one.together}) for one in retried)
+    # Nothing helped, and not even a stronger model could do it. It may be impossible as it stands.
+    lost = sum(not one.explained and one.beyond_a_stronger_model for one in retried)
     outside = len(failures) - len(ours) - unexplained
     tried = [f for f in ours if f.repaired is not None]
     repaired = sum(bool(f.repaired) for f in tried)
@@ -92,7 +94,15 @@ def diagnose(
     elif doubtful > policy.maximum_outside_share * len(retried):
         # A tool that is wrong in the simulator too, or a grader that somebody else disagrees with.
         step = NextStep.FIX_OUTSIDE
-        reason = f"retries point to the tools or the grader in {doubtful} of {len(retried)}"
+        reason = (
+            f"in {doubtful} of {len(retried)} retries the tools seem wrong, or two markers disagree"
+        )
+    elif lost > policy.maximum_outside_share * len(retried):
+        step = NextStep.INVESTIGATE
+        reason = (
+            f"nothing explains {lost} of {len(retried)} failures and a stronger model fails them"
+            " too, so a person should look"
+        )
     elif not tried:
         step, reason = NextStep.INVESTIGATE, "no simple repair has been tried yet"
     elif repaired >= policy.enough_repaired * len(tried):

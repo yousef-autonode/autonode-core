@@ -1,7 +1,7 @@
 """Turning stored tasks into separate, reproducible datasets."""
 
 from collections import Counter, defaultdict
-from collections.abc import Callable, Hashable, Mapping, Sequence
+from collections.abc import Callable, Collection, Hashable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -98,6 +98,10 @@ def _duplicate_key(task: Record, duplicate_on: Sequence[str]) -> str:
     return "~same:" + digest_of([near_key(fields.get(f"input.{name}")) for name in duplicate_on])
 
 
+# By task, the kind ("task" or "expertise") and name of everything else it was made from.
+Behind = Mapping[str, Collection[tuple[str, str]]]
+
+
 def build_datasets(
     session: Session,
     store: RowStore,
@@ -108,6 +112,7 @@ def build_datasets(
     provenance: Provenance,
     screen: Callable[[Mapping[str, Trajectory]], Mapping[str, str]] = lambda _: {},
     origins: Mapping[str, str] | None = None,
+    behind: Behind | None = None,
 ) -> Built:
     """Exclude doubtful tasks, assign whole families to splits, then write one dataset per split.
 
@@ -115,9 +120,10 @@ def build_datasets(
     duplicate_on names the inputs that make two tasks the same request.
     screen says why any of the otherwise usable tasks are doubtful, as screening.screen does.
     origins names the live task that a task repeats, such as with a correction. The dataset then
-    depends on both, so withdrawing the live task finds it.
+    depends on both, so withdrawing the live task finds it. behind names, by task, other live tasks
+    and library items that it owes something to.
     """
-    origins = origins or {}
+    origins, behind = origins or {}, behind or {}
     excluded: dict[str, str] = {}
     kept: dict[str, Trajectory] = {}
     for task_id in task_ids:
@@ -174,6 +180,7 @@ def build_datasets(
     datasets = {}
     for split, chosen in rows.items():
         chosen.sort(key=lambda row: row.row_id)
+        owed = [one for row in chosen for one in behind.get(row.task_id, ())]
         dataset = DatasetVersion(
             scope_id=session.policy.scope_id,
             provenance=provenance,
@@ -181,9 +188,17 @@ def build_datasets(
             split=split,
             content=store.put(chosen),
             row_count=len(chosen),
-            source_task_ids=(
-                *(row.task_id for row in chosen),
-                *(origins[row.task_id] for row in chosen if row.task_id in origins),
+            source_task_ids=tuple(
+                dict.fromkeys(
+                    (
+                        *(row.task_id for row in chosen),
+                        *(origins[row.task_id] for row in chosen if row.task_id in origins),
+                        *(name for kind, name in owed if kind == "task"),
+                    )
+                )
+            ),
+            source_expertise_ids=tuple(
+                sorted({name for kind, name in owed if kind == "expertise"})
             ),
             excluded_count=len(excluded),
             links=tuple(sorted(set().union(*(ties[row.family] for row in chosen)))),

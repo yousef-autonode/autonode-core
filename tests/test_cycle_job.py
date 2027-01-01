@@ -9,12 +9,13 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from laptop import ALSO_MADE_UP, BASE, MADE_UP, Laptop, careless, made, skilled
+from laptop import ALSO_MADE_UP, BASE, MADE_UP, NOT_HERE, Laptop, careless, made, skilled
 from test_models import ScriptedModel
 from test_progress import shared as shared_fixture
 
 from autonode_core.continual import Always, JobFailed, Permit, Stopped
 from autonode_core.loop import UNTRAINED, Asked, Questions
+from autonode_core.loop.steps import RECIPES
 from autonode_core.models import Decoding, Generation
 from autonode_testbench.helpdesk import generate_cases
 from autonode_testbench.workplace import write_exam
@@ -109,14 +110,9 @@ def test_the_whole_job_from_the_first_failure_to_the_stop(job: Any, rented: Rent
     assert max(report["jobs"].values()) == 1
     [path] = output.glob("decision-helpdesk-*.json")
     decision = json.loads(path.read_text())
-    assert {trial["recipe"] for trial in decision["trials"]} == {
-        "supervised",
-        "teacher",
-        "corrections",
-        "practice",
-        "supervised_then_practice",
-    }
-    assert not decision["excluded"]
+    assert set(decision["excluded"]) == NOT_HERE
+    tried = {trial["recipe"] for trial in decision["trials"]}
+    assert tried == {recipe.name for recipe in RECIPES} - NOT_HERE
     # Anyone can download what is in output/, so no sealed test may be there.
     exams = job.ROOT / "exams"
     job.fetch_exams(exams)
@@ -177,7 +173,7 @@ def test_the_sealed_tests_come_from_a_place_of_their_own(
 def test_there_is_enough_compute_for_every_method_and_a_repeat(job: Any, rented: Rented) -> None:
     rules = job.Test(small=False).plan.trials
     assert rules.efforts == (1,) and rules.close == 0.01
-    assert rules.total_compute >= 7 * rules.most_per_recipe
+    assert rules.total_compute >= (len(RECIPES) + 2) * rules.most_per_recipe
 
 
 def test_nothing_is_begun_that_cannot_end_in_time(job: Any) -> None:

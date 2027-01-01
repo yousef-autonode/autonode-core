@@ -19,13 +19,16 @@ from autonode_core.training import (
     Demonstration,
     Lesson,
     LocalWorker,
+    PreferenceJob,
     ReinforcementJob,
     TokenDistillationJob,
     TrainingJob,
     decisions,
     distill_tokens,
     encode_all,
+    explained,
     export,
+    prefer,
     reinforce,
     renderer,
     teach,
@@ -204,7 +207,7 @@ def test_every_method_trains_through_the_same_door(  # type: ignore[no-untyped-d
     pytest.importorskip("trl")
     from autonode_core.models.local import LocalEngine
     from autonode_testbench import tiny
-    from autonode_testbench.practice import notes_for
+    from autonode_testbench.practice import notes_for, worked_by_expert
 
     cases = generate_cases(1, 2)
     demos = make_demonstrations(ledger, policy, tmp_path / "rows", 0, cases=cases).demonstrations
@@ -213,7 +216,23 @@ def test_every_method_trains_through_the_same_door(  # type: ignore[no-untyped-d
     manifest = getattr(tiny, which)(tmp_path / "base", texts)
     start = manifest, tmp_path / "base"
     work = HELPDESK.spec(), HELPDESK.simulator(), HELPDESK.reward()
+    spec, right = HELPDESK.spec(), worked_by_expert(HELPDESK, cases)
+    mistakes = [
+        explained(
+            spec,
+            one.case.inputs,
+            ((), "No."),
+            (one.answer.steps, one.answer.final_message),
+            "Look first.",
+            lambda tool: not tool.startswith("look"),
+        )
+        for one in right
+    ]
+    assert all(mistakes)
     lessons = {
+        Method.EXPLAINED_CORRECTION: Lesson([one for one in mistakes if one]),
+        Method.PREFERENCE: Lesson(demos, reads=["look_up_request", "look_up_record"]),
+        Method.TOKEN_DISTILLATION: Lesson(demos),
         Method.SFT: Lesson(demos),
         Method.DISTILLATION: Lesson(demos),
         Method.SELF_DISTILLATION: Lesson(demos, notes),
@@ -221,6 +240,9 @@ def test_every_method_trains_through_the_same_door(  # type: ignore[no-untyped-d
     }
     few: dict[Method, dict[str, Any]] = {Method.SELF_DISTILLATION: {"max_reply_tokens": 12}}
     few[Method.SFT] = few[Method.DISTILLATION] = {}
+    few[Method.EXPLAINED_CORRECTION] = {}
+    few[Method.PREFERENCE] = {"max_reply_tokens": 12, "samples": 2}
+    few[Method.TOKEN_DISTILLATION] = {"max_reply_tokens": 12, "teacher": manifest.digest()}
     few[Method.REINFORCEMENT] = {
         "steps": 2,
         "attempts": 2,
@@ -234,11 +256,18 @@ def test_every_method_trains_through_the_same_door(  # type: ignore[no-untyped-d
         job = JOBS[method](base=manifest.digest(), dataset_id="local", **settings)
         # Exactly what a worker elsewhere would get.
         sent = Lesson.from_json(json.loads(json.dumps(lesson.to_json())))
-        metrics, new = teach(method, job, sent, start, work, tmp_path / method)
+        metrics, new = teach(method, job, sent, start, work, tmp_path / method, teacher=start)
+        if method is Method.PREFERENCE:
+            # Random weights never choose anything that could be carried out.
+            assert metrics["nothing_to_learn"] and new == manifest
+            continue
         assert metrics["steps"] > 0 and metrics["seconds"] > 0
         assert new.derived_from == manifest.digest()
         # Attempts by random weights all fail alike, so there practice has nothing to learn from.
-        assert new.files != manifest.files or method is Method.REINFORCEMENT
+        assert new.files != manifest.files or method in (
+            Method.REINFORCEMENT,
+            Method.TOKEN_DISTILLATION,  # from itself
+        )
         engine = LocalEngine(tmp_path / method / "model", new)
         assert engine.generate([{"role": "user", "content": "x"}], [], Decoding(max_tokens=2))
         with pytest.raises(ContractError, match="empty_lesson"):
@@ -251,6 +280,45 @@ def test_every_method_trains_through_the_same_door(  # type: ignore[no-untyped-d
         Method.DISTILLATION, job, Lesson(demos), (then, trained / "model"), work, tmp_path / "two"
     )
     assert last.derived_from == then.digest()
+
+
+def test_preference_moves_a_model_toward_the_expert(  # type: ignore[no-untyped-def]
+    ledger, policy, tmp_path: Path
+) -> None:
+    pytest.importorskip("trl")
+    from transformers import AutoTokenizer
+
+    from autonode_testbench.tiny import make_tiny_model
+
+    cases = generate_cases(1, 1)
+    demos = make_demonstrations(ledger, policy, tmp_path / "rows", 0, cases=cases).demonstrations
+    manifest = make_tiny_model(tmp_path / "base", [json.dumps(vars(d)) for d in demos])
+    tokenizer = AutoTokenizer.from_pretrained(tmp_path / "base")
+    said = tokenizer.encode("I did nothing." + tokenizer.eos_token, add_special_tokens=False)
+
+    class Idle:
+        def sample(self, step: int, prompts: Any, seed: int) -> Any:
+            return [(said, [0.0] * len(said)) for _ in prompts]
+
+    job = PreferenceJob(
+        base=manifest.digest(),
+        dataset_id="local",
+        epochs=8,
+        batch_size=1,
+        learning_rate=5e-3,
+        warmup_steps=0,
+        beta=0.5,
+    )
+    about = demos, HELPDESK.spec(), ["look_up_request", "look_up_record"], tmp_path / "new"
+    found = prefer(job, manifest, tmp_path / "base", *about, worker=Idle())  # type: ignore[arg-type]
+    assert found is not None
+    steps = sum(bool(m.get("tool_calls")) for demo in demos for m in demo.messages)
+    # The closing words of both mean the same, so they are no pair.
+    assert found["pairs"] == steps and found["points"] == steps + len(demos)
+    losses = list(found["losses"].values())
+    print(losses, found["right_first"])
+    assert sum(losses[-steps:]) < sum(losses[:steps])
+    assert list(found["right_first"].values())[-1] == 1
 
 
 def test_a_small_model_practises_for_the_points_of_a_rubric(tmp_path: Path) -> None:

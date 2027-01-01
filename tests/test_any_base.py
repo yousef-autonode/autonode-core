@@ -27,9 +27,17 @@ Base = tuple[ModelManifest, Path]
 # What a model of this size needs. A real one comes with most of it.
 SETTINGS: dict[Method, dict[str, Any]] = {
     method: {"epochs": 6, "learning_rate": 3e-3, "lora_rank": 32, "lora_alpha": 64}
-    for method in (Method.SFT, Method.DISTILLATION, Method.SELF_DISTILLATION)
+    for method in (
+        Method.SFT,
+        Method.DISTILLATION,
+        Method.SELF_DISTILLATION,
+        Method.EXPLAINED_CORRECTION,
+        Method.TOKEN_DISTILLATION,
+    )
 }
 SETTINGS[Method.SELF_DISTILLATION] |= {"max_reply_tokens": 40}
+SETTINGS[Method.TOKEN_DISTILLATION] |= {"max_reply_tokens": 40, "warmup_steps": 0}
+SETTINGS[Method.PREFERENCE] = {"epochs": 2, "max_reply_tokens": 40, "learning_rate": 5e-4}
 SETTINGS[Method.REINFORCEMENT] = {
     "attempts": 8,
     "cases_per_step": 2,
@@ -56,7 +64,7 @@ def desk_with(place: Path, access: AccessPolicy, base: Base, teacher: Base) -> D
         }
     )
     about = plan(
-        TrialPolicy(efforts=(1,), compute_per_trial=1200, total_compute=12_000),
+        TrialPolicy(efforts=(1,), compute_per_trial=1200, total_compute=16_000),
         settings=SETTINGS,
         practice=120,
         qualify=20,

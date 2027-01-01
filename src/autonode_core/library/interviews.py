@@ -351,11 +351,12 @@ class Interviews:
 
 
 def same_case(one: Mapping[str, JsonValue], other: Mapping[str, JsonValue]) -> bool:
-    """Whether one of them only says more about the case than the other."""
+    """Whether one of them only says a little more about the case than the other. An item about a
+    single fact is about many cases."""
     fewer, more = sorted(
         ({n: written(v).casefold() for n, v in k.items()} for k in (one, other)), key=len
     )
-    return bool(fewer) and fewer.items() <= more.items()
+    return 2 * len(fewer) > len(more) and fewer.items() <= more.items()
 
 
 def open_questions(session: Session) -> list[tuple[Item, list[Item]]]:

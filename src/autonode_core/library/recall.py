@@ -104,7 +104,7 @@ def _outdated(records: Sequence[Expertise]) -> set[str]:
 
 def _carried_over(claim: Expertise, known: Known) -> str | None:
     """What this item says about another case. Nothing if more than one thing is different."""
-    moved = []
+    moved, inside, turned = list[str](), False, False
     told = _told(claim)
     for name in claim.known.keys() | known.keys():
         before, now = claim.known.get(name), known.get(name)
@@ -112,13 +112,17 @@ def _carried_over(claim: Expertise, known: Known) -> str | None:
             continue
         changes = told.get(name, [])
         if any(_within(one, now) for one in changes):
-            continue
-        if changes and all(not one.changes_the_decision for one in changes):
+            inside = True
+        elif changes and all(not one.changes_the_decision for one in changes):
             moved.append(claim.statement)
         elif hit := [one for one in changes if one.changes_the_decision and _reached(one, now)]:
             moved.append(hit[0].decision)
+            turned = True
         else:
             return None
+    if turned and inside:
+        # The limit was given for the earlier decision. For the new one it may lie elsewhere.
+        return None
     return None if len(moved) > 1 else moved[0] if moved else claim.statement
 
 

@@ -72,6 +72,27 @@ def _typed(value: str, kind: str) -> Any:
 TOOL_FORMATS: Mapping[str, Reader] = {"qwen3_coder": _read_xml, "hermes": _read_json}
 
 
+def vllm_reads(tool_format: str, tokenizer: Any) -> Reader | None:
+    """vLLM's own parser of that name. None if vLLM is not installed or has no such parser."""
+    try:
+        from vllm.entrypoints.openai.chat_completion.protocol import ChatCompletionRequest
+        from vllm.tool_parsers import ToolParserManager
+    except ImportError:
+        return None
+    try:
+        parser = ToolParserManager.get_tool_parser(tool_format)
+    except KeyError:
+        return None
+
+    def read(text: str, tools: list[dict[str, Any]]) -> tuple[str, Calls]:
+        asked = ChatCompletionRequest(model="", messages=[], tools=tools)
+        found = parser(tokenizer, asked.tools).extract_tool_calls(text, request=asked)
+        calls = tuple((c.function.name, c.function.arguments) for c in found.tool_calls)
+        return found.content or "", calls
+
+    return read
+
+
 def reader(tool_format: str) -> Reader:
     if tool_format not in TOOL_FORMATS:
         known = ", ".join(TOOL_FORMATS)
@@ -165,8 +186,8 @@ def _first_call(tokenizer: Any, end: str) -> str:
     return reply[len(prompt) : reply.rindex(end)]
 
 
-def _reads(tool_format: str, text: str) -> bool:
-    _, calls = TOOL_FORMATS[tool_format](text, _TOOLS)
+def _reads(read: Reader, text: str) -> bool:
+    _, calls = read(text, _TOOLS)
     return [(name, json.loads(given)) for name, given in calls] == [(_TOOL, _ARGUMENTS)]
 
 
@@ -184,11 +205,22 @@ def unfit(folder: Path, manifest: ModelManifest) -> list[str]:
         # Templates raise errors of their own, such as for a role they do not know.
         return [f"the template refuses a conversation with tools: {problem}"[:300]]
     found = []
-    if manifest.tool_format in TOOL_FORMATS and not _reads(manifest.tool_format, call):
+    read = TOOL_FORMATS.get(manifest.tool_format) or vllm_reads(manifest.tool_format, tokenizer)
+    if read is None:
+        # Served with the wrong parser, every call would be lost without a word.
+        found.append(f"nothing here can check the tool format {manifest.tool_format}")
+    elif not _reads(read, call):
         found.append(f"{manifest.tool_format} does not read its tool calls, such as {call!r}")
     whole = _render(tokenizer, messages, _TOOLS, False)
-    for what, text in (("instructions", _TASK), ("tools", _TOOL), ("tool results", _RESULT)):
-        if text not in whole:
+    beside = [*messages[:2], call_message("call_1", _TOOL, _ARGUMENTS, _MARK)]
+    with_text = _render(tokenizer, beside, _TOOLS, False)
+    for what, text, shown in (
+        ("instructions", _TASK, whole),
+        ("tools", _TOOL, whole),
+        ("tool results", _RESULT, whole),
+        ("text beside a tool call", _MARK, with_text),
+    ):
+        if text not in shown:
             found.append(f"the template leaves out the {what}")
     asked = [_render(tokenizer, messages[:count], _TOOLS, True) for count in (2, 4)]
     if not all(whole.startswith(prompt) for prompt in asked):
@@ -216,7 +248,7 @@ def describe(folder: Path, source: str, revision: str, license: str) -> ModelMan
         raise ContractError("unfit_base", "its files name no precision")
     tokenizer = AutoTokenizer.from_pretrained(folder)
     call = _first_call(tokenizer, end_of_turn(tokenizer, stops))
-    formats = [name for name in TOOL_FORMATS if _reads(name, call)]
+    formats = [name for name, read in TOOL_FORMATS.items() if _reads(read, call)]
     if not formats:
         raise ContractError("unknown_tool_format", f"it writes tool calls as {call!r}")
     return ModelManifest(

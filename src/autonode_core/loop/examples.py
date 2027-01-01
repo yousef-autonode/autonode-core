@@ -1,14 +1,14 @@
 """Makes training examples by sending worked cases through the whole data path."""
 
 from collections import Counter
-from collections.abc import Hashable, Iterable, Mapping
+from collections.abc import Collection, Hashable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from autonode_core.capture import Recorder
 from autonode_core.contracts import DatasetVersion, Outcome, Provenance, Split, Task
-from autonode_core.data import RowStore, SplitPlan, build_datasets
+from autonode_core.data import Behind, RowStore, SplitPlan, build_datasets
 from autonode_core.environments import AttemptResult, Case, Receipt, Simulator, reproduce
 from autonode_core.errors import ContractError
 from autonode_core.evaluation import CaseScore, Grader, grade_all
@@ -39,11 +39,13 @@ def record_examples(
     provenance: Provenance,
     tag: str = "",
     origins: Mapping[str, str] | None = None,
+    behind: Behind | None = None,
 ) -> Examples:
     """Take every attempt again, and keep the right ones.
 
     A wrong or altered attempt is caught here, whoever made it. tag tells apart several rounds in
-    one ledger. origins names, by case, the live task it was first seen as.
+    one ledger. origins names, by case, the live task it was first seen as, and
+    behind everything else it owes something to.
     """
     roles = {
         identity.role.value: ledger.session(policy, identity) for identity in policy.identities
@@ -53,6 +55,7 @@ def record_examples(
     now = datetime.now(UTC)
     links: dict[str, set[Hashable]] = {}
     repeats: dict[str, str] = {}
+    owed: dict[str, Collection[tuple[str, str]]] = {}
     rejected: Counter[str] = Counter()
     for case, receipt in attempts:
         task = Task(
@@ -87,14 +90,15 @@ def record_examples(
             links[task.record_id] = {case.family}
             if origins and case.case_id in origins:
                 repeats[task.record_id] = origins[case.case_id]
+            if behind and case.case_id in behind:
+                owed[task.record_id] = behind[case.case_id]
     if not links:
         raise ContractError("no_demonstrations", f"every attempt was rejected: {dict(rejected)}")
 
     store = RowStore(rows)
     plan = SplitPlan(salt="practice-1", shares={Split.TRAIN: 1.0})
-    built = build_datasets(
-        curator, store, list(links), links, duplicate_on, plan, provenance, origins=repeats
-    )
+    about = list(links), links, duplicate_on, plan, provenance
+    built = build_datasets(curator, store, *about, origins=repeats, behind=owed)
     rejected += built.exclusion_counts
     dataset = built.datasets[Split.TRAIN]
     loaded = store.load(trainer, dataset.record_id)

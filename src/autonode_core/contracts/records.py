@@ -298,6 +298,9 @@ class Method(StrEnum):
     DISTILLATION = "distillation"
     SELF_DISTILLATION = "self_distillation"
     REINFORCEMENT = "reinforcement"
+    EXPLAINED_CORRECTION = "explained_correction"
+    PREFERENCE = "preference"
+    TOKEN_DISTILLATION = "token_distillation"
 
 
 class TrialStatus(StrEnum):

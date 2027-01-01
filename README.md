@@ -52,7 +52,7 @@ autonode dry-run valid/*.json --policy access_policy.json --identity capture --s
 | `library/` | Asks experts about their decisions and keeps what they know: who said it, whether it holds, what depends on it |
 | `rubrics/` | Marks written answers with points, and checks an AI judge against people's marks |
 | `models/` | Pins a model's exact files, talks to a chat server, runs a model on many cases |
-| `training/` | Four methods: supervised, distillation, self-distillation, reinforcement learning |
+| `training/` | Supervised training, learning from a teacher (whole answers or word by word), self-distillation, reinforcement learning, explained corrections and expert preference |
 | `selection/` | Explains failures, tries every permitted method and picks one, or keeps the model |
 | `continual/` | Decides when to train again and runs the cycle, with a journal that survives crashes |
 | `loop/` | Joins all of this at one customer: learns from corrections, routes live work, runs as a service |

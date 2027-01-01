@@ -194,13 +194,13 @@ On five tiny models (`tests/practice_trial.py`), 256 attempts raised the harder 
 
 Nothing in Core is written for one model. What differs is found in the model's own files (`models/template.py`).
 
-- `autonode base folder --source ... --revision ... --license ...` checks a downloaded model and prints its manifest: the stop tokens, the precision, and how it writes tool calls. Two ways are read without vLLM, `qwen3_coder` and `hermes`. Where vLLM runs, any other name of a tool parser works.
+- `autonode base folder --source ... --revision ... --license ...` checks a downloaded model and prints its manifest: the stop tokens, the precision, and how it writes tool calls. Two ways are read without vLLM, `qwen3_coder` and `hermes`. Where vLLM runs, any other name of a tool parser works, and is checked with that parser.
 - The token that ends a turn is taken from the chat template, because the tokenizer's own end token only ends a whole text in some models.
 - Adapters go on every linear layer in the model's blocks, whatever it calls them.
-- `unfit` names what would go wrong quietly, and training refuses such a model: no stop token ends a turn, tool calls cannot be read back, the template leaves out the tools or their results, or it shows earlier turns in another way than the model wrote them. Some templates do the last, such as those of Qwen 3 and Hermes 3. Such a model first needs a template that does not.
+- `unfit` names what would go wrong quietly, and training refuses such a model: no stop token ends a turn, tool calls cannot be read back or nothing here can check that, the template drops the text beside a call, the template leaves out the tools or their results, or it shows earlier turns in another way than the model wrote them. Some templates do the last, such as those of Qwen 3 and Hermes 3. Such a model first needs a template that does not.
 - `loop.Here` runs every job of the loop in one process, for a small model on an ordinary computer.
 
-`tests/test_any_base.py` runs the whole loop with real training on a tiny model that shares no architecture, layer names, template, special words, tool format or end token with the first one: it notices a problem, tries all five ways to train, tests and releases. The files of Qwen 3.5 and Granite 4.2 also pass `unfit`. No second base has been through the loop on a GPU.
+`tests/test_any_base.py` runs the whole loop with real training on a tiny model that shares no architecture, layer names, template, special words, tool format or end token with the first one: it notices a problem, tries every way to train, tests and releases. The files of Qwen 3.5 and Granite 4.2 also pass `unfit`. No second base has been through the loop on a GPU.
 
 ## The guard
 
@@ -208,12 +208,14 @@ A model proposes, and written rules decide (`autonode_core/guard`). A workflow w
 
 - `Permissions` has one rule for every tool: its effect (read, reversible, irreversible), the arguments that name the record, and the situations in which it may be used. A situation compares the caller, the arguments and the record, which the guard reads from the system itself. Somebody other than the writer has to approve the rules. What no rule allows is stopped.
 - The caller comes from the customer's login. The text of a message never counts, and a call from nobody known is stopped.
-- What cannot be undone waits for a person, and so does a call about which the records say too little. An approval is good for one exact call, one caller and one version of the rules, for a day. Nobody approves their own request.
-- Each irreversible call is carried out once per request. After a call without an answer the guard looks at the record: only if it is as it was before may the call be made again. What was started is written down first, so this also holds after a crash.
+- What cannot be undone waits for a person, and so does a call about which the records say too little. The approver sees the record and what was already done for the request. An approval is good for one exact call, one caller, one version of the rules and that record as it was, for a day. It is used up by the call. Nobody approves their own request.
+- Each irreversible change is carried out once per request. Its rule names the arguments that make two calls the same change (`same`), so other capitals, 100.0 for 100 or another note change nothing.
+- After a call without an answer the guard looks at the record. Only a record that is exactly as it was, after the time that the system may take (`settle_seconds`), allows another try. "Already done" is only said if this very change shows. In all other cases nobody knows, and a person has to find out (`Gate.settle`, or `/unsettled` of the service). The same holds if the rule says that the record does not show such a change (`shown`), or if an earlier one left no trace.
+- What was started is written down first, so all this also holds after a crash.
 - An attempt to break a rule counts as a serious error although nothing happened, and costs the full penalty in training. `CaseScore.stopped` and `carried_out` tell the two apart.
-- If a stopped call would have brought the records closer to the right end, the rules are wrong. Such cases are counted as `hindered`, are no serious error, and teach nothing.
+- If a stopped call would have brought the records closer to the right end, the rules are wrong. Such cases are counted as `hindered`, are no serious error, and teach nothing. Where a case says what an expert did (`Case.expert_calls`, filled in for all worked requests), stopping any of that counts too, also a look-up or a step on the way. A cycle does not start if the rules stop what experts do in more than 5% of their answers.
 - A `StepCheck` says what has to be looked at before something is done, about which record, and whether again after a timeout. It is checked from the recorded calls. Without it, even a right result earns at most half the reward, and a wrong one earns no more than before.
-- `GuardServer` is the gate as a service. The systems must accept changes from it only, which Core cannot enforce, and request numbers must come from whatever hands out the work.
+- `GuardServer` is the gate as a service. The systems must accept changes from it only, which Core cannot enforce, and its `works_on` function has to check that the agent was given the request it names.
 - One file of memory belongs to one running guard. Several at once need a shared store.
 
 The guard does not know what a sender really meant. A change that the rules allow can still be wrong, and only tests, approvers and rollback catch that.
@@ -225,11 +227,25 @@ Before any training is planned, some failures are tried again with one thing cha
 - Each change gets eight attempts with sampling on, beside eight without any change. A change is suspected only if its successes are too many for chance (Fisher's exact test, 5% over all changes of a case together).
 - A failure keeps every cause that was shown, with the numbers. If no single change helps, all are made together and then taken away one by one, which finds two things that are missing at once.
 - A case that succeeds as often as not when nothing is changed is called unsteady, and no cause is looked for. What nothing explains stays unexplained.
-- If the retries point to the tools or the grader in too many cases, the cycle stops for a person instead of training. All other causes are reported and decide nothing by themselves.
+- If the retries point to the tools, or two markers disagree, in too many cases, the cycle stops for a person instead of training. So it does if nothing explains them and the stronger model fails as well. All other causes are reported and decide nothing by themselves.
 - A workflow can supply `calculation`, `checked` tools and a `second_marker`. What it does not supply is not tried. The stronger model is asked only if it may see the work.
 - Every result is in `<deployment>-diagnosis.json`. `Plan.causes` sets how many failures are looked into, or none.
 
 Eight attempts find only strong causes: a change has to turn hardly ever into nearly always. `tests/test_causes.py` plants one fault at a time, and two at once, in a scripted model with noise.
+
+## Learning from expertise
+
+What an expert says beside the right answer is used in five ways. Each is a recipe of its own in every cycle (`loop/steps.py`), or a stage of a longer one. None is the standard: the long sequence has to beat the short ones.
+
+- **Explained corrections** (`training/explain.py`). The model sees its own wrong step, that it was stopped, and learns to write the reason and the right step. The wrong step is never learned. The mistakes come from the model as it is at that stage, and from live work. The reason is the expert's note or that of a library item about the same request. `Recipe.critique` can have the teacher write it instead, or nobody, to compare the three.
+- **Expert preference** (`training/prefer.py`). At every step of an expert's work the model is asked four times what it would do. Its most frequent other choice is weighed against the expert's step. Choices that mean the same, could not be carried out or only look something up are left out, and so are requests with several right ways. It follows supervised training.
+- **Harder requests.** `Workflow.harder` makes harder versions of a request by the workflow's own rules. Core takes the requests that the model is least sure of, and keeps a version only if its answer satisfies both judges, the guard lets it, no test holds it, it is new, and the model does not always get it right. They are practised beside the ordinary ones.
+- **Word by word** from a stronger model that shares the vocabulary.
+- **Look-up memory** (`loop/memory.py`). `Plan.memory` shows every model the most similar corrected requests and library items, from the moment a correction arrives. Live work and tests see the same. It is off unless people turn it on, since it changes what the live models do. Nothing that is kept for tests or was withdrawn is in it. The recipe `from_memory` lets the model answer with such notes in view and then learn its own verified answers without them.
+
+A dataset names every live task and library item that it rests on, also those that were only shown. If one is withdrawn or turns out wrong, everything built on it is found. Fields that may not be used for training are left out of reasons and memory alike.
+
+A method that finds nothing to learn, such as corrections for a model without mistakes, is skipped within a sequence and ends a recipe of its own. That these methods run through the loop is shown with a tiny model. Which of them helps a real one is not known yet.
 
 ## Training on several machines
 

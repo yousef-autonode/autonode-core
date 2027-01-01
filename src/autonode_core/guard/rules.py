@@ -111,6 +111,12 @@ class ToolRule(Contract):
     effect: Effect
     # The arguments that say which record it is about.
     record: tuple[Name, ...] = ()
+    # The arguments that make two calls of one request the same change, however the rest of it is
+    # written. Needed for what cannot be undone.
+    same: tuple[Name, ...] = ()
+    # Whether the record shows that the change was made. If not, a call without an answer is never
+    # repeated, and a person has to find out what happened.
+    shown: bool = True
     # Without a grant that fits, the tool may not be used.
     grants: tuple[Grant, ...] = Field(min_length=1)
     # What the agent is told when none fits.
@@ -119,8 +125,18 @@ class ToolRule(Contract):
     refused_as: Name = "unauthorised_change"
     repeated_as: Name = "repeated_change"
     # After a call without an answer, how long to wait before a record that looks unchanged counts
-    # as proof that nothing happened.
+    # as proof that nothing happened. A slow system may still do it after that, so what cannot be
+    # undone needs the longest time that the system can take.
     settle_seconds: float = Field(default=0, ge=0)
+
+    @model_validator(mode="after")
+    def _once_only(self) -> Self:
+        if self.effect is Effect.IRREVERSIBLE:
+            if not self.same:
+                raise ValueError(f"say which arguments make two calls of {self.tool} the same")
+            if self.shown and not self.settle_seconds:
+                raise ValueError(f"say how long {self.tool} may take to show, above 0 seconds")
+        return self
 
 
 class Verdict(StrEnum):
@@ -179,7 +195,7 @@ class Permissions(Contract):
         if missing := sorted(tools.keys() ^ {rule.tool for rule in self.rules}):
             raise ContractError("no_rule", f"tools and rules do not match: {', '.join(missing)}")
         for rule in self.rules:
-            used = set(rule.record)
+            used = {*rule.record, *rule.same}
             for condition in (c for grant in rule.grants for c in grant.when):
                 for place in (condition.what, condition.other or ""):
                     if place.startswith("argument."):

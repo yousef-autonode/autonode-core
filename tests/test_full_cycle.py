@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from laptop import (
     APPROVED,
+    NOT_HERE,
     ONCE,
     Death,
     Laptop,
@@ -67,8 +68,8 @@ def test_a_cycle_promotes_then_finds_nothing_to_do(make: Callable[..., Desk], gp
     trials = desk.session("trainer").all(Trial)
     assert {t.method for t in trials} == set(Method) - {Method.BASELINE}
     decision = json.loads(next(desk.folder.glob("decision-*.json")).read_text())
-    assert not decision["excluded"]
-    assert Counter(t["effort"] for t in decision["trials"]) == {0.3: 5, 1: 5}
+    assert set(decision["excluded"]) == NOT_HERE
+    assert Counter(t["effort"] for t in decision["trials"]) == {0.3: 10, 1: 10}
     [selection] = desk.session("trainer").all(Selection)
     assert selection.candidate_model in {t.candidate_model for t in trials}
     # The trainer must not see how the sealed test went.

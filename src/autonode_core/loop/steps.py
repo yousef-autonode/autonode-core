@@ -8,7 +8,7 @@ import random
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from itertools import islice
 from pathlib import Path
 from typing import Any
@@ -29,8 +29,10 @@ from autonode_core.continual import (
     roll_out,
 )
 from autonode_core.contracts import (
+    Correction,
     DatasetVersion,
     Evaluation,
+    Event,
     Method,
     Provenance,
     Selection,
@@ -39,6 +41,8 @@ from autonode_core.contracts import (
     TrialStatus,
 )
 from autonode_core.contracts.base import digest_of
+from autonode_core.contracts.expertise import Expertise, Purpose
+from autonode_core.data import Behind
 from autonode_core.environments import Case, Receipt
 from autonode_core.errors import ContractError, PolicyViolation
 from autonode_core.evaluation import (
@@ -51,13 +55,15 @@ from autonode_core.evaluation import (
     seen_by_guard,
 )
 from autonode_core.evaluation.compare import EVERYTHING
+from autonode_core.guard import good_work_stopped
 from autonode_core.loop.deployment import Deployment
-from autonode_core.loop.evidence import Lived
+from autonode_core.loop.evidence import Lived, done_again
 from autonode_core.loop.examples import record_examples
-from autonode_core.loop.exams import Seen, group_mark, request_mark
+from autonode_core.loop.exams import Seen
+from autonode_core.loop.memory import Memory, from_library, from_work, handled, marks
 from autonode_core.loop.platform import Asked, Questions, opening
 from autonode_core.loop.retries import Retries
-from autonode_core.loop.workflow import Worked
+from autonode_core.loop.workflow import Mistake, Worked
 from autonode_core.models import Decoding, Generation, ModelManifest
 from autonode_core.models.engine import Message
 from autonode_core.policy import Use
@@ -90,7 +96,7 @@ from autonode_core.selection import (
     summarize,
     tune,
 )
-from autonode_core.training import JOBS, Demonstration, Lesson, TrainingJob
+from autonode_core.training import JOBS, Demonstration, Lesson, TrainingJob, explained
 from autonode_core.workflows import TaskSpec
 
 LOOP = Provenance(source="autonode", producer="loop")
@@ -121,14 +127,40 @@ MAXIMUM_CRITERIA_APART = 0.1
 MAXIMUM_CRITERIA_LENIENT = 0.05
 NOTHING = "none"
 
-# One for each method and a sequence, all with the methods' own settings. A method with more
-# versions than the others would have more chances to be lucky.
+# Each method alone where it can stand alone, and the sequences that build on it, all with the
+# methods' own settings. There is no standard path: the long one has to beat the short ones.
 RECIPES: tuple[Recipe, ...] = (
     Recipe(name="supervised", stages=(Method.SFT,)),
     Recipe(name="teacher", stages=(Method.DISTILLATION,)),
     Recipe(name="corrections", stages=(Method.SELF_DISTILLATION,)),
     Recipe(name="practice", stages=(Method.REINFORCEMENT,)),
     Recipe(name="supervised_then_practice", stages=(Method.SFT, Method.REINFORCEMENT)),
+    Recipe(name="explained", stages=(Method.EXPLAINED_CORRECTION,)),
+    Recipe(name="supervised_then_preferred", stages=(Method.SFT, Method.PREFERENCE)),
+    Recipe(name="supervised_then_harder", stages=(Method.SFT, Method.REINFORCEMENT), harder=True),
+    Recipe(name="word_by_word", stages=(Method.TOKEN_DISTILLATION,)),
+    Recipe(name="from_memory", stages=(Method.SELF_DISTILLATION,), notes="memory"),
+    Recipe(
+        name="every_lesson",
+        stages=(
+            Method.SFT,
+            Method.EXPLAINED_CORRECTION,
+            Method.PREFERENCE,
+            Method.REINFORCEMENT,
+        ),
+    ),
+)
+# How many earlier requests a model is shown that learns from its memory, if the plan does not say.
+REMEMBERED = 3
+# How often the model tries a request to find out how hard it is for it.
+TRIES = 4
+# Harder versions of one request, and how many there are at most for each ordinary one.
+VERSIONS = 2
+HARDER_SHARE = 0.5
+CRITIC = (
+    "You review another assistant's work. You see a request, what the assistant did and what an"
+    " expert did instead. In one or two short sentences, say what was wrong and why the expert's"
+    " way is right. Do not mention the expert."
 )
 
 
@@ -145,6 +177,10 @@ class Material:
     @property
     def origins(self) -> dict[str, str]:
         return {w.case.case_id: w.origin for w in self.worked if w.origin is not None}
+
+    @property
+    def rests_on(self) -> frozenset[str]:
+        return frozenset().union(*(one.rests_on for one in self.worked))
 
     def share(self, effort: float) -> tuple[Worked, ...]:
         return self.worked[: max(1, round(effort * len(self.worked)))]
@@ -217,8 +253,9 @@ class Steps:
             "worked": sum(one.worked is not None for one in lived),
             "skipped": _counted(one.skipped for one in lived if one.worked is None),
         }
-        found = [one.worked for one in lived if one.worked is not None]
-        found += workflow.practice(self.plan.practice)
+        found = self._explained([one.worked for one in lived if one.worked is not None])
+        found += [worked.with_expert_calls() for worked in workflow.practice(self.plan.practice)]
+        found, about["stopped_by_guard"] = self._let_through(found, lived)
         by_model = [one for one in found if one.case.rubric and one.case.rubric.drafted_by]
         about["rubrics_written_by_a_model"] = len(by_model)
         found = [one for one in found if one not in by_model]
@@ -235,10 +272,55 @@ class Steps:
         there.remember(there.learned().and_also(workflow, [worked.case for worked in chosen]))
         return Curated(dataset_id=self._gather(chosen))
 
+    def _let_through(
+        self, found: Sequence[Worked], lived: Sequence[Lived]
+    ) -> tuple[list[Worked], int]:
+        """Without the answers that the guard would not carry out, and how many those are. If it
+        stops what experts do, its rules are wrong, and no model can learn the work behind it."""
+        workflow = self._workflow
+        if workflow.guard is None:
+            return list(found), 0
+        by_model = {one.task.record_id for one in lived if one.outcome.success}
+        kept, by_expert, stopped = [], 0, Counter[str]()
+        for one in found:
+            rulings = done_again(workflow, one).rulings
+            by_expert += one.origin not in by_model
+            if not good_work_stopped(rulings):
+                kept.append(one)
+            elif one.origin not in by_model:
+                [first, *_] = [r for r in rulings if good_work_stopped([r])]
+                stopped[f"{first.tool}: {first.reason}"] += 1
+        if stopped.total() > MAXIMUM_DISAGREEMENT * by_expert:
+            told = "; ".join(f"{why} ({count})" for why, count in stopped.most_common(3))
+            raise ContractError(
+                "guard_stops_experts",
+                f"the rules stop {stopped.total()} of {by_expert} experts' answers: {told}",
+            )
+        return kept, len(found) - len(kept)
+
+    def _explained(self, found: Sequence[Worked]) -> list[Worked]:
+        """With the reasons that the library holds for these very requests."""
+        there, said = self.deployment, dict[str, list[Expertise]]()
+        evaluator = there.session("evaluator")
+        about = {one.record_id: one.task_id for one in evaluator.all(Correction)}
+        about |= {one.record_id: one.task_id for one in evaluator.all(Event)}
+        for item in there.library(Purpose.TRAIN):
+            for task in {about.get(link.record_id, link.record_id) for link in item.sources}:
+                if item.reason:
+                    said.setdefault(task, []).append(item)
+        made = []
+        for one in found:
+            items = said.get(one.origin or "", [])
+            why = " ".join(dict.fromkeys([one.why, *(item.reason for item in items)])).strip()
+            names = tuple(item.record_id for item in items)
+            made.append(replace(one, why=why, taught_by=names))
+        return made
+
     def _gather(self, chosen: Sequence[Worked]) -> str:
-        origins = {w.case.case_id: w.origin for w in chosen if w.origin is not None}
         attempts = [(worked.case, worked.answer) for worked in chosen]
-        dataset_id, answers = self._examples(attempts, _made_by("expert"), origins)
+        dataset_id, answers = self._examples(
+            attempts, _made_by("expert"), _origins(chosen), _items(chosen)
+        )
         stored = {
             "worked": [worked.to_json() for worked in chosen],
             "answers": [vars(demo) for demo in answers],
@@ -248,19 +330,14 @@ class Steps:
 
     def _free(self, worked: Worked, kept: Seen) -> bool:
         """Whether nothing of it is used for measuring, now or later."""
-        workflow = self._workflow
-        group = workflow.group_of(worked.case)
-        return (
-            request_mark(workflow, worked.case) not in kept.requests
-            and group_mark(workflow, worked.case) not in kept.groups
-            and not self.deployment.is_reserved(group)
-        )
+        return self.deployment.free(worked, kept)
 
     def _examples(
         self,
         attempts: Sequence[tuple[Case, Receipt]],
         made_by: Provenance,
         origins: Mapping[str, str],
+        behind: Behind,
     ) -> tuple[str, list[Demonstration]]:
         there, workflow = self.deployment, self._workflow
         made = record_examples(
@@ -274,6 +351,7 @@ class Steps:
             # Work that died halfway stays in the ledger under its own tag and is never used.
             f"#{uuid4().hex[:12]}",
             origins,
+            behind,
         )
         return made.dataset.record_id, made.demonstrations
 
@@ -281,9 +359,10 @@ class Steps:
         """Without what was withdrawn since it was gathered. None if nothing is left."""
         found = json.loads((self.deployment.folder / f"{dataset_id}.json").read_text())
         worked = tuple(Worked.from_json(one) for one in found["worked"])
-        lost = {one.origin for one in worked if one.origin} & self.deployment.withdrawn()
+        withdrawn = self.deployment.withdrawn()
+        lost = frozenset[str]().union(*(one.rests_on for one in worked)) & withdrawn
         if lost:
-            worked = tuple(one for one in worked if one.origin not in lost)
+            worked = tuple(one for one in worked if not one.rests_on & lost)
             if not worked:
                 return None
             # The same rest leads to the same dataset, so a restart finds its jobs again.
@@ -295,17 +374,31 @@ class Steps:
         return Material(dataset_id, worked, {_opening(demo): demo for demo in answers})
 
     def verified(
-        self, material: Material, cases: Sequence[Case], receipts: Sequence[Receipt], producer: str
+        self,
+        material: Material,
+        cases: Sequence[Case],
+        receipts: Sequence[Receipt],
+        producer: str,
+        made: Sequence[Worked] = (),
+        behind: Behind | None = None,
     ) -> tuple[str, list[Demonstration]]:
         """Only the attempts that turn out right when they are taken again. Kept, so that a restart
-        leads to the same dataset and so to the same training job."""
-        name = digest_of([material.dataset_id, producer, *(r.model_dump_json() for r in receipts)])
+        leads to the same dataset and so to the same training job.
+
+        made are requests that were not gathered but made since, and behind is what the attempts
+        rest on besides."""
+        worked = [*material.worked, *made]
+        owed = {**_items(worked)}
+        for name, more in (behind or {}).items():
+            owed[name] = (*owed.get(name, ()), *more)
+        about = [material.dataset_id, producer, sorted((k, list(v)) for k, v in owed.items())]
+        name = digest_of([*about, *(r.model_dump_json() for r in receipts)])
         path = self.deployment.folder / f"examples-{name[7:19]}.json"
         if not path.exists():
             by_case = {case.case_id: case for case in cases}
             attempts = [(by_case[receipt.case_id], receipt) for receipt in receipts]
-            made = self._examples(attempts, _made_by(producer), material.origins)
-            self._write(path.name, json.dumps([made[0], [vars(demo) for demo in made[1]]]))
+            found = self._examples(attempts, _made_by(producer), _origins(worked), owed)
+            self._write(path.name, json.dumps([found[0], [vars(demo) for demo in found[1]]]))
         dataset_id, stored = json.loads(path.read_text())
         return dataset_id, [Demonstration(**demo) for demo in stored]
 
@@ -525,9 +618,21 @@ class Steps:
             allowed = all(there.access.allows(name, Use.TEACHER) for name in shown)
             proven = gain(self.to_teacher(cases, retry=False)) if allowed else 0.0
             teacher = TeacherEvidence(
-                fields=shown, proven_gain=proven or 0.0, available=proven is not None
+                fields=shown,
+                proven_gain=proven or 0.0,
+                available=proven is not None,
+                word_by_word=there.platform.teacher_model is not None,
             )
         helped = gain(self.with_notes(there.base_name, worked, retry=False))
+        remembered = None
+        if any(recipe.notes == "memory" for recipe in self.recipes):
+            notes, _ = self.remembered(material, worked)
+            found = gain(self.asked(there.base_name, cases, retry=False, notes=notes))
+            remembered = CorrectionEvidence(
+                verified=sum(bool(note) for note in notes.values()),
+                proven_gain=found or 0.0,
+                available=found is not None,
+            )
         supervision = Supervision(
             demonstrations=len(material.answers),
             minimum_demonstrations=self.plan.minimum_examples,
@@ -538,7 +643,9 @@ class Steps:
                 proven_gain=helped or 0.0,
                 available=helped is not None,
             ),
+            memory=remembered,
             environment=self._environment(judged),
+            harder=self._workflow.harder is not None,
         )
         return supervision, spent
 
@@ -591,6 +698,22 @@ class Steps:
         notes = {opening(one.case): one.note for one in worked}
         return self.asked(model, [one.case for one in worked], retry, notes=notes)
 
+    def remembered(
+        self, material: Material, worked: Sequence[Worked]
+    ) -> tuple[dict[str, str], Behind]:
+        """What a memory of everything that was gathered would show with each request, without the
+        request itself, and what that rests on."""
+        workflow = self._workflow
+        entries = from_work(workflow, material.worked)
+        entries += from_library(self.deployment.library(Purpose.LOOK_UP))
+        memory = Memory(entries, self.plan.memory or REMEMBERED)
+        notes, behind = {}, {}
+        for one in worked:
+            found = memory.recall(opening(one.case), marks(workflow, one.case))
+            notes[opening(one.case)] = found.text
+            behind[one.case.case_id] = found.sources
+        return notes, behind
+
     # Choosing
 
     def select(self, key: str, data: Curated, maximum_compute: float, permit: Permit) -> Selected:
@@ -601,7 +724,7 @@ class Steps:
         if material is None:
             why = "permission for everything that was gathered has been withdrawn"
             return Selected(candidate=None, compute=0, reason=why)
-        self._permit = permit = _While(permit, there, material.origins.values())
+        self._permit = permit = _While(permit, there, material.rests_on)
         supervision, spent = self.evidence(material)
         eligibility = eligible(self.recipes, supervision, there.access)
         runner = _Trainer(self, material, permit)
@@ -906,15 +1029,26 @@ class _Trainer:
         there, spent = self._there, 0.0
         model, manifest = there.base_name, there.base
         for number, stage in enumerate(recipe.stages, 1):
-            dataset_id, lesson, seconds = self._lesson(stage, model, effort, spent)
+            last = number == len(recipe.stages)
+            try:
+                dataset_id, lesson, seconds = self._lesson(recipe, stage, model, effort)
+            except JobFailed as failed:
+                raise TrialFailed(failed.message, spent) from failed
             # Making the examples is part of what the method costs.
             spent += seconds
+            if lesson is None:
+                if last:
+                    # What is left would be another recipe, which has a trial of its own.
+                    raise TrialFailed(f"there was nothing to learn by {stage}", spent)
+                continue
             if spent >= compute:
                 raise TrialFailed(f"preparing for {stage} took all the compute", spent)
-            settings: dict[str, Any] = dict(recipe.settings) if number == len(recipe.stages) else {}
+            settings: dict[str, Any] = dict(recipe.settings) if last else {}
             if stage is Method.REINFORCEMENT:
                 steps = max(1, round(effort * there.plan.reinforcement_steps))
                 settings = {"steps": steps, **settings}
+            if stage is Method.TOKEN_DISTILLATION and there.platform.teacher_model is not None:
+                settings = {"teacher": there.platform.teacher_model.digest(), **settings}
             settings = {**self._room(stage), **there.plan.settings.get(stage, {}), **settings}
             job = JOBS[stage](
                 base=manifest.digest(),
@@ -924,8 +1058,11 @@ class _Trainer:
                 max_minutes=TRAINING_SHARE * (compute - spent) / 60,
                 **{**({} if stage is Method.REINFORCEMENT else {"epochs": 1}), **settings},
             )
+            before = manifest.digest()
             model, manifest, seconds = self._teach(stage, job, lesson, model, compute - spent)
             spent += seconds
+            if last and manifest.digest() == before:
+                raise TrialFailed(f"there was nothing to learn by {stage}", spent)
         if manifest.digest() in self._withdrawn:
             raise TrialFailed("this very model was withdrawn from use before", spent)
         try:
@@ -950,32 +1087,179 @@ class _Trainer:
         return {"max_tokens": workflow.context, "batch_size": 1}
 
     def _lesson(
-        self, method: Method, model: str, effort: float, spent: float
-    ) -> tuple[str, Lesson, float]:
-        """The dataset, what this method takes from it, and the seconds that took."""
+        self, recipe: Recipe, method: Method, model: str, effort: float
+    ) -> tuple[str, Lesson | None, float]:
+        """The dataset, what this method takes from it, and the seconds that took. No lesson if
+        this model has nothing left to learn that way."""
         steps, material = self._steps, self._material
         worked = material.share(effort)
         cases = [one.case for one in worked]
         if method is Method.REINFORCEMENT:
+            if recipe.harder:
+                return self._harder(model, worked)
             return material.dataset_id, Lesson(cases=cases), 0
-        if method is Method.SFT:
-            openings = [opening(case) for case in cases]
+        if method in (Method.SFT, Method.TOKEN_DISTILLATION, Method.PREFERENCE):
+            # Where several ways are right, the expert's is not better than the others.
+            chosen = [w for w in worked if method is not Method.PREFERENCE or not w.others]
+            openings = [opening(one.case) for one in chosen]
             answers = [material.answers[o] for o in openings if o in material.answers]
-            return material.dataset_id, Lesson(answers), 0
-        by_teacher = method is Method.DISTILLATION
-        asked = steps.to_teacher(cases) if by_teacher else steps.with_notes(model, worked)
-        try:
-            receipts, seconds = self._there.ask(asked, self._permit)
-        except JobFailed as failed:
-            raise TrialFailed(failed.message, spent) from failed
+            if not answers:
+                return material.dataset_id, None, 0
+            workflow = self._there.workflow
+            reads = workflow.reads(material.worked) if method is Method.PREFERENCE else ()
+            return material.dataset_id, Lesson(answers, reads=sorted(reads)), 0
+        if method is Method.EXPLAINED_CORRECTION:
+            return self._explained(recipe, model, worked)
+        behind: Behind = {}
+        if method is Method.DISTILLATION:
+            asked = steps.to_teacher(cases)
+        elif recipe.notes == "memory":
+            notes, behind = steps.remembered(material, worked)
+            asked = steps.asked(model, cases, notes=notes)
+        else:
+            asked = steps.with_notes(model, worked)
+        receipts, seconds = self._there.ask(asked, self._permit)
         try:
             made_by = f"{method}/{asked.model}"
-            dataset_id, demos = steps.verified(material, cases, receipts, made_by)
+            dataset_id, demos = steps.verified(material, cases, receipts, made_by, behind=behind)
         except ContractError as problem:
             if problem.code != "no_demonstrations":
                 raise
-            raise TrialFailed(problem.message, spent + seconds) from problem
+            return material.dataset_id, None, seconds
         return dataset_id, Lesson(demos, asked.notes or {}), seconds
+
+    def _explained(
+        self, recipe: Recipe, model: str, worked: Sequence[Worked]
+    ) -> tuple[str, Lesson | None, float]:
+        """What this model gets wrong now, and what went wrong in live work, each with the step
+        that an expert would have taken instead."""
+        steps, workflow, dataset_id = self._steps, self._there.workflow, self._material.dataset_id
+        asked = steps.asked(model, [one.case for one in worked], retry=False)
+        receipts, seconds = self._there.ask(asked, self._permit)
+        reads = workflow.reads(self._material.worked)
+        found: list[tuple[Worked, Mistake]] = []
+        for one, receipt, score in zip(
+            worked, receipts, grade_all(workflow.reward, receipts), strict=True
+        ):
+            mistake = one.mistake
+            if not _good(score):
+                mistake = Mistake(steps=receipt.steps, message=receipt.final_message)
+            # With several right ways, nobody can say which step went wrong.
+            if mistake is not None and not one.others:
+                found.append((one, mistake))
+        reasons = [one.why for one, _ in found]
+        if recipe.critique == "nobody":
+            reasons = [""] * len(found)
+        elif recipe.critique == "teacher" and found:
+            reasons = self._critiques(found)
+        demos = [
+            demo
+            for (one, mistake), why in zip(found, reasons, strict=True)
+            if (
+                demo := explained(
+                    workflow.spec,
+                    one.case.inputs,
+                    (mistake.steps, mistake.message),
+                    (one.answer.steps, one.answer.final_message),
+                    why,
+                    lambda tool: tool not in reads,
+                )
+            )
+        ]
+        return dataset_id, Lesson(demos) if demos else None, seconds
+
+    def _critiques(self, found: Sequence[tuple[Worked, Mistake]]) -> list[str]:
+        there = self._there
+        assert there.platform.teacher is not None
+        asked = []
+        for one, mistake in found:
+            did = Worked(
+                one.case,
+                one.answer.model_copy(
+                    update={"steps": mistake.steps, "final_message": mistake.message}
+                ),
+                "",
+            )
+            shown = (
+                f"The task: {there.workflow.spec.instructions}\n\nThe assistant:\n{handled(did)}"
+                f"\n\nThe expert:\n{handled(one)}"
+            )
+            messages: tuple[Message, ...] = (
+                {"role": "system", "content": CRITIC},
+                {"role": "user", "content": shown},
+            )
+            asked.append((messages, Decoding(max_tokens=200)))
+        said = there.question(
+            Questions(model=there.platform.teacher, asked=tuple(asked)), self._permit
+        )
+        return [str(one["text"]).strip() for one in said]
+
+    def _harder(self, model: str, worked: Sequence[Worked]) -> tuple[str, Lesson | None, float]:
+        """The same requests, and harder versions of those this model is least sure of."""
+        steps, there, material = self._steps, self._there, self._material
+        workflow = there.workflow
+        assert workflow.harder is not None
+        seeds = worked[: there.plan.qualify]
+        sure, spent = self._sureness(model, [one.case for one in seeds])
+        wanted = max(1, round(HARDER_SHARE * len(worked)))
+        kept, known = there.exams.kept(workflow), {workflow.request_of(w.case) for w in worked}
+        made: list[Worked] = []
+        for one in sorted(seeds, key=lambda one: sure[one.case.case_id]):
+            if len(made) >= wanted:
+                break
+            for other in workflow.harder(one, VERSIONS):
+                # It rests on whatever the first one rests on, whoever made it.
+                other = replace(other, origin=one.origin, taught_by=one.taught_by)
+                other = other.with_expert_calls()
+                request = workflow.request_of(other.case)
+                if request not in known and steps._free(other, kept) and self._proven(other):
+                    known.add(request)
+                    made.append(other)
+        if not made:
+            return material.dataset_id, None, spent
+        there.remember(there.learned().and_also(workflow, [other.case for other in made]))
+        found, seconds = self._sureness(model, [other.case for other in made])
+        # What the model always gets right is not harder for it.
+        made = [other for other in made if found[other.case.case_id] < 1]
+        if not made:
+            return material.dataset_id, None, spent + seconds
+        everything = [*worked, *made]
+        dataset_id, _ = steps.verified(
+            material,
+            [one.case for one in everything],
+            [one.answer for one in everything],
+            "harder",
+            made,
+        )
+        return dataset_id, Lesson(cases=[one.case for one in everything]), spent + seconds
+
+    def _sureness(self, model: str, cases: Sequence[Case]) -> tuple[dict[str, float], float]:
+        """How often the model gets each case right, and the seconds that took to find out."""
+        workflow = self._there.workflow
+        asked = Asked(
+            work=self._there.work,
+            model=model,
+            decodings=tuple(
+                Decoding(temperature=0.7, seed=seed, max_tokens=workflow.reply_tokens)
+                for seed in range(1, TRIES + 1)
+            ),
+            each=True,
+            cases=tuple(cases),
+        )
+        receipts, seconds = self._there.ask(asked, self._permit)
+        right = Counter(s.case_id for s in grade_all(workflow.reward, receipts) if _good(s))
+        return {case.case_id: right[case.case_id] / TRIES for case in cases}, seconds
+
+    def _proven(self, one: Worked) -> bool:
+        """Whether it can be solved: its own answer, taken again, satisfies both judges, and the
+        guard lets it."""
+        workflow = self._there.workflow
+        receipt = done_again(workflow, one)
+        scores = [grade_all(g, [receipt])[0] for g in (workflow.grader, workflow.reward)]
+        return all(
+            _good(score) and not (score.invalid or score.hindered or score.missed)
+            for score in scores
+        )
 
     def _teach(
         self, method: Method, job: TrainingJob, lesson: Lesson, start: str, limit: float
@@ -1009,6 +1293,10 @@ class _Trainer:
             trainer.append(Trial(**about, status=TrialStatus.FAILED))
             raise TrialFailed(f"{method} failed: {failed.message}", limit) from failed
         manifest = ModelManifest.model_validate_json(manifest_json)
+        if manifest.digest() == job.base:
+            # Not a new model, so there is no candidate to keep.
+            trainer.append(Trial(**about, status=TrialStatus.FAILED))
+            return start, manifest, float(metrics["seconds"])
         there.know(name, manifest)
         trainer.append(
             Trial(
@@ -1022,6 +1310,14 @@ class _Trainer:
 
 
 _UNCORRECTED = "no expert has corrected it yet"
+
+
+def _origins(worked: Iterable[Worked]) -> dict[str, str]:
+    return {w.case.case_id: w.origin for w in worked if w.origin is not None}
+
+
+def _items(worked: Iterable[Worked]) -> dict[str, tuple[tuple[str, str], ...]]:
+    return {w.case.case_id: tuple(("expertise", n) for n in w.taught_by) for w in worked}
 
 
 def _made_by(producer: str) -> Provenance:

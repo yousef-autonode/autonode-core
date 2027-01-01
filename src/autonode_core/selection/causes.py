@@ -25,7 +25,8 @@ class Suspect(StrEnum):
     INSTRUCTION = "instruction"  # the instructions were clearer
     SKILL = "skill"  # it saw how an expert did a similar case
     MODEL_SIZE = "model_size"  # a stronger model did it
-    GRADER = "grader"  # somebody else marked the same answers
+    # Somebody else marked the same answers otherwise. Which of the two is right, a person says.
+    GRADER = "markers_disagree"
 
 
 # Not the model's doing. Training on such cases would teach it something wrong.
@@ -68,6 +69,13 @@ class Finding(Contract):
     @property
     def explained(self) -> bool:
         return bool(self.unsteady or self.suspects or self.together)
+
+    @property
+    def beyond_a_stronger_model(self) -> bool:
+        return any(
+            one.changed == (Suspect.MODEL_SIZE,) and 2 * one.solved < one.tried
+            for one in self.evidence
+        )
 
 
 # Tries these cases so many times with these things changed, and says which attempts were right.

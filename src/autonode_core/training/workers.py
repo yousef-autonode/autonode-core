@@ -227,7 +227,10 @@ class LocalWorker:
     an adapter it answers as the base model, for step -1."""
 
     def __init__(self, folder: Path, manifest: ModelManifest, max_tokens: int) -> None:
-        self._base = load_weights(manifest, folder).eval()
+        import torch
+
+        place = "cuda" if torch.cuda.is_available() else "cpu"
+        self._base = load_weights(manifest, folder).to(place).eval()
         self._stop, self._max_tokens = list(manifest.stop_token_ids), max_tokens
         self._model: Any = None
         self._step = -1
@@ -257,7 +260,8 @@ class LocalWorker:
 
         if step != self._step:
             raise ContractError("stale_worker", f"has step {self._step}, not {step}")
-        return [self._one(torch.tensor([prompt])) for prompt in prompts]
+        where = self._base.device
+        return [self._one(torch.tensor([prompt], device=where)) for prompt in prompts]
 
     def _one(self, ids: Any) -> Reply:
         import torch

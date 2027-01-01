@@ -1,5 +1,6 @@
 """One way in to every training method: the same inputs, the same kind of result."""
 
+import shutil
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -13,9 +14,11 @@ from autonode_core.evaluation import Grader
 from autonode_core.models.manifest import ModelManifest
 from autonode_core.models.template import load_tokenizer, unfit
 from autonode_core.training.demonstrations import Demonstration
+from autonode_core.training.prefer import PreferenceJob, prefer
 from autonode_core.training.reinforce import ReinforcementJob, reinforce
 from autonode_core.training.self_distill import SelfDistillationJob, decisions, self_distill
 from autonode_core.training.sft import TrainingJob, encode_all, export, renderer, train
+from autonode_core.training.token_distill import TokenDistillationJob, distill_tokens
 from autonode_core.training.workers import LocalWorker, Worker
 from autonode_core.workflows import TaskSpec
 
@@ -24,6 +27,9 @@ JOBS: Mapping[Method, type[TrainingJob]] = {
     Method.DISTILLATION: TrainingJob,
     Method.SELF_DISTILLATION: SelfDistillationJob,
     Method.REINFORCEMENT: ReinforcementJob,
+    Method.EXPLAINED_CORRECTION: TrainingJob,
+    Method.PREFERENCE: PreferenceJob,
+    Method.TOKEN_DISTILLATION: TokenDistillationJob,
 }
 
 
@@ -37,12 +43,15 @@ class Lesson:
     notes: Mapping[str, str] = field(default_factory=dict)
     # Requests to practise on. Only reinforcement learning, which also needs their right outcomes.
     cases: Sequence[Case] = ()
+    # Tools that only look something up. Only expert preference.
+    reads: Sequence[str] = ()
 
     def to_json(self) -> dict[str, Any]:
         return {
             "demonstrations": [vars(demo) for demo in self.demonstrations],
             "notes": dict(self.notes),
             "cases": [case.model_dump(mode="json") for case in self.cases],
+            "reads": list(self.reads),
         }
 
     @classmethod
@@ -51,6 +60,7 @@ class Lesson:
             [Demonstration(**demo) for demo in stored["demonstrations"]],
             stored["notes"],
             [Case.model_validate(case) for case in stored["cases"]],
+            stored.get("reads", ()),
         )
 
 
@@ -62,12 +72,16 @@ def teach(
     work: tuple[TaskSpec, Simulator, Grader],
     output: Path,
     workers: Sequence[Worker] = (),
+    teacher: tuple[ModelManifest, Path] | None = None,
 ) -> tuple[dict[str, Any], ModelManifest]:
     """Train start with this method and save the result in output/model.
 
     The seconds it reports cover everything, also loading and saving, so methods can be compared.
     workers are for reinforcement learning on a machine that cannot make its own attempts. Without
-    a graphics card this process makes them, one at a time.
+    a graphics card this process makes them, one at a time. teacher is the stronger model, for
+    learning from it word by word.
+
+    If there was nothing to learn, the result is start itself.
     """
     import torch
 
@@ -99,9 +113,32 @@ def teach(
             )
         ]
         metrics = self_distill(job, manifest, folder, points, output)
+    elif method is Method.TOKEN_DISTILLATION:
+        assert isinstance(job, TokenDistillationJob)
+        if teacher is None:
+            raise ContractError("no_teacher", "there is no teacher on this machine")
+        render = renderer(load_tokenizer(folder, manifest))
+        points = [p for demo in lesson.demonstrations for p in decisions(demo, None, render)]
+        metrics = distill_tokens(job, start, teacher, points, output)
+    elif method is Method.PREFERENCE:
+        assert isinstance(job, PreferenceJob)
+        about = lesson.demonstrations, work[0], frozenset(lesson.reads), output
+        found = prefer(job, manifest, folder, *about, worker=next(iter(workers), None))
+        if found is None:
+            return _as_it_was(start, output, round(time.monotonic() - began))
+        metrics = found
     else:
         examples = encode_all(folder, manifest, lesson.demonstrations, job.max_tokens)
         metrics = train(job, manifest, folder, examples, output)
     exported = export(manifest, folder, output / "adapter", output / "model")
     (output / "manifest.json").write_text(exported.model_dump_json(indent=2))
     return {**metrics, "seconds": round(time.monotonic() - began)}, exported
+
+
+def _as_it_was(
+    start: tuple[ModelManifest, Path], output: Path, seconds: int
+) -> tuple[dict[str, Any], ModelManifest]:
+    manifest, folder = start
+    shutil.copytree(folder, output / "model", dirs_exist_ok=True)
+    (output / "manifest.json").write_text(manifest.model_dump_json(indent=2))
+    return {"nothing_to_learn": True, "seconds": seconds}, manifest

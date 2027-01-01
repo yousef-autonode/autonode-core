@@ -39,7 +39,7 @@ def expert_answers(family: Family, cases: Iterable[Case]) -> Iterator[tuple[Case
 def worked_by_expert(family: Family, cases: Iterable[Case]) -> list[Worked]:
     """Requests with the scripted expert's answer and note, as a customer's experts would give."""
     return [
-        Worked(case, receipt, family.correction(case))
+        Worked(case, receipt, family.correction(case), why=family.explain(case))
         for case, receipt in expert_answers(family, cases)
     ]
 

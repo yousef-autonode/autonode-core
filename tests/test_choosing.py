@@ -5,7 +5,17 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
-from laptop import ONCE, SMALL, Laptop, careless_everywhere, cycle, fails, skilled, untrained
+from laptop import (
+    NOT_HERE,
+    ONCE,
+    SMALL,
+    Laptop,
+    careless_everywhere,
+    cycle,
+    fails,
+    skilled,
+    untrained,
+)
 
 from autonode_core.continual import Always, Curated, Ending
 from autonode_core.contracts import Method, Trial, TrialStatus
@@ -31,6 +41,9 @@ NAMES = {
     Method.DISTILLATION: "teacher",
     Method.SELF_DISTILLATION: "corrections",
     Method.REINFORCEMENT: "practice",
+    Method.EXPLAINED_CORRECTION: "explained",
+    Method.PREFERENCE: "supervised_then_preferred",
+    Method.TOKEN_DISTILLATION: "word_by_word",
 }
 
 
@@ -42,7 +55,7 @@ def test_whichever_method_does_best_is_chosen(
     # Being the dearest must not count against the best one.
     gpu.seconds = {best: 100}
     found = decide(make(ONCE, **SMALL))
-    # The sequence ends in practice, so there it is as good and dearer.
+    # Sequences that end the same way are as good and dearer.
     assert found["recipe"] == NAMES[best]
 
 
@@ -63,11 +76,11 @@ def test_every_method_learns_from_the_same_requests(make: Callable[..., Desk], g
     # Nobody but the model that corrects itself gets the notes, and nobody the expert's answers.
     assert not by_method[Method.REINFORCEMENT][1].demonstrations
     assert not by_method[Method.DISTILLATION][1].notes
-    # The sequence goes on from the supervised model, which is trained once for both.
+    # The sequences go on from the supervised model, which is trained once for all of them.
     methods = [method for method, *_ in gpu.taught]
-    assert methods.count(Method.SFT) == 1 and methods.count(Method.REINFORCEMENT) == 2
+    assert methods.count(Method.SFT) == 1 and methods.count(Method.REINFORCEMENT) == 3
     starts = {start for method, *_, start in gpu.taught if method is Method.REINFORCEMENT}
-    assert UNTRAINED in starts and len(starts) == 2
+    assert UNTRAINED in starts and len(starts) == 3
 
 
 def test_the_time_of_the_teacher_counts(make: Callable[..., Desk], gpu: Laptop) -> None:
@@ -79,6 +92,11 @@ def test_the_time_of_the_teacher_counts(make: Callable[..., Desk], gpu: Laptop) 
         "corrections": 15,
         "practice": 10,
         "supervised_then_practice": 20,
+        "explained": 15,
+        "supervised_then_preferred": 20,
+        "word_by_word": 10,
+        "from_memory": 15,
+        "every_lesson": 45,
     }
     assert decision["recipe"] in ("supervised", "practice")
     [selected] = [p for p in gpu.asked if p.model == "teacher" and len(p.decodings) == 1]
@@ -91,7 +109,9 @@ def test_a_method_without_what_it_needs_is_left_out_with_the_reason(
     gpu.agents["teacher"] = untrained
     gpu.helped = untrained
     excluded = decide(make(ONCE, **SMALL))["excluded"]
-    assert excluded == {
+    assert {name: why for name, why in excluded.items() if name not in NOT_HERE} == {
+        "word_by_word": ["the teacher is not proven better than the incumbent"],
+        "from_memory": ["corrections are not proven to help"],
         "teacher": ["the teacher is not proven better than the incumbent"],
         "corrections": ["corrections are not proven to help"],
     }
@@ -142,8 +162,8 @@ def test_tuning_gives_every_method_the_same_number_of_tries(
 @pytest.mark.parametrize(
     ("broken", "left_out"),
     [
-        (("attempt/untrained",), {"teacher", "corrections"}),
-        (("attempt/teacher",), {"teacher"}),
+        (("attempt/untrained",), {"teacher", "word_by_word", "corrections", "from_memory"}),
+        (("attempt/teacher",), {"teacher", "word_by_word"}),
         (("measure/helpdesk/cycle",), set()),
     ],
 )
@@ -152,11 +172,11 @@ def test_a_preparation_that_breaks_costs_only_the_methods_that_need_it(
 ) -> None:
     gpu.broken = broken
     decision = decide(make(ONCE, **SMALL))
-    assert set(decision["excluded"]) == left_out
+    assert set(decision["excluded"]) == left_out | NOT_HERE
     if left_out:
         assert decision["recipe"] in ("supervised", "practice")
     else:
-        assert decision["recipe"] is None and len(decision["trials"]) == 5
+        assert decision["recipe"] is None and len(decision["trials"]) == 10
 
 
 def test_a_model_that_was_withdrawn_is_not_chosen_again(

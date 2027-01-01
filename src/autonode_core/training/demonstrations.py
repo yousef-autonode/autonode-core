@@ -31,6 +31,8 @@ Tokenize = Callable[[str], list[int]]
 class Demonstration:
     messages: list[Message]
     tools: list[dict[str, Any]]
+    # The only messages to learn, by their place. Without it, everything the model said.
+    trained: list[int] | None = None
 
 
 @dataclass(frozen=True)
@@ -83,6 +85,8 @@ def segments(demo: Demonstration, render: Render, end_of_turn: str) -> list[tupl
     for index, message in enumerate(messages):
         if message["role"] != "assistant":
             continue
+        if demo.trained is not None and index not in demo.trained:
+            continue  # It is in view as part of what comes before the next piece.
         prompt = render(messages[:index], demo.tools, True)
         reply = render(messages[: index + 1], demo.tools, False)
         end = reply.rfind(end_of_turn) + len(end_of_turn)

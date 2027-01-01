@@ -38,7 +38,9 @@ class Here:
     ) -> None:
         """bases are the untrained models with their folders, first the one that was there first."""
         self.teacher = "teacher" if teacher else None
+        self.teacher_model = teacher[0] if teacher else None
         self._folder, self._bases, self._workflows = folder, list(bases), workflows
+        self._teacher = teacher
         self._other = {"teacher": teacher} if teacher else {}
         # A model stays in memory as long as somebody uses it.
         self._engines: WeakValueDictionary[str, LocalEngine] = WeakValueDictionary()
@@ -95,7 +97,9 @@ class Here:
             chosen = self._workflows[work]
             judged = chosen.spec, chosen.simulator, chosen.reward
             place = self._folder / "models" / name
-            metrics, made = teach(method, job, lesson, self._model(start), judged, place)
+            metrics, made = teach(
+                method, job, lesson, self._model(start), judged, place, teacher=self._teacher
+            )
             return json.loads(json.dumps(metrics, default=str)), made.model_dump_json()
 
         if type(job) is not JOBS[method]:
@@ -114,8 +118,13 @@ class Here:
     def question(self, key: str, questions: Questions) -> Call:
         return self._do(key, lambda: questions.answer(self.engine(questions.model)))
 
-    def measure(self, key: str, work: str, model: str, sets: Sets) -> Call:
-        return self._do(key, lambda: measure_sets(self._workflows[work], self.engine(model), sets))
+    def measure(
+        self, key: str, work: str, model: str, sets: Sets, notes: Mapping[str, str] | None = None
+    ) -> Call:
+        def do() -> Any:
+            return measure_sets(self._workflows[work], self.engine(model), sets, notes=notes)
+
+        return self._do(key, do)
 
     def attach(self, call_id: str) -> Call:
         return _Done(call_id)

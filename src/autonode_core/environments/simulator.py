@@ -26,6 +26,14 @@ class Fault(StrEnum):
     APPROVER_DECLINES = "approver_declines"
 
 
+class ToolCall(Contract):
+    kind: Literal["tool_call"] = "tool_call"
+    tool: str
+    arguments: dict[str, JsonValue] = Field(default_factory=dict)
+    # What the agent wrote before the call. It is recorded, and has no effect on the tool.
+    text: str = ""
+
+
 class Case(Contract):
     """One attemptable task. Everything except inputs is private to the environment and grader."""
 
@@ -41,14 +49,8 @@ class Case(Contract):
     slices: tuple[Name, ...] = ()
     # What a good answer contains, for work that is judged by what it says.
     rubric: Rubric | None = None
-
-
-class ToolCall(Contract):
-    kind: Literal["tool_call"] = "tool_call"
-    tool: str
-    arguments: dict[str, JsonValue] = Field(default_factory=dict)
-    # What the agent wrote before the call. It is recorded, and has no effect on the tool.
-    text: str = ""
+    # What an expert did, if that is known. Only for finding out whether the guard stops good work.
+    expert_calls: tuple[ToolCall, ...] = ()
 
 
 class Finish(Contract):

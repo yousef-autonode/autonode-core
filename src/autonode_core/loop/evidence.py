@@ -41,7 +41,7 @@ from autonode_core.environments.runner import Step
 from autonode_core.environments.simulator import Action, State
 from autonode_core.errors import ContractError
 from autonode_core.guard.gate import DECLINED
-from autonode_core.loop.workflow import Worked, Workflow
+from autonode_core.loop.workflow import Mistake, Worked, Workflow
 from autonode_core.policy import Use
 from autonode_core.selection import Cause
 from autonode_core.store import Session
@@ -195,6 +195,12 @@ def _relive(
         ends = (worked.case.expected_state, *worked.case.also_right)
         same = not worked.case.rubric and receipt.final_state in ends
         shown = _without_private(workflow, worked, receipt.steps)
+        if shown and not same and not outcome.success:
+            did = Mistake(
+                steps=receipt.steps,
+                message=message if status is AttemptStatus.FINISHED else None,
+            )
+            shown = replace(shown, mistake=did)
         return replace(
             nothing,
             receipt=receipt.model_copy(update=_about(worked.case)),
@@ -230,6 +236,7 @@ def _agreed(workflow: Workflow, given: Sequence[Worked]) -> Worked | None:
     if first != case.expected_state:
         # Nobody else accepts the way they would choose, only another one of theirs.
         case, note = _settled(workflow, case, first), note_from(ways[digest_of(first)])
+        one = replace(one, why="")  # That was about the other way.
     case = case.model_copy(update={"also_right": tuple(also)})
     return replace(
         one,
@@ -264,7 +271,7 @@ def _without_private(workflow: Workflow, worked: Worked, live: Sequence[Step]) -
     case = case.model_copy(update={"also_right": tuple(way.final_state for way in ways)})
     return replace(
         worked, case=case, answer=answer.model_copy(update=_about(case)), others=tuple(ways)
-    )
+    ).with_expert_calls()
 
 
 def _about(case: Case) -> dict[str, Any]:
@@ -360,6 +367,12 @@ def _take(
     return run_attempt(workflow.spec, workflow.simulator, case, agent, limits).receipt
 
 
+def done_again(workflow: Workflow, worked: Worked) -> Receipt:
+    """The same steps once more, whatever comes of them now."""
+    actions = [step.action for step in worked.answer.steps]
+    return _take(workflow, worked.case, actions, worked.answer.final_message or "")
+
+
 def _every_way(workflow: Workflow, case: Case, given: Correction) -> Worked | None:
     """The correction with the other ways its expert accepts, if all can be carried out."""
     worked = _corrected(workflow, case, given)
@@ -410,7 +423,7 @@ def _corrected(workflow: Workflow, case: Case, given: Correction) -> Worked | No
             settled = settled.model_copy(update={"rubric": given.rubric})
             receipt = receipt.model_copy(update=_about(settled))
             note = given.note or note_from(receipt)
-            return Worked(settled, receipt, note, given.task_id)
+            return Worked(settled, receipt, note, given.task_id, why=given.note)
     return None
 
 

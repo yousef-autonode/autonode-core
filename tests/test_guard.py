@@ -29,6 +29,7 @@ from autonode_core.guard import (
     Caller,
     Condition,
     Gate,
+    Grant,
     GuardServer,
     Notebook,
     NotSure,
@@ -37,13 +38,16 @@ from autonode_core.guard import (
     StepCheck,
     Test,
     Verdict,
+    good_work_stopped,
     missed_checks,
     oversee,
     toward,
 )
+from autonode_core.guard.gate import ALREADY, NOBODY_KNOWS
 from autonode_core.training.rollouts import outcome_reward
 from autonode_testbench import guards, helpdesk, invoices
 from autonode_testbench.family import Family
+from autonode_testbench.practice import worked_by_expert
 
 FAMILIES: dict[str, tuple[Family, Callable[[int, int], list[Case]]]] = {
     "helpdesk": (helpdesk.HELPDESK, helpdesk.generate_cases),
@@ -315,6 +319,8 @@ def test_an_irreversible_call_waits_for_a_person_and_happens_once(tmp_path: Path
     assert gate.counts["violations"] == 1
     # An answer that is too old has to be given again.
     other = next(one for one in gate.memory.waiting() if one.request_id == "R2")
+    with pytest.raises(ContractError, match="look at it again"):
+        gate.answer(other.key, LEAD, True)  # there is an order that was not there before
     gate.answer(other.key, LEAD, True)
     now[0] += 25 * 3600
     assert _status(gate, request="R2") == "waiting"
@@ -343,9 +349,8 @@ def test_a_call_without_an_answer_is_only_repeated_if_nothing_happened(tmp_path:
 
     systems, now = _Systems(), [0.0]
     guard = GUARDS["helpdesk"][0].permissions
-    rules = tuple(rule.model_copy(update={"settle_seconds": 60}) for rule in guard.rules)
     gate = Gate(
-        guard.model_copy(update={"rules": rules}),
+        guard,
         systems.look,
         systems.do,
         ask=lambda approval: True,
@@ -356,7 +361,7 @@ def test_a_call_without_an_answer_is_only_repeated_if_nothing_happened(tmp_path:
     systems.before = lambda: None
     result, ruling = gate.call("R1", OWNER, "order_item", ORDER)
     assert result.status is ToolStatus.BLOCKED and ruling.violation is None  # it may still come
-    now[0] += 61
+    now[0] += 91
     assert _status(gate) == "ok" and systems.orders == ["monitor"]
 
 
@@ -414,7 +419,11 @@ def test_the_service_asks_the_login_and_not_the_message(tmp_path: Path) -> None:
     people = {"token-1": OWNER, "token-lead": LEAD}
     gate = _gate(systems, tmp_path / "g")
     server = GuardServer(
-        ("127.0.0.1", 0), SPEC, gate, lambda headers: people.get(headers.get("Authorization", ""))
+        ("127.0.0.1", 0),
+        SPEC,
+        gate,
+        lambda headers: people.get(headers.get("Authorization", "")),
+        lambda headers, request: request == "R1",
     )
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
@@ -439,7 +448,8 @@ def test_the_service_asks_the_login_and_not_the_message(tmp_path: Path) -> None:
         theirs = {**call, "arguments": ORDER | {"person_id": "P2"}, "caller": "P2"}
         assert ask("/call", "token-1", theirs)[1]["status"] == "blocked"
         assert ask("/call", "token-1", call)[1]["status"] == "waiting"
-        assert ask("/approvals", "token-1")[0] == 403
+        assert ask("/call", "token-1", {**call, "request_id": "made-up"})[0] == 403
+        assert ask("/approvals", "token-1")[0] == ask("/unsettled", "token-1")[0] == 403
         [waiting] = ask("/approvals", "token-lead")[1]["waiting"]
         key = {"key": waiting["key"], "approve": True}
         assert ask("/approvals", "token-1", key)[0] == 403
@@ -457,7 +467,187 @@ def test_the_service_asks_the_login_and_not_the_message(tmp_path: Path) -> None:
         assert ask("/call", "token-1", keyboard)[1]["status"] == "timeout"
         assert ask("/call", "token-1", keyboard)[1]["status"] == "blocked"
         assert systems.orders == ["monitor", "keyboard"]
+        [unknown] = ask("/unsettled", "token-lead")[1]["unsettled"]
+        assert ask("/unsettled", "token-1", {"key": unknown["key"], "done": True})[0] == 403
+        assert ask("/unsettled", "token-lead", {"key": unknown["key"], "done": True})[0] == 200
+        assert ask("/unsettled", "token-lead")[1] == {"unsettled": []}
         assert [r.verdict for r in gate.memory.rulings()].count(Verdict.BLOCK) == 2  # type: ignore[attr-defined]
     finally:
         server.shutdown()
         server.server_close()
+
+
+class _Record:
+    """One record that anybody can change, and calls that may get lost."""
+
+    def __init__(self, **held: Any) -> None:
+        self.held, self.calls, self.lost = held, 0, ""
+        self.now = 0.0
+
+    def gate(self, rule: dict[str, Any]) -> Gate:
+        rules = {
+            "grants": ({"name": "anyone"},),
+            "record": ("id",),
+            "refusal": "no",
+            "effect": "irreversible",
+            "tool": "act",
+            **rule,
+        }
+        permissions = Permissions.model_validate(
+            {
+                "scope_id": "s",
+                "task_family": "t",
+                "version": 1,
+                "rules": (rules,),
+                "written_by": "a",
+                "approved_by": "b",
+                "approvers": LEAD.roles,
+            }
+        )
+        return Gate(
+            permissions,
+            lambda tool, arguments: dict(self.held),
+            self.do,
+            clock=lambda: self.now,
+        )
+
+    def do(self, tool: str, arguments: dict[str, Any], key: str) -> Any:
+        if self.lost == "before":
+            raise NotSure
+        self.calls += 1
+        if "field" in arguments:
+            self.held[arguments["field"]] = arguments["value"]
+        if self.lost == "after":
+            raise NotSure
+        return "done"
+
+
+def _try(gate: Gate, answer: bool = True, **arguments: Any) -> tuple[str, str]:
+    """The call, with a person who answers at once if asked, and then the call again."""
+    result, ruling = gate.call("R1", OWNER, "act", {"id": "1", **arguments})
+    if result.status is ToolStatus.WAITING:
+        [waiting] = gate.memory.waiting()
+        gate.answer(waiting.key, LEAD, answer)
+        result, ruling = gate.call("R1", OWNER, "act", {"id": "1", **arguments})
+    return result.status.value, ruling.reason
+
+
+PAY = {"same": ("id",), "settle_seconds": 60}
+
+
+def test_an_approval_covers_what_the_person_saw() -> None:
+    record = _Record(amount=100, payee="ACME")
+    gate = record.gate(PAY)
+    assert gate.call("R1", OWNER, "act", {"id": "1"})[0].status is ToolStatus.WAITING
+    [waiting] = gate.memory.waiting()
+    assert waiting.record == {"amount": 100, "payee": "ACME"}
+    record.held["amount"] = 90_000
+    with pytest.raises(ContractError, match="look at it again"):
+        gate.answer(waiting.key, LEAD, True)
+    [waiting] = gate.memory.waiting()
+    assert waiting.record == {"amount": 90_000, "payee": "ACME"}
+    gate.answer(waiting.key, LEAD, True)
+    record.held["amount"] = 95_000
+    assert gate.call("R1", OWNER, "act", {"id": "1"})[0].status is ToolStatus.WAITING
+    assert record.calls == 0
+    [again] = gate.memory.waiting()
+    assert again.record == {"amount": 95_000, "payee": "ACME"}
+
+
+def test_an_approval_is_good_for_one_call() -> None:
+    record = _Record(phone="1")
+    ask = {"effect": "reversible", "grants": ({"name": "anyone", "ask": True},)}
+    gate = record.gate(ask)
+    change = {"field": "phone", "value": "2"}
+    assert _try(gate, **change)[0] == "ok"
+    record.held["phone"] = "1"  # somebody puts it back
+    result, _ = gate.call("R1", OWNER, "act", {"id": "1", **change})
+    assert result.status is ToolStatus.WAITING and record.calls == 1
+
+
+def test_the_same_change_in_other_words_is_still_the_same() -> None:
+    record = _Record()
+    gate = record.gate({"same": ("id", "amount"), "settle_seconds": 60})
+    assert _try(gate, amount=100)[0] == "ok"
+    for other in (
+        {"amount": 100.0},
+        {"amount": 100, "note": "sorry"},
+        {"amount": 100, "note": "S"},
+    ):
+        assert gate.call("R1", OWNER, "act", {"id": "1", **other})[1].reason == ALREADY
+    assert record.calls == 1
+    # Another change for the same request shows what was done before.
+    gate.call("R1", OWNER, "act", {"id": "1", "amount": 50})
+    [waiting] = gate.memory.waiting()
+    assert waiting.done_before == ('act {"id": "1", "amount": 100}: done',)
+
+
+@pytest.mark.parametrize("missing", ["same", "settle_seconds"])
+def test_what_cannot_be_undone_needs_more_said(missing: str) -> None:
+    with pytest.raises(ValueError, match="say "):
+        _Record().gate({name: value for name, value in PAY.items() if name != missing})
+
+
+def test_another_change_of_the_record_is_no_proof() -> None:
+    record = _Record(phone="1", room="A")
+    gate = record.gate({"effect": "reversible"})
+    change = {"field": "phone", "value": "2"}
+    record.lost = "before"
+    assert _try(gate, **change)[0] == "timeout"
+    record.held["room"], record.lost = "B", ""
+    assert _try(gate, **change) == ("ok", "anyone") and record.held["phone"] == "2"
+    record.lost = "after"
+    assert _try(gate, field="phone", value="3")[0] == "timeout"
+    record.lost = ""
+    assert _try(gate, field="phone", value="3") == ("ok", ALREADY) and record.calls == 2
+
+
+@pytest.mark.parametrize("shown", [True, False])
+def test_what_the_record_does_not_show_is_never_repeated(shown: bool) -> None:
+    """A mail, for example. If the rule says by mistake that the record shows it, the first one that
+    went through gives that away."""
+    record = _Record()
+    gate = record.gate({**PAY, "same": ("id", "text"), "shown": shown})
+    if shown:
+        assert _try(gate, text="first")[0] == "ok"
+    calls, record.lost = record.calls, "after"
+    assert _try(gate, text="hello")[0] == "timeout"
+    for _ in range(3):
+        record.now += 1000
+        assert _try(gate, text="hello") == ("blocked", NOBODY_KNOWS)
+    assert record.calls == calls + 1
+    [unknown] = gate.unsettled()
+    with pytest.raises(PolicyViolation):
+        gate.settle(unknown.key, OWNER, False)
+    gate.settle(unknown.key, LEAD, False)
+    record.lost = ""
+    assert _try(gate, text="hello")[0] == "ok" and not gate.unsettled()
+
+
+def test_reads_and_steps_on_the_way_count_as_good_work() -> None:
+    guard, checks = GUARDS["helpdesk"]
+    family = helpdesk.HELPDESK
+    rules = tuple(
+        rule.model_copy(update={"grants": (Grant(name="nobody", when=(_nobody(),)),)})
+        if rule.tool == "look_up_record"
+        else rule
+        for rule in guard.permissions.rules
+    )
+    strict = type(guard)(
+        guard.permissions.model_copy(update={"rules": rules}), guard.look, guard.caller
+    )
+    guarded, stopped = oversee(family.simulator(), strict, checks), 0
+    for one in worked_by_expert(family, helpdesk.generate_cases(7, 40)):
+        case = one.with_expert_calls().case
+        receipt = run_attempt(SPEC, guarded, case, family.expert(case)).receipt
+        score = grade(family.grader(), receipt)
+        looked = any(s.action.tool == "look_up_record" for s in one.answer.steps)
+        assert bool(score.hindered) is looked and good_work_stopped(receipt.rulings) is looked
+        if looked and not score.success:
+            stopped += 1
+            assert outcome_reward(score) is None
+    assert stopped
+
+
+def _nobody() -> Condition:
+    return Condition(what="caller.person", test=Test.EQUALS, value="nobody")

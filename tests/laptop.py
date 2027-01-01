@@ -47,9 +47,9 @@ DRILL = APPROVED.model_copy(
         "minimum_cases": 60,
     }
 )
-TRIALS = TrialPolicy(efforts=(0.3, 1), compute_per_trial=1000, total_compute=10_000)
+TRIALS = TrialPolicy(efforts=(0.3, 1), compute_per_trial=1000, total_compute=15_000)
 # Enough to choose between methods that differ a lot.
-ONCE = TrialPolicy(efforts=(1,), compute_per_trial=1000, total_compute=10_000)
+ONCE = TrialPolicy(efforts=(1,), compute_per_trial=1000, total_compute=15_000)
 SIZES: dict[str, Any] = {
     "practice": 60,
     "qualify": 60,
@@ -120,6 +120,10 @@ class Death(BaseException):
     pass
 
 
+# The simulated kinds of work have no way to make their requests harder.
+NOT_HERE = {"supervised_then_harder"}
+
+
 def fails(share: int) -> Callable[[Any], Any]:
     """Right, except that it refuses one request in so many."""
 
@@ -136,6 +140,7 @@ class Laptop:
     def __init__(self, folder: Path) -> None:
         self.folder = folder
         self.teacher: str | None = "teacher"
+        self.teacher_model: ModelManifest | None = made("teacher")
         self.agents: dict[str, Any] = {
             UNTRAINED: untrained,
             "careless": careless,
@@ -173,7 +178,7 @@ class Laptop:
         self.agents[name] = self.results_in[method]
         # What a real worker would get.
         assert Lesson.from_json(json.loads(json.dumps(lesson.to_json()))) == Lesson(
-            list(lesson.demonstrations), dict(lesson.notes), list(lesson.cases)
+            list(lesson.demonstrations), dict(lesson.notes), list(lesson.cases), list(lesson.reads)
         )
         if self.agents[name] is None:
             return self._done(key, JobFailed("out of memory"))
@@ -196,8 +201,11 @@ class Laptop:
         numbers = {"prompt_tokens": 1, "completion_tokens": 1, "latency_ms": 1.0}
         return self._done(key, [{**said, **numbers} for _ in questions.asked])
 
-    def measure(self, key: str, work: str, model: str, sets: Sets) -> Call:
-        found = measure_sets(WORKFLOWS[work], ScriptedModel(self.agents[model]), sets, timed=1)
+    def measure(
+        self, key: str, work: str, model: str, sets: Sets, notes: dict[str, str] | None = None
+    ) -> Call:
+        engine = ScriptedModel(self.agents[model])
+        found = measure_sets(WORKFLOWS[work], engine, sets, timed=1, notes=notes)
         return self._done(key, found)
 
     def attach(self, call_id: str) -> Call:

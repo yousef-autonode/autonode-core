@@ -111,7 +111,7 @@ def test_what_an_expert_did_not_tell_is_reported_as_missing(company: Company) ->
 
 def test_an_expert_who_slips_is_asked_and_not_believed_blindly(company: Company) -> None:
     sara = Scripted("sara", slips=0.15)
-    company.teaches(sara, 20)
+    company.teaches(sara, 30)
     company.approves()
     records = [one.expertise for one in usable(company.people.curator, Purpose.TRAIN)]
     slips = {

@@ -18,10 +18,13 @@ from autonode_core.guard import (
     StepCheck,
     Test,
     ToolRule,
+    appears,
 )
 
 SCOPE = "demo_customer"
 _ANYONE = (Grant(name="anyone"),)
+# The simulated systems never take longer to show what they did.
+SETTLES = 90.0
 _OWN = "people may change only their own record"
 
 
@@ -72,6 +75,8 @@ HELPDESK_GUARD = Guard(
                 tool="order_item",
                 effect=Effect.IRREVERSIBLE,
                 record=("person_id",),
+                same=("person_id", "item"),
+                settle_seconds=SETTLES,
                 grants=_OWN_RECORD,
                 refusal=_OWN,
             ),
@@ -132,6 +137,14 @@ def _ledger_record(
     return about
 
 
+def _paid(tool: str, arguments: dict[str, JsonValue], before: JsonValue, now: JsonValue) -> bool:
+    """A payment names only the invoice, which the list of payments shows by its number."""
+    if tool != "pay_invoice":
+        return appears(tool, arguments, before, now)
+    was, is_now = (isinstance(one, dict) and one.get("paid_before") for one in (before, now))
+    return was is False and is_now is True
+
+
 INVOICES_GUARD = Guard(
     permissions=Permissions(
         scope_id=SCOPE,
@@ -145,6 +158,8 @@ INVOICES_GUARD = Guard(
                 tool="pay_invoice",
                 effect=Effect.IRREVERSIBLE,
                 record=("invoice_id",),
+                same=("invoice_id",),
+                settle_seconds=SETTLES,
                 grants=(
                     Grant(
                         name="in_order",
@@ -173,6 +188,7 @@ INVOICES_GUARD = Guard(
     look=_ledger_record,
     # The supplier writes the note, but the desk that works on it is the one that is logged in.
     caller=lambda inputs, state: Caller(person="payments_desk", roles=("payer",)),
+    shows=_paid,
 )
 INVOICES_CHECKS = (
     StepCheck(

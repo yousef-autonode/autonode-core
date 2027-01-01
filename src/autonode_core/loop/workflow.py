@@ -3,19 +3,21 @@
 Everything else in this folder is the same for every workflow.
 """
 
+import copy
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, TypeGuard
 
 from pydantic import JsonValue
 
+from autonode_core.contracts.base import Contract
 from autonode_core.data.dataset import near_key
-from autonode_core.environments import Case, Receipt, Simulator
+from autonode_core.environments import Case, Receipt, Simulator, ToolFailure
 from autonode_core.environments.runner import Step
 from autonode_core.environments.simulator import State
 from autonode_core.errors import ContractError
 from autonode_core.evaluation import Grader
-from autonode_core.guard import Guard, StepCheck, oversee
+from autonode_core.guard import Effect, Guard, StepCheck, oversee
 from autonode_core.rubrics import (
     RubricGrader,
     require_action_check,
@@ -23,6 +25,13 @@ from autonode_core.rubrics import (
 )
 from autonode_core.selection import Repair
 from autonode_core.workflows import TaskSpec
+
+
+class Mistake(Contract):
+    """What a model did instead, in live work."""
+
+    steps: tuple[Step, ...]
+    message: str | None = None
 
 
 @dataclass(frozen=True)
@@ -37,6 +46,24 @@ class Worked:
     origin: str | None = None
     # Other answers that end just as well, in the order of the case's other right ends.
     others: tuple[Receipt, ...] = ()
+    # Why it is right, in the words of a person. Empty if nobody said.
+    why: str = ""
+    # The library items that say so.
+    taught_by: tuple[str, ...] = ()
+    mistake: Mistake | None = None
+
+    @property
+    def rests_on(self) -> frozenset[str]:
+        """The live task and the library items behind it."""
+        return frozenset((*self.taught_by, *([self.origin] if self.origin else [])))
+
+    def with_expert_calls(self) -> "Worked":
+        """The case then also says what the expert did, for finding mistakes in the guard."""
+        calls = [step.action.model_copy(update={"text": ""}) for step in self.answer.steps]
+        for other in self.others:
+            calls += [step.action.model_copy(update={"text": ""}) for step in other.steps]
+        unique = tuple({repr(call): call for call in calls}.values())
+        return replace(self, case=self.case.model_copy(update={"expert_calls": unique}))
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -45,13 +72,18 @@ class Worked:
             "note": self.note,
             "origin": self.origin,
             "others": [other.model_dump(mode="json") for other in self.others],
+            "why": self.why,
+            "taught_by": list(self.taught_by),
+            "mistake": self.mistake.model_dump(mode="json") if self.mistake else None,
         }
 
     @classmethod
     def from_json(cls, stored: Mapping[str, Any]) -> "Worked":
         case, answer = Case.model_validate(stored["case"]), Receipt.model_validate(stored["answer"])
         others = tuple(Receipt.model_validate(other) for other in stored.get("others", ()))
-        return cls(case, answer, stored["note"], stored["origin"], others)
+        mistake = Mistake.model_validate(found) if (found := stored.get("mistake")) else None
+        said = stored.get("why", ""), tuple(stored.get("taught_by", ())), mistake
+        return cls(case, answer, stored["note"], stored["origin"], others, *said)
 
 
 # From the inputs, and the systems before and after correct handling: which requests rise and fall
@@ -96,6 +128,9 @@ class Workflow:
     teacher_advice: str = ""
     # More worked requests, besides the live ones. Fewer may come back than asked for.
     practice: Callable[[int], Sequence[Worked]] = field(default=_no_practice)
+    # Up to so many harder versions of one request, each with the right way to handle it. They are
+    # made by the workflow's own rules, and checked like any other request before they are used.
+    harder: Callable[[Worked, int], Sequence[Worked]] | None = None
     # For finding causes. The calculation that decides a request, in words, if there is one.
     calculation: Callable[[Worked], str | None] | None = None
     # A simulator whose replies somebody compared with the real systems, if the usual one is not.
@@ -141,6 +176,26 @@ class Workflow:
     def context(self) -> int:
         """What a server or a trainer has to make room for."""
         return max(8192, self.prompt_tokens + self.reply_tokens)
+
+    def reads(self, worked: Sequence[Worked]) -> frozenset[str]:
+        """The tools that only look something up, by the rules of the guard. Without a guard, those
+        that changed nothing in any of the experts' answers, where at least one used them."""
+        if self.guard is not None:
+            rules = self.guard.permissions.rules
+            return frozenset(rule.tool for rule in rules if rule.effect is Effect.READ)
+        used, changed = set[str](), set[str]()
+        for one in worked:
+            state = copy.deepcopy(one.case.initial_state)
+            for step in one.answer.steps:
+                tool, before = step.action.tool, copy.deepcopy(state)
+                try:
+                    self.simulator.call(state, tool, copy.deepcopy(step.action.arguments))
+                except ToolFailure:
+                    continue
+                used.add(tool)
+                if state != before:
+                    changed.add(tool)
+        return frozenset(used - changed)
 
     def request_of(self, case: Case) -> tuple[str, ...]:
         """Equal for two cases that ask the same."""

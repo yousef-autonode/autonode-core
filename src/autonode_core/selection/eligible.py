@@ -1,7 +1,7 @@
 """Which training methods the available evidence and permissions allow."""
 
 from collections.abc import Sequence
-from typing import Self
+from typing import Literal, Self
 
 from pydantic import Field, model_validator
 
@@ -16,6 +16,18 @@ class Recipe(Contract):
     name: Name
     stages: tuple[Method, ...] = Field(min_length=1)
     settings: Fields = Field(default_factory=dict)
+    # Practise also on harder versions of what the model still gets wrong.
+    harder: bool = False
+    # What a model that corrects itself sees: the note on this very request, or how similar ones
+    # were handled before.
+    notes: Literal["reviewer", "memory"] = "reviewer"
+    # Who says what was wrong with a mistake that the model learns from.
+    critique: Literal["expert", "teacher", "nobody"] = "expert"
+
+    @property
+    def kind(self) -> str:
+        """The same for recipes that only differ in their settings."""
+        return self.model_copy(update={"name": "", "settings": {}}).model_dump_json()
 
     @model_validator(mode="after")
     def _only_training(self) -> Self:
@@ -30,6 +42,8 @@ class TeacherEvidence(Contract):
     # Its gain over the incumbent on matched cases, as the lower end of the interval.
     proven_gain: float
     available: bool = True
+    # Whether training can ask it how likely each word is, and not only for whole answers.
+    word_by_word: bool = False
 
 
 class CorrectionEvidence(Contract):
@@ -58,7 +72,11 @@ class Supervision(Contract):
     trained_fields: tuple[FieldPath, ...] = Field(min_length=1)
     teacher: TeacherEvidence | None = None
     corrections: CorrectionEvidence | None = None
+    # The same for similar requests from before, instead of a note on the very request.
+    memory: CorrectionEvidence | None = None
     environment: EnvironmentEvidence | None = None
+    # Whether the workflow can make harder versions of a request.
+    harder: bool = False
 
 
 class Eligibility(Contract):
@@ -76,7 +94,7 @@ def eligible(
             dict.fromkeys(
                 reason
                 for stage in recipe.stages
-                for reason in _obstacles(stage, supervision, access)
+                for reason in _obstacles(recipe, stage, supervision, access)
             )
         )
         if reasons:
@@ -86,21 +104,32 @@ def eligible(
     return Eligibility(recipes=tuple(allowed), excluded=excluded)
 
 
-def _obstacles(method: Method, supervision: Supervision, access: AccessPolicy) -> list[str]:
+def _obstacles(
+    recipe: Recipe, method: Method, supervision: Supervision, access: AccessPolicy
+) -> list[str]:
     found = _denied(supervision.trained_fields, Use.TRAIN, access)
     teacher, corrections = supervision.teacher, supervision.corrections
+    if recipe.notes == "memory":
+        corrections = supervision.memory
     environment = supervision.environment
     match method:
-        case Method.SFT:
+        case Method.SFT | Method.EXPLAINED_CORRECTION | Method.PREFERENCE:
             if supervision.demonstrations < supervision.minimum_demonstrations:
                 found.append(f"only {supervision.demonstrations} demonstrations")
-        case Method.DISTILLATION:
+            if method is Method.EXPLAINED_CORRECTION and recipe.critique == "teacher":
+                if teacher is None or not teacher.available:
+                    found.append("no teacher is available")
+                else:
+                    found += _denied(teacher.fields, Use.TEACHER, access)
+        case Method.DISTILLATION | Method.TOKEN_DISTILLATION:
             if teacher is None or not teacher.available:
                 found.append("no teacher is available")
             else:
                 found += _denied(teacher.fields, Use.TEACHER, access)
                 if teacher.proven_gain <= 0:
                     found.append("the teacher is not proven better than the incumbent")
+                if method is Method.TOKEN_DISTILLATION and not teacher.word_by_word:
+                    found.append("the teacher cannot be asked word by word")
         case Method.SELF_DISTILLATION:
             if corrections is None or corrections.verified < supervision.minimum_demonstrations:
                 found.append("too few verified corrections")
@@ -116,6 +145,8 @@ def _obstacles(method: Method, supervision: Supervision, access: AccessPolicy) -
                     found.append("the simulator does not match the recordings")
                 if not environment.grader_reliable:
                     found.append("the grader is not reliable")
+            if recipe.harder and not supervision.harder:
+                found.append("this work has no way to make harder requests")
     return found
 
 

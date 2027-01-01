@@ -9,6 +9,7 @@ from typing import Any
 from autonode_core.data.dataset import near_key
 from autonode_core.environments import Case, Receipt, ToolFailure, ToolStatus
 from autonode_core.evaluation import CaseScore, grade_all
+from autonode_core.loop.memory import handled
 from autonode_core.loop.platform import Asked, opening
 from autonode_core.loop.workflow import Worked, Workflow
 from autonode_core.models import Decoding
@@ -161,16 +162,9 @@ def example_for(workflow: Workflow, one: Worked, examples: Sequence[Worked]) -> 
     if not others:
         return None
     best = max(others, key=nearness)
-    steps = [
-        f"{step.action.text} {step.action.tool}({_json(step.action.arguments)}) gives "
-        f"{_json(step.result.model_dump(mode='json', exclude_none=True))}".strip()
-        for step in best.answer.steps
-    ]
     return (
         "This is how an expert handled another request. Its details do not apply here.\n"
-        f"Request: {_json(dict(best.case.inputs))}\n"
-        + "\n".join(steps)
-        + f"\nReply: {best.answer.final_message or ''}"
+        + handled(best)
     )
 
 

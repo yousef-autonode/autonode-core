@@ -11,7 +11,7 @@ from typing import Any
 
 import memos
 import pytest
-from laptop import BASE, DRILL, ONCE, SIZES, Laptop
+from laptop import BASE, DRILL, NOT_HERE, ONCE, SIZES, Laptop
 from memos import SIMULATOR, SPEC, Reader, dangerous, good, memo, poor, proven, right
 from pydantic import ValidationError
 from test_models import Always, reply
@@ -960,5 +960,6 @@ def test_written_tasks_are_enough_to_begin_and_every_method_is_tried(
     found = steps.select("select", data, steps.maximum_compute, Allowed())
     assert found.candidate is not None
     decision = json.loads(next(desk.folder.glob("decision-*.json")).read_text())
-    assert not decision["excluded"]
-    assert {trial["recipe"] for trial in decision["trials"]} == {r.name for r in steps.recipes}
+    assert set(decision["excluded"]) == NOT_HERE
+    tried = {trial["recipe"] for trial in decision["trials"]}
+    assert tried == {r.name for r in steps.recipes} - NOT_HERE

@@ -18,7 +18,7 @@ from autonode_core.environments import (
     View,
 )
 from autonode_core.evaluation import CaseScore
-from autonode_core.loop import CaseSets, Workflow
+from autonode_core.loop import CaseSets, Worked, Workflow
 from autonode_core.models import ModelManifest, opening_messages, tool_definitions
 from autonode_core.models.agent import call_message, result_message
 from autonode_core.models.template import describe as describe_base
@@ -139,6 +139,21 @@ def withhold(inputs: Mapping[str, Any], before: Any, steps: Sequence[Any]) -> An
     return before
 
 
+def harder(worked: Worked, count: int) -> list[Worked]:
+    """The same kind of note with a word in it that belongs in another box."""
+    word, *_, name = str(worked.case.inputs["message"]).split()
+    made = []
+    for other in [w for w in BOX_OF if BOX_OF[w] != BOX_OF[word]][:count]:
+        case = worked.case.model_copy(
+            update={
+                "case_id": f"{worked.case.case_id}+{other}",
+                "inputs": {"message": f"{word} {word} {other} {word} {name}"},
+            }
+        )
+        made += worked_by_expert(FAMILY, [case])
+    return made
+
+
 FAMILY = Family(
     spec=lambda: SPEC,
     simulator=Boxes,
@@ -148,6 +163,7 @@ FAMILY = Family(
     correction=correction,
     label=lambda case_id: case_id.split("/", 1)[1],
     duplicate_on=("message",),
+    explain=correction,
 )
 WORKFLOW = Workflow(
     spec=SPEC,
@@ -157,6 +173,7 @@ WORKFLOW = Workflow(
     duplicate_on=("message",),
     describe=describe,
     withhold=withhold,
+    harder=harder,
     practice=lambda count: worked_by_expert(FAMILY, cases(77, count)),
     reply_tokens=40,
     prompt_tokens=1000,

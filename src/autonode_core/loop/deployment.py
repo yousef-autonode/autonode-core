@@ -8,6 +8,7 @@ import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,7 @@ from autonode_core.continual import (
     run_cycle,
 )
 from autonode_core.contracts import (
+    Correction,
     Evaluation,
     Method,
     Outcome,
@@ -39,6 +41,8 @@ from autonode_core.contracts import (
     Task,
 )
 from autonode_core.contracts.base import digest_of, utc_now
+from autonode_core.contracts.expertise import Expertise, Purpose, StatusChange
+from autonode_core.contracts.records import Record
 from autonode_core.contracts.rubric import SERIOUS_ERROR
 from autonode_core.data import Affected, affected_by, learned_from, near_key
 from autonode_core.environments import Case, Receipt
@@ -52,6 +56,7 @@ from autonode_core.library import (
     Website,
     impact_of,
     stopped,
+    usable,
 )
 from autonode_core.loop.evidence import Lived, relive
 from autonode_core.loop.exams import (
@@ -63,19 +68,21 @@ from autonode_core.loop.exams import (
     request_mark,
     reserved,
 )
+from autonode_core.loop.memory import Memory, Recalling, from_library, from_work
 from autonode_core.loop.platform import (
     UNTRAINED,
     Asked,
     Platform,
     Questions,
     Sets,
+    opening,
     pause,
     untrained_name,
 )
 from autonode_core.loop.router import Router
-from autonode_core.loop.workflow import Workflow
+from autonode_core.loop.workflow import Worked, Workflow
 from autonode_core.models import Decoding, Engine, ModelManifest
-from autonode_core.policy import AcceptancePolicy, AccessPolicy, Identity, Role
+from autonode_core.policy import AcceptancePolicy, AccessPolicy, Identity, Role, Use
 from autonode_core.release import Bundle, Rollout, in_use, recover, withdraw
 from autonode_core.selection import CausePolicy, DiagnosisPolicy, TrialPolicy, TuningPolicy
 from autonode_core.store import Ledger, Session
@@ -125,6 +132,9 @@ class Plan:
     reserved_share: float = 0.1
     # How many kinds of request a test needs at least.
     minimum_groups: int = 20
+    # How many notes from earlier work every model is shown with a request, in live work and in
+    # tests alike. Turning it on changes what the live models do, so people decide it.
+    memory: int = 0
     # How many attempts and copies run at once.
     parallel: int = 4
 
@@ -157,6 +167,8 @@ class Deployment:
         self.access, self.acceptance, self.plan = access, acceptance, plan
         if workflow.by_rubric and SERIOUS_ERROR not in acceptance.unacceptable_errors:
             raise ContractError("no_limit", f"the pass marks do not mention {SERIOUS_ERROR}")
+        if plan.memory:
+            environment = {**environment, "memory": str(plan.memory)}
         self.base, self.environment = base, environment
         self.now, self.wait = now, wait or pause(5)
         self.ledger = ledger or Ledger(folder / f"{self.name}.sqlite")
@@ -186,6 +198,9 @@ class Deployment:
         self._tasks_to = 0
         self.router = Router(self._serving, folder / f"{self.name}-served.jsonl")
         self._relived: tuple[tuple[int, int | None], list[Lived]] | None = None
+        self._memory: Memory | None = None
+        self._memory_to = 0
+        self._recalling = threading.Lock()
 
     def session(self, role: str) -> Session:
         who = next(i for i in self.access.identities if i.role == role)
@@ -286,7 +301,8 @@ class Deployment:
 
     def engine_of(self, bundle: str) -> Engine:
         if bundle not in self._engines:
-            self._engines[bundle] = self.platform.engine(self.model_in(bundle))
+            engine = self.platform.engine(self.model_in(bundle))
+            self._engines[bundle] = Recalling(engine, self.memory) if self.plan.memory else engine
         return self._engines[bundle]
 
     def in_use(self) -> str:
@@ -315,6 +331,46 @@ class Deployment:
             found = relive(*sessions, self.workflow, self.plan.observation, cutoff)
             self._relived = when, found
         return self._relived[1]
+
+    def library(self, purpose: Purpose) -> list[Expertise]:
+        """What the library allows for this, without what training may not see. Live work becomes
+        training material, so what a model looks up needs the same permission."""
+        found = usable(self.session("evaluator"), purpose, self.spec.task_family)
+        allowed = partial(self.access.allows, use=Use.TRAIN)
+        shown = [item.expertise.only(allowed) for item in found]
+        return [one for one in shown if all(map(allowed, one.policy_fields()))]
+
+    def free(self, worked: Worked, kept: Seen) -> bool:
+        """Whether nothing of it is used for measuring, now or later. kept is what the tests
+        hold."""
+        workflow = self.workflow
+        return (
+            request_mark(workflow, worked.case) not in kept.requests
+            and group_mark(workflow, worked.case) not in kept.groups
+            and not self.is_reserved(workflow.group_of(worked.case))
+        )
+
+    def memory(self) -> Memory:
+        """What a model may look up at this moment: the corrected requests, and the library. It is
+        put together again after every correction, withdrawal and change of the library."""
+        with self._recalling:
+            session = self.session("evaluator")
+            now, since = session.position(), self._memory_to
+            kinds: tuple[type[Record], ...] = Correction, Revocation, Expertise, StatusChange
+            if self._memory is None or any(session.all(kind, after=since) for kind in kinds):
+                kept = self.exams.kept(self.workflow)
+                worked = [
+                    one.worked
+                    for one in self.lived()
+                    if one.worked and not one.outcome.success and self.free(one.worked, kept)
+                ]
+                # A test that is made later must not ask what was shown.
+                self.remember(self.learned().and_also(self.workflow, [w.case for w in worked]))
+                entries = from_work(self.workflow, worked)
+                entries += from_library(self.library(Purpose.LOOK_UP))
+                self._memory = Memory(entries, self.plan.memory)
+            self._memory_to = now
+            return self._memory
 
     def withdrawn(self) -> frozenset[str]:
         """The tasks whose permission was taken back, up to this moment, and the library items on
@@ -606,9 +662,13 @@ class Deployment:
             {n: [c.model_dump(mode="json") for c in cases] for n, cases in sets.items()}
         )
         key = f"measure/{self.work}/{model}/{'+'.join(sets)}/{known[7:19]}"
-        found = self._result(
-            key, lambda: self.platform.measure(key, self.work, model, sets), permit
-        )
+        about: tuple[Any, ...] = self.work, model, sets
+        if self.plan.memory:
+            # As in live work.
+            memory, texts = self.memory(), {opening(c) for cases in sets.values() for c in cases}
+            notes = {text: memory.recall(text).text for text in sorted(texts)}
+            key, about = f"{key}/{digest_of(notes)[7:19]}", (*about, notes)
+        found = self._result(key, lambda: self.platform.measure(key, *about), permit)
         receipts = [
             Receipt.model_validate_json(line) for name in sets for line in found[name]["receipts"]
         ]

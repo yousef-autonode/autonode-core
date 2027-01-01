@@ -276,15 +276,15 @@ class _Trials:
         }
         ranked = sorted(gains, key=lambda name: (-gains[name], name))
         if effort == self._policy.efforts[0]:
-            versions: dict[tuple[str, ...], list[str]] = {}
+            versions: dict[str, list[str]] = {}
             for recipe in recipes:
-                versions.setdefault(recipe.stages, []).append(recipe.name)
+                versions.setdefault(recipe.kind, []).append(recipe.name)
             return [
                 recipe
                 for recipe in recipes
                 if recipe.name
-                in [name for name in ranked if name in versions[recipe.stages]][
-                    : math.ceil(len(versions[recipe.stages]) / 2)
+                in [name for name in ranked if name in versions[recipe.kind]][
+                    : math.ceil(len(versions[recipe.kind]) / 2)
                 ]
             ]
         best = ranked[: max(self._policy.keep, math.ceil(len(recipes) / 2))]

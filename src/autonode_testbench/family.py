@@ -24,3 +24,5 @@ class Family:
     label: Callable[[str], str]
     # The inputs that make two cases the same request.
     duplicate_on: tuple[str, ...]
+    # Why the expert's answer is right, where the answer does not say it.
+    explain: Callable[[Case], str] = lambda case: ""

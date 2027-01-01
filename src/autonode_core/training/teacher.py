@@ -41,7 +41,8 @@ class Corrected:
         self, messages: list[Message], tools: list[dict[str, Any]], decoding: Decoding
     ) -> Generation:
         note = self._notes[messages[1]["content"]]
-        return self._engine.generate(instruct(messages, note), tools, decoding)
+        told = instruct(messages, note) if note else messages
+        return self._engine.generate(told, tools, decoding)
 
 
 def instruct(messages: list[Message], extra: str) -> list[Message]:

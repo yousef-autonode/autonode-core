@@ -6,8 +6,10 @@ from autonode_core.training.demonstrations import (
     encode,
     segments,
 )
+from autonode_core.training.explain import explained
 from autonode_core.training.lesson import JOBS, Lesson, teach
 from autonode_core.training.practice import Group, Mastery, Practice, TaskChoice, worth
+from autonode_core.training.prefer import PreferenceJob, prefer
 from autonode_core.training.reinforce import ReinforcementJob, reinforce
 from autonode_core.training.rollouts import (
     Codec,
@@ -60,6 +62,7 @@ __all__ = [
     "LocalWorker",
     "Mastery",
     "Practice",
+    "PreferenceJob",
     "ReinforcementJob",
     "RewardWatch",
     "Rollout",
@@ -76,10 +79,12 @@ __all__ = [
     "distill_tokens",
     "encode",
     "encode_all",
+    "explained",
     "export",
     "grouped",
     "note_marks",
     "outcome_reward",
+    "prefer",
     "reinforce",
     "renderer",
     "require_fresh",

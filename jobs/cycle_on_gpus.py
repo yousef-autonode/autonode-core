@@ -85,6 +85,10 @@ def teach_once(
         folder, manifest = _folder(start)
         workflow = WORKFLOWS[work]
         chosen = Method(method)
+        teacher = None
+        if chosen is Method.TOKEN_DISTILLATION:
+            where, which = _folder(TEACHER)
+            teacher = which, where
         metrics, exported = teach(
             chosen,
             JOBS[chosen].model_validate_json(job_json),
@@ -92,6 +96,7 @@ def teach_once(
             (manifest, folder),
             (workflow.spec, workflow.simulator, workflow.reward),
             WEIGHTS / "candidates" / name,
+            teacher=teacher,
         )
         weights.commit()
         return metrics, exported.model_dump_json()
@@ -170,7 +175,13 @@ def _folder(model: str) -> tuple[Path, Any]:
     **{**common, "max_containers": 5},
 )
 @watched(60 * 60)
-def measure_once(key: str, work: str, model: str, sets: dict[str, list[Any]]) -> Any:
+def measure_once(
+    key: str,
+    work: str,
+    model: str,
+    sets: dict[str, list[Any]],
+    notes: dict[str, str] | None = None,
+) -> Any:
     from autonode_core.environments import Case
     from autonode_core.loop import measure_sets
     from autonode_core.models import serve
@@ -181,7 +192,7 @@ def measure_once(key: str, work: str, model: str, sets: dict[str, list[Any]]) ->
         cases = {name: [Case.model_validate(case) for case in of] for name, of in sets.items()}
         workflow = WORKFLOWS[work]
         with serve(*_folder(model), workflow.context) as engine:
-            return measure_sets(workflow, engine, cases)
+            return measure_sets(workflow, engine, cases, notes=notes)
 
     return once(key, do)
 
@@ -252,6 +263,10 @@ class Modal:
     ) -> None:
         """first is the manifest of the base that the deployment began with, one of models/. Without
         it, the usual one."""
+        from autonode_core.cli import load_definition
+        from autonode_core.models import ModelManifest
+
+        self.teacher_model = load_definition(ModelManifest, ROOT / TEACHER_PATH)
         # Another run of this job must do its own work.
         self._run, self._first = run, first
         self._clock, self._began = clock, clock()
@@ -293,10 +308,12 @@ class Modal:
         told = questions.model_copy(update={"model": model}).model_dump_json()
         return self._started(key, question_once.spawn(f"{self._run}/{key}", told))
 
-    def measure(self, key: str, work: str, model: str, sets: Any) -> Any:
+    def measure(
+        self, key: str, work: str, model: str, sets: Any, notes: dict[str, str] | None = None
+    ) -> Any:
         self._begin()
         sent = {name: [c.model_dump(mode="json") for c in cases] for name, cases in sets.items()}
-        about = work, self._named(model), sent
+        about = work, self._named(model), sent, notes
         return self._started(key, measure_once.spawn(f"{self._run}/{key}", *about))
 
     def attach(self, call_id: str) -> Any:
