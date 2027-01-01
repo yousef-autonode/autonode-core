@@ -19,11 +19,13 @@ from autonode_core.models.agent import opening_messages
 from autonode_core.models.manifest import ModelManifest, load_weights
 from autonode_core.models.vllm import tool_call_parser
 from autonode_core.rubrics import require_action_check, require_asked, require_trusted
+from autonode_core.training.practice import Practice, TaskChoice, load_groups, save_groups
 from autonode_core.training.rollouts import (
     Codec,
     RewardWatch,
     Rollout,
     collect,
+    grouped,
     note_marks,
     outcome_reward,
     require_fresh,
@@ -52,6 +54,8 @@ class ReinforcementJob(TrainingJob):
     max_minutes: float = Field(default=110, gt=0)
     # With separate workers, how many steps old the model that practises may be.
     max_lag: int = Field(default=0, ge=0)
+    # Practise mostly what the model sometimes solves. None takes every task in turn.
+    choice: TaskChoice | None = TaskChoice()
 
 
 def reinforce(
@@ -111,6 +115,7 @@ def reinforce(
     if len(by_opening) != len(cases):
         raise ContractError("ambiguous_cases", "two cases open with the same message")
 
+    practice = Practice(cases, job.choice, job.seed)
     helpers = Workers(workers, job.max_lag) if workers else None
     differences: list[float] = []
 
@@ -134,8 +139,13 @@ def reinforce(
                 kept = ("adapter_config.json", "adapter_model.safetensors")
                 return {name: Path(place, name).read_bytes() for name in kept}
 
-        chosen = [by_opening[prompt[1]["content"]] for prompt in prompts]
         now = step = trainer.state.global_step
+        if job.choice is None:
+            chosen = [by_opening[prompt[1]["content"]] for prompt in prompts]
+        else:
+            # The trainer only needs to get back the tokens, not to know whose they are.
+            tasks = practice.pick(now, len(prompts) // job.attempts)
+            chosen = [case for case in tasks for _ in range(job.attempts)]
         if helpers is not None:
             step = helpers.keep_up(now, adapter)
         ask = helpers.sample if helpers is not None else sample
@@ -147,10 +157,13 @@ def reinforce(
             theirs, ours = _both_scores(trainer, rollouts[: job.batch_size])
             differences.append(require_parity(theirs, ours))
             print(f"workers differ by {differences[0]:.4f} per token", flush=True)
-        rewards = without_open(rollouts, [pay(rollout.score) for rollout in rollouts])
-        if by_rubric:
-            note_marks(output / "marks.jsonl", now, rollouts, rewards)
-        latest = watch.add(rollouts, rewards)
+        earned = [pay(rollout.score) for rollout in rollouts]
+        rewards = without_open(rollouts, earned)
+        note_marks(output / "marks.jsonl", now, rollouts, rewards, job.attempts)
+        known = {group.case_id for group in practice.groups}
+        practice.add(grouped(grader, rollouts, earned, job.attempts, now, known))
+        save_groups(groups, practice.groups)
+        latest = watch.add(rollouts, rewards, practice.groups if job.choice else None)
         notes.write_text(json.dumps(watch.history))
         print(f"step {now}", {k: round(v, 3) for k, v in latest.items()}, flush=True)
         # An attempt over the limit is cut, and what was cut simply does not train.
@@ -172,12 +185,13 @@ def reinforce(
                 control.should_save = control.should_training_stop = True
 
     output.mkdir(parents=True, exist_ok=True)
-    notes = output / "watch.json"
+    notes, groups = output / "watch.json", output / "groups.json"
     checkpoint = get_last_checkpoint(str(output))
     if checkpoint is not None:
         # One entry per step. Those after the checkpoint are done again.
         done = int(checkpoint.rsplit("-", 1)[1])
         watch.history = json.loads(notes.read_text())[:done]
+        practice.add(load_groups(groups, done))
     trainer = GRPOTrainer(
         model=load_weights(manifest, folder),
         reward_funcs=given_reward,
@@ -222,7 +236,7 @@ def reinforce(
     try:
         trainer.train(resume_from_checkpoint=checkpoint)
     except ContractError as problem:
-        if problem.code != "reward_not_trusted":
+        if problem.code not in ("reward_not_trusted", "no_tasks"):
             raise
         stopped = str(problem)
         print("stopped early:", stopped, flush=True)
@@ -234,6 +248,7 @@ def reinforce(
         "planned_steps": trainer.state.max_steps,
         "resumed_from": checkpoint,
         "watch": watch.history,
+        "practice": practice.report(),
         "workers": vars(helpers.stats) | {"difference": differences} if helpers else None,
         "losses": {e["step"]: e["loss"] for e in history if "loss" in e},
         "trl": [{k: v for k, v in e.items() if "sampling" in k or "clip" in k} for e in history],

@@ -7,12 +7,14 @@ from autonode_core.training.demonstrations import (
     segments,
 )
 from autonode_core.training.lesson import JOBS, Lesson, teach
+from autonode_core.training.practice import Group, Mastery, Practice, TaskChoice, worth
 from autonode_core.training.reinforce import ReinforcementJob, reinforce
 from autonode_core.training.rollouts import (
     Codec,
     RewardWatch,
     Rollout,
     collect,
+    grouped,
     note_marks,
     outcome_reward,
     require_fresh,
@@ -51,12 +53,16 @@ __all__ = [
     "Decision",
     "Demonstration",
     "Encoded",
+    "Group",
     "Instructed",
     "Lesson",
+    "Mastery",
+    "Practice",
     "ReinforcementJob",
     "RewardWatch",
     "Rollout",
     "SelfDistillationJob",
+    "TaskChoice",
     "TokenDistillationJob",
     "TrainingJob",
     "VllmWorker",
@@ -69,6 +75,7 @@ __all__ = [
     "encode",
     "encode_all",
     "export",
+    "grouped",
     "note_marks",
     "outcome_reward",
     "reinforce",
@@ -84,4 +91,5 @@ __all__ = [
     "train",
     "vocabulary_problems",
     "without_open",
+    "worth",
 ]

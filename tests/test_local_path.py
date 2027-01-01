@@ -170,6 +170,7 @@ def test_a_small_model_learns_and_works_without_a_gpu(ledger, policy, tmp_path: 
     assert first["steps"] == 2 and first["workers"]["published"] == 1
     then = practise()
     assert then["resumed_from"] is not None and then["steps"] == 4 and len(then["watch"]) == 4
+    assert then["practice"]["groups"] == 4 and then["practice"]["attempts"] == 16
     assert then["workers"]["failures"] == 0 and then["workers"]["difference"][0] < 0.01
     assert any(step["success"] for step in then["watch"])
     assert all(helper.asked for helper in helpers)
@@ -348,3 +349,16 @@ def test_a_small_model_practises_for_the_points_of_a_rubric(tmp_path: Path) -> N
     assert paid == [-1 if mark["errors"] else mark["points"] for mark in marks]
     print("points at first and at last:", sum(paid[:48]) / 48, sum(paid[-48:]) / 48)
     assert sum(paid[-48:]) > sum(paid[:48])
+
+
+def test_choosing_tasks_by_difficulty_teaches_more_and_loses_nothing() -> None:
+    """The same model and number of attempts, measured on other cases. practice_trial.py repeats
+    it with other models."""
+    pytest.importorskip("trl")
+    import practice_trial
+
+    found = practice_trial.trial(0, InProcess)
+    print(found)
+    before, in_turn, chosen = found["before"], found["in_turn"], found["chosen"]
+    assert chosen["torn"] > before["torn"] + 0.2 and chosen["torn"] >= in_turn["torn"]
+    assert min(before["sure"], chosen["sure"]) > 0.95 and not chosen["stopped"]

@@ -5,7 +5,7 @@ They run through the same runner, agent and grader as every other attempt.
 
 import json
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -17,6 +17,7 @@ from autonode_core.evaluation import CaseScore, Grader, grade
 from autonode_core.models.agent import ModelAgent, template_messages
 from autonode_core.models.engine import Decoding, Generation, Message
 from autonode_core.training.demonstrations import Render, Tokenize
+from autonode_core.training.practice import Group, worth
 from autonode_core.workflows import TaskSpec
 
 # Prompts as tokens, to each reply's tokens and the log probability of every one of them.
@@ -241,20 +242,75 @@ def without_open(rollouts: Sequence[Rollout], rewards: Sequence[float | None]) -
     ]
 
 
+def grouped(
+    grader: Grader,
+    rollouts: Sequence[Rollout],
+    earned: Sequence[float | None],
+    attempts: int,
+    step: int,
+    known: Collection[str] = (),
+) -> list[Group]:
+    """What each task showed. Attempts at one task follow each other. The first attempt at a task
+    that is not known yet is graded twice, since a grader that changes its mind teaches noise."""
+    found = []
+    for start in range(0, len(rollouts), attempts):
+        same = rollouts[start : start + attempts]
+        receipt, scores = same[0].receipt, [rollout.score for rollout in same]
+        paid = [one for one in earned[start : start + attempts] if one is not None]
+        again = scores[0] if receipt.case_id in known else grade(grader, receipt)
+        found.append(
+            Group(
+                step=step,
+                case_id=receipt.case_id,
+                kinds=receipt.slices,
+                rewards=tuple(paid),
+                unsettled=len(same) - len(paid),
+                steady=_verdict(again) == _verdict(scores[0]),
+                success=sum(s.success and not s.errors for s in scores) / len(same),
+                serious_errors=sum(bool(s.errors) for s in scores) / len(same),
+                invalid=sum(s.invalid for s in scores) / len(same),
+                reply_tokens=sum(sum(r.written) for r in same) / len(same),
+            )
+        )
+    return found
+
+
+def _verdict(score: CaseScore) -> tuple[object, ...]:
+    return score.success, score.errors, score.points, score.doubt
+
+
 def note_marks(
-    path: Path, step: int, rollouts: Sequence[Rollout], rewards: Sequence[float]
+    path: Path,
+    step: int,
+    rollouts: Sequence[Rollout],
+    rewards: Sequence[float],
+    attempts: int | None = None,
 ) -> None:
     """Adds one line for each attempt: its reward, and what every criterion added or took away.
+    With the number of attempts at each task, also what it was worth next to the others.
     A step that is done again after a crash replaces what was noted for it and later ones."""
     kept = []
     if path.exists():
         # The last line may be cut off.
         lines = path.read_text(encoding="utf-8").split("\n")[:-1]
         kept = [line for line in lines if json.loads(line)["step"] < step]
-    for rollout, reward in zip(rollouts, rewards, strict=True):
+    for number, (rollout, reward) in enumerate(zip(rollouts, rewards, strict=True)):
         about = {"step": step, "reward": reward, **rollout.score.model_dump(mode="json")}
+        if attempts is not None:
+            start = number - number % attempts
+            about["worth"] = round(worth(rewards[start : start + attempts])[number - start], 3)
         kept.append(json.dumps(about, ensure_ascii=False))
     path.write_text("".join(f"{line}\n" for line in kept), encoding="utf-8")
+
+
+def _told(group: Group) -> dict[str, float]:
+    return {
+        "reward": sum(group.rewards) / max(len(group.rewards), 1),
+        "success": group.success,
+        "serious_errors": group.serious_errors,
+        "invalid": group.invalid,
+        "reply_tokens": group.reply_tokens,
+    }
 
 
 @dataclass
@@ -267,7 +323,14 @@ class RewardWatch:
     max_growth: float | None = None
     history: list[dict[str, float]] = field(default_factory=list)
 
-    def add(self, rollouts: Sequence[Rollout], rewards: Sequence[float]) -> dict[str, float]:
+    def add(
+        self,
+        rollouts: Sequence[Rollout],
+        rewards: Sequence[float],
+        groups: Sequence[Group] | None = None,
+    ) -> dict[str, float]:
+        """groups, all so far, are needed if tasks are chosen by difficulty. Results then fall
+        because the tasks get harder, so each task is compared only with itself or its kind."""
         count = len(rollouts)
         by_case: dict[str, set[float]] = {}
         for rollout, reward in zip(rollouts, rewards, strict=True):
@@ -284,7 +347,10 @@ class RewardWatch:
             "doubt": sum(r.score.doubt for r in rollouts) / count,
         }
         self.history.append(latest)
-        self._check()
+        if groups is None:
+            self._check()
+        else:
+            self._check_alike(groups)
         return latest
 
     def _check(self) -> None:
@@ -294,6 +360,35 @@ class RewardWatch:
             self._mean(self.history[: self.window]),
             self._mean(self.history[-self.window :]),
         )
+        self._compare(first, last)
+
+    def _check_alike(self, groups: Sequence[Group]) -> None:
+        steps = sorted({group.step for group in groups})
+        if len(steps) < 2 * self.window:
+            return
+        late, early = steps[-self.window], steps[self.window - 1]
+        by_case: dict[str, Group] = {}
+        by_kind: dict[tuple[str, ...], list[dict[str, float]]] = {}
+        for group in groups:
+            if group.step < late:
+                by_case.setdefault(group.case_id, group)
+            if group.step <= early:
+                by_kind.setdefault(group.kinds, []).append(_told(group))
+        before, after = [], []
+        for group in groups:
+            if group.step < late:
+                continue
+            if group.case_id in by_case:
+                before.append(_told(by_case[group.case_id]))
+            elif group.kinds in by_kind:
+                before.append(self._mean(by_kind[group.kinds]))
+            else:
+                continue
+            after.append(_told(group))
+        if len(after) >= self.window:
+            self._compare(self._mean(before), self._mean(after))
+
+    def _compare(self, first: dict[str, float], last: dict[str, float]) -> None:
         change = {name: last[name] - first[name] for name in first}
         worse = [
             name

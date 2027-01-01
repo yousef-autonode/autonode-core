@@ -134,6 +134,18 @@ Some work ends in written text, not in changed systems. `autonode_core.rubrics` 
 
 How a release compares points, which method suits a task, and which work to begin with are not decided, so none of it is here: a release still counts passes. No judge model has been chosen or run on a GPU. `tests/test_local_path.py` runs the whole path with a tiny model on an ordinary computer.
 
+## Choosing what to practise
+
+Reinforcement learning compares attempts at one task, so a task that is always or never solved teaches nothing. `training/practice.py` picks the tasks (`TaskChoice` in the job; `None` takes every task in turn).
+
+- What the model can do is read from its latest attempts at each task: new, sometimes solved, mastered or never solved. Most practice goes to the tasks in between, in proportion to how much their attempts differ. A tenth each goes to mastered tasks, to notice forgetting, and to unsolved ones, because a few failures do not prove a task impossible. These shares are starting values.
+- A task that was never tried is judged by others of its kind (`slices`).
+- The first attempt at each task is graded twice. A grader that changes its mind, or cannot settle most attempts, takes the task out of practice, and `for_review` names it for a person.
+- Chosen tasks get harder, so success falls without harm. The rule that stops training when results get worse then compares each task with its own first result, or with its kind.
+- `marks.jsonl` says what each attempt was worth next to the others at its task. The run reports its useful groups per 1,000 attempts, and `exhausted` when nothing is left to learn from. `groups.json` holds what the choice is based on, so a run goes on with the same choices after a crash.
+
+On five tiny models (`tests/practice_trial.py`), 256 attempts raised the harder kinds on separate cases from 54% to 97%, against 88% when the same number was taken in turn. The easy kinds stayed at 99% or more. That shows that the machinery works, not how much it helps a real model.
+
 ## Training on several machines
 
 - `reinforce(..., workers=...)` leaves the practice attempts to other machines. The trainer sends them
