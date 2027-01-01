@@ -20,7 +20,7 @@ from autonode_core.contracts.migrations import ParsedRecord, parse_record
 from autonode_core.contracts.records import Task
 from autonode_core.data.lineage import affected_by
 from autonode_core.errors import AutoNodeError, ContractError
-from autonode_core.library import impact_of
+from autonode_core.library import People, Website, impact_of
 from autonode_core.loop.service import Service
 from autonode_core.policy.acceptance import AcceptancePolicy
 from autonode_core.policy.access import AccessPolicy, Identity, Role
@@ -193,15 +193,43 @@ def _affected(args: argparse.Namespace) -> int:
     return 0
 
 
-def _serve(args: argparse.Namespace) -> int:
-    """The customer's settings are code, because the simulator and the graders are."""
-    module, _, name = args.service.partition(":")
+def _made(place: str) -> Any:
+    """What module:function returns. A customer's settings are code, because the simulator and the
+    graders are."""
+    module, _, name = place.partition(":")
     sys.path.insert(0, str(Path.cwd()))
     try:
         make = getattr(importlib.import_module(module), name)
     except (ImportError, AttributeError, ValueError) as error:
-        raise ContractError("no_such_service", f"{args.service}: {error}") from None
-    service: Service = make()
+        raise ContractError("no_such_service", f"{place}: {error}") from None
+    return make()
+
+
+def _person(args: argparse.Namespace) -> int:
+    people = People(args.file)
+    if args.remove:
+        people.remove(args.name)
+        print(f"{args.name} can no longer sign in")
+    else:
+        code = people.add(args.name, args.approves)
+        print(f"code for {args.name}, shown only now: {code}")
+    return 0
+
+
+def _interviews(args: argparse.Namespace) -> int:
+    website: Website = _made(args.website)
+    print(f"open at port {website.server_address[1]}", flush=True)
+    try:
+        website.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        website.server_close()
+    return 0
+
+
+def _serve(args: argparse.Namespace) -> int:
+    service: Service = _made(args.service)
     try:
         if args.once:
             service.tick()
@@ -268,6 +296,21 @@ def _parser() -> argparse.ArgumentParser:
     serve.add_argument("--every", type=float, default=60, help="seconds between two looks")
     serve.add_argument("--once", action="store_true", help="do what is due now, then stop")
     serve.set_defaults(run=_serve)
+
+    person = commands.add_parser(
+        "person", help="let an expert or approver use the website, or no longer"
+    )
+    person.add_argument("name")
+    person.add_argument("--file", type=Path, required=True, help="people.json of the deployment")
+    person.add_argument("--approves", action="store_true", help="may approve what experts said")
+    person.add_argument("--remove", action="store_true")
+    person.set_defaults(run=_person)
+
+    interviews = commands.add_parser(
+        "interviews", help="open the website where experts answer and approvers check"
+    )
+    interviews.add_argument("website", help="module:function, which returns a library.Website")
+    interviews.set_defaults(run=_interviews)
 
     schema = commands.add_parser("schema", help="print the JSON schema of a contract")
     schema.add_argument("kind", choices=sorted({**RECORD_TYPES, **DEFINITIONS}))

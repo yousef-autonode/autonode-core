@@ -5,7 +5,7 @@ Everything it knows is on disk, so after a crash a new one carries on where the 
 
 import json
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -43,7 +43,15 @@ from autonode_core.data import Affected, affected_by, learned_from, near_key
 from autonode_core.environments import Case, Receipt
 from autonode_core.errors import ContractError
 from autonode_core.evaluation import CaseScore, grade_all
-from autonode_core.library import Impact, impact_of, stopped
+from autonode_core.library import (
+    Impact,
+    Interviews,
+    People,
+    Suggest,
+    Website,
+    impact_of,
+    stopped,
+)
 from autonode_core.loop.evidence import Lived, relive
 from autonode_core.loop.exams import (
     CaseSets,
@@ -58,7 +66,7 @@ from autonode_core.loop.platform import Asked, Platform, Questions, Sets, pause
 from autonode_core.loop.router import Router
 from autonode_core.loop.workflow import Workflow
 from autonode_core.models import Decoding, Engine, ModelManifest
-from autonode_core.policy import AcceptancePolicy, AccessPolicy
+from autonode_core.policy import AcceptancePolicy, AccessPolicy, Identity, Role
 from autonode_core.release import Bundle, Rollout, in_use, recover, withdraw
 from autonode_core.selection import DiagnosisPolicy, TrialPolicy, TuningPolicy
 from autonode_core.store import Ledger, Session
@@ -170,6 +178,32 @@ class Deployment:
     def session(self, role: str) -> Session:
         who = next(i for i in self.access.identities if i.role == role)
         return self.ledger.session(self.access, who)
+
+    def interviews(
+        self, decisions: Sequence[str] = (), suggest: Suggest | None = None, held_out: float = 0.0
+    ) -> Interviews:
+        """Where experts are asked about their work. Nothing that a sealed test holds is shown."""
+        return Interviews(
+            self.session("reader"),
+            self.folder / f"{self.name}-interviews",
+            self.spec.task_family,
+            decisions,
+            suggest,
+            self.exams.shows,
+            held_out,
+        )
+
+    def website(
+        self, address: tuple[str, int], interviews: Interviews | None = None, secure: bool = True
+    ) -> Website:
+        """For experts and approvers. Each gets a code with the command autonode person."""
+
+        def approver(name: str) -> Session:
+            who = Identity(name=name, role=Role.APPROVER)
+            return self.ledger.session(self.access, who)
+
+        people = People(self.folder / "people.json")
+        return Website(address, interviews or self.interviews(), people, approver, secure)
 
     def close(self) -> None:
         self.ledger.close()

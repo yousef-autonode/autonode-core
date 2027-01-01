@@ -49,6 +49,7 @@ autonode dry-run valid/*.json --policy access_policy.json --identity capture --s
 | `capture/` | Records attempts without holding them up, and rebuilds them for training |
 | `data/` | Groups related cases, assigns splits, writes datasets, traces a withdrawn task |
 | `evaluation/` | Grades receipts, compares two models on matched cases, applies the thresholds |
+| `library/` | Asks experts about their decisions and keeps what they know: who said it, whether it holds, what depends on it |
 | `rubrics/` | Marks written answers with points, and checks an AI judge against people's marks |
 | `models/` | Pins a model's exact files, talks to a chat server, runs a model on many cases |
 | `training/` | Four methods: supervised, distillation, self-distillation, reinforcement learning |

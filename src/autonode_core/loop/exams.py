@@ -146,6 +146,11 @@ class Exams:
     def validation(self) -> CaseSets:
         return self.load(self.VALIDATION)
 
+    def shows(self, texts: Iterable[str]) -> bool:
+        """Whether any of these gives away a sealed test. Ask before showing them to anybody."""
+        texts = list(texts)
+        return any(leaks(self.load(name), texts) for name in (self.VALIDATION, *self.names()))
+
     def names(self) -> tuple[str, ...]:
         found = sorted(path.stem for path in self._folder.glob("*.json"))
         return tuple(name for name in found if name != self.VALIDATION)

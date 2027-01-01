@@ -1,3 +1,13 @@
+from autonode_core.library.interview import Ask, Gathered, Question, Setup, Talk, replay
+from autonode_core.library.interviews import (
+    Draft,
+    Interviews,
+    Suggest,
+    open_questions,
+    settle,
+    suggest_with,
+)
+from autonode_core.library.people import People, Person
 from autonode_core.library.shelf import (
     LIBRARY,
     Impact,
@@ -12,18 +22,34 @@ from autonode_core.library.shelf import (
     under_policy,
     usable,
 )
+from autonode_core.library.website import Website
 
 __all__ = [
     "LIBRARY",
+    "Ask",
+    "Draft",
+    "Gathered",
     "Impact",
+    "Interviews",
     "Item",
+    "People",
+    "Person",
+    "Question",
+    "Setup",
+    "Suggest",
+    "Talk",
     "Todo",
+    "Website",
     "declare",
     "impact_of",
     "items",
     "note_made",
+    "open_questions",
+    "replay",
     "response",
+    "settle",
     "stopped",
+    "suggest_with",
     "under_policy",
     "usable",
 ]

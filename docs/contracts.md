@@ -147,6 +147,21 @@ What people know about their work is kept in the ledger, as records that belong 
 - Once an item is withdrawn, or replaced for safety, a model that learned from it is neither tested nor released, and one in use is reported. So is everything that came from that item.
 - `loop.exams.leaks` finds the words of a sealed test in anything that is shown to a model, a teacher or an expert. It compares the words themselves, so it needs no planted marker.
 
+## Asking experts
+
+`library/interview.py` holds the questions and `library/website.py` the pages. `autonode person` gives somebody a code to sign in with, and `autonode interviews module:function` opens the website that `Deployment.website` returns. It runs inside the customer's network, behind a server that adds HTTPS.
+
+- An expert starts from one real decision, either told or looked up by the number of a captured request. They are asked what they knew, what settled it, why, and then what they would do if each fact were different. Then come other ways, what somebody new gets wrong, the rule and its exceptions. One conversation gives the decision, comparison, mistake, rule, exceptions, facts to look up and open questions as separate items.
+- A fact that the expert is not sure about becomes an open question. Nothing is guessed.
+- An open model may suggest changed facts (`suggest_with`). The expert answers each one, and the questions work without a model too.
+- A conversation is a function of its answers, so it can stop, go back and go on after a restart. Records are saved once the expert confirms them, and the answers are deleted then.
+- A second expert decides the same case before seeing the first decision. If only one can be right, both are disputed, nothing that came from them teaches, and an approver who took no side settles it (`settle`).
+- `offer_comparison` shows two answers without saying where they come from.
+- What came out later is asked last and kept apart.
+- `held_out` keeps a share of situations for tests. Everything about one case is on the same side, and no page shows a sealed test.
+
+Not shown yet: whether real experts find these questions clear, and how long they take. That needs real people.
+
 ## Choosing what to practise
 
 Reinforcement learning compares attempts at one task, so a task that is always or never solved teaches nothing. `training/practice.py` picks the tasks (`TaskChoice` in the job; `None` takes every task in turn).

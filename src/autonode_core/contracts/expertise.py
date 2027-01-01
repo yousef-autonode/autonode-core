@@ -135,7 +135,8 @@ class Expertise(Record):
             raise ValueError("what a test uses may not be used for anything else")
         if self.form is Form.FACT and Purpose.TRAIN in self.uses:
             raise ValueError("facts change, so they are looked up and not trained")
-        if self.form is Form.OPEN_QUESTION and self.uses:
+        # Marked for tests, it is only kept from everybody else.
+        if self.form is Form.OPEN_QUESTION and self.uses - {Purpose.TEST}:
             raise ValueError("an open question cannot be used before it is settled")
         if self.basis is Basis.POLICY and self.policy_version is None:
             raise ValueError("policy needs the version of the policy")

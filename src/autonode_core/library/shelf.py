@@ -7,6 +7,7 @@ from autonode_core.contracts.expertise import (
     Basis,
     Change,
     Expertise,
+    Form,
     Made,
     MadeKind,
     Purpose,
@@ -66,12 +67,16 @@ def items(session: Session) -> dict[str, Item]:
 
 
 def usable(session: Session, purpose: Purpose, task_family: str | None = None) -> list[Item]:
-    """Only what a named person approved, and only for what it was given for."""
-    ended = stopped(session)
+    """Only what a named person approved, and only for what it was given for. What came from a
+    disputed item waits until that is settled."""
+    shelf = items(session)
+    open_still = {name for name, one in shelf.items() if one.status is Status.DISPUTED}
+    ended = stopped(session) | _with_descendants(shelf, open_still)
     return [
         one
-        for name, one in items(session).items()
+        for name, one in shelf.items()
         if one.status is Status.APPROVED
+        and one.expertise.form is not Form.OPEN_QUESTION
         and name not in ended
         and purpose in one.expertise.uses
         and task_family in (None, one.expertise.task_family)
