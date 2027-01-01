@@ -193,6 +193,8 @@ function story(run, way, stage) {
   if (stage === "release") {
     const release = run.releases.at(-1);
     if (!release || !release.known) return ["Trying it on copies first", "Nobody sees these answers. Live work follows if they go well."];
+    const ended = { promote: "The new model is in use", rollback: "The new model was taken back" }[release.decision];
+    if (ended) return [ended, `${whole(release.solved)} of ${whole(release.known)} results on live work were right.`];
     return [
       `The new model answers ${percent(release.share)} of live work`,
       `${whole(release.known)} results are in. ${further(release)}One serious error is enough to take it back.`,

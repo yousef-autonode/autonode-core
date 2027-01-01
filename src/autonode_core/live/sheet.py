@@ -398,8 +398,9 @@ def as_text(value: Any) -> str:
 
 
 @harmless
-def note(text: str, alarm: bool = False) -> None:
-    if _run is not None:
+def note(text: str, alarm: bool = False, of: Store | None = None) -> None:
+    """of is where the sheets of whoever speaks are kept. Another's run does not take the note."""
+    if _run is not None and of in (None, _run._store):
         _run.note(text, alarm)
 
 

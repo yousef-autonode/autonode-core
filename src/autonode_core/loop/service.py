@@ -70,7 +70,9 @@ class Service:
             )
             with self._path.open("a") as file:
                 file.write(made.model_dump_json() + "\n")
-        live.note(text, alarm=needs_a_person)
+        # A run tells its own end, without what only people with access to the test may know.
+        if about != "cycle":
+            live.note(text, alarm=needs_a_person, of=self.deployment.sheets)
         self._send()
 
     def _send(self) -> None:

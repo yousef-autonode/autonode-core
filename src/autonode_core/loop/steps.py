@@ -1031,10 +1031,14 @@ class Steps:
             there.router.rollout = rollout
             return rollout
 
+        def show() -> None:
+            if rollouts:
+                live.thing("release", new.digest(), **rollouts[-1].standing())
+
         def wait() -> None:
             there.wait()
             there.tell(rollouts[-1], since)
-            live.thing("release", new.digest(), **rollouts[-1].standing())
+            show()
 
         try:
             released = roll_out(
@@ -1049,6 +1053,8 @@ class Steps:
             )
         finally:
             there.router.rollout = None
+            # Also how it ended, which is decided after the last wait.
+            show()
         if rollouts and rollouts[-1].receipt is not None:
             self._write("rollback.json", rollouts[-1].receipt.model_dump_json(indent=2))
         return released

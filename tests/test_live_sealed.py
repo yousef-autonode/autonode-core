@@ -1,12 +1,15 @@
 """What a whole run tells the people who watch never says how a kind of sealed case went."""
 
 import json
+from pathlib import Path
 from typing import Any
 
 import pytest
 from laptop import careless_everywhere, cycle
 
+from autonode_core import live
 from autonode_core.live import Folder, View
+from autonode_core.loop import Service
 
 
 @pytest.mark.parametrize("passes", [True, False])
@@ -49,6 +52,9 @@ def test_no_kind_of_sealed_case_is_ever_told(
     told = desk.journal.result(end.cycle_id, "test") or ""
     assert any(kind in told for kind in kinds)
     assert bool(test["reason"] == "passed every mark") == passes
+    if passes:
+        # The last word about a release is how it ended.
+        assert end.ending == "promote" and run["releases"][-1]["decision"] == "promote"
     assert saved
     for text in saved:
         about = json.loads(text)
@@ -56,3 +62,15 @@ def test_no_kind_of_sealed_case_is_ever_told(
             shown = json.dumps([about["things"], about["notes"], about["problem"]])
             assert not [kind for kind in kinds if kind in shown]
         assert not [one for one in sealed if json.dumps(one)[1:-1] in text]
+
+
+def test_a_notice_reaches_only_the_page_of_its_own_run(make: Any, tmp_path: Path) -> None:
+    desk = make()
+    service = Service(desk)
+    for place in (Folder(tmp_path / "another"), desk.sheets):
+        with live.leading(place, "a run", cycle="c"):
+            service.notice("cycle", "quarantine: worse on order cases by 0.200")
+            service.notice("engine", f"it stopped while {place.path.name} ran")
+    another, own = (View(place).run("c") for place in (Folder(tmp_path / "another"), desk.sheets))
+    assert another is not None and own is not None and another["notes"] == []
+    assert [note["text"] for note in own["notes"]] == ["it stopped while live ran"]
