@@ -5,7 +5,7 @@ Everything it knows is on disk, so after a crash a new one carries on where the 
 
 import json
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -31,6 +31,7 @@ from autonode_core.continual import (
 )
 from autonode_core.contracts import (
     Evaluation,
+    Method,
     Outcome,
     Release,
     ReleaseDecision,
@@ -62,16 +63,22 @@ from autonode_core.loop.exams import (
     request_mark,
     reserved,
 )
-from autonode_core.loop.platform import Asked, Platform, Questions, Sets, pause
+from autonode_core.loop.platform import (
+    UNTRAINED,
+    Asked,
+    Platform,
+    Questions,
+    Sets,
+    pause,
+    untrained_name,
+)
 from autonode_core.loop.router import Router
 from autonode_core.loop.workflow import Workflow
 from autonode_core.models import Decoding, Engine, ModelManifest
 from autonode_core.policy import AcceptancePolicy, AccessPolicy, Identity, Role
 from autonode_core.release import Bundle, Rollout, in_use, recover, withdraw
-from autonode_core.selection import DiagnosisPolicy, TrialPolicy, TuningPolicy
+from autonode_core.selection import CausePolicy, DiagnosisPolicy, TrialPolicy, TuningPolicy
 from autonode_core.store import Ledger, Session
-
-UNTRAINED = "untrained"
 
 
 @dataclass(frozen=True)
@@ -89,6 +96,8 @@ class Plan:
             minimum_failures=20, maximum_outside_share=0.3, enough_repaired=0.9
         )
     )
+    # Tries some failures again with one thing changed at a time. None leaves that out.
+    causes: CausePolicy | None = field(default_factory=CausePolicy)
     # Looks for the best settings of each method first, all under the same limits.
     tuning: TuningPolicy | None = None
     # The compute for finding out which methods can be tried at all.
@@ -100,6 +109,9 @@ class Plan:
     minimum_examples: int = 20
     # At full effort. Reinforcement learning is measured in steps, the others in requests.
     reinforcement_steps: int = 150
+    # Settings for every job of a method, such as more passes for a small model. What tuning or a
+    # recipe says comes first.
+    settings: Mapping[Method, Mapping[str, Any]] = field(default_factory=dict)
     parallel_trials: int = 1
     # Copied to a candidate before it handles anything itself.
     shadowed: int = 100
@@ -165,7 +177,7 @@ class Deployment:
             self.know(UNTRAINED, base)
         elif base.digest() not in json.loads(self._models.read_text()):
             # Earlier models still come from the earlier base, which keeps its name.
-            self.know(f"{UNTRAINED}-{base.digest()[7:19]}", base)
+            self.know(untrained_name(base), base)
         self._engines: dict[str, Engine] = {}
         self._deciding = threading.Lock()
         self._current: str | None = None

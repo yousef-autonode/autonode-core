@@ -4,8 +4,6 @@ Slower than a vLLM server, but it needs nothing else running, so the whole path 
 answering works on a laptop.
 """
 
-import json
-import re
 import threading
 import time
 from pathlib import Path
@@ -14,9 +12,7 @@ from typing import Any
 from autonode_core.models.agent import template_messages
 from autonode_core.models.engine import Decoding, EngineError, Generation, Message
 from autonode_core.models.manifest import ModelManifest, load_weights
-
-_CALL = re.compile(r"<tool_call>\s*<function=([^>\s]+)>(.*?)</function>\s*</tool_call>", re.DOTALL)
-_ARGUMENT = re.compile(r"<parameter=([^>\s]+)>\n?(.*?)\n?</parameter>", re.DOTALL)
+from autonode_core.models.template import reader
 
 
 def device() -> str:
@@ -37,6 +33,7 @@ class LocalEngine:
         self._tokenizer = AutoTokenizer.from_pretrained(folder)
         self._model = load_weights(manifest, folder).to(device()).eval()
         self._stop = list(manifest.stop_token_ids)
+        self._read = reader(manifest.tool_format)
         self._limit = manifest.context_limit
         self._turn = threading.Lock()
 
@@ -79,32 +76,6 @@ class LocalEngine:
         text = self._tokenizer.decode(
             written[:-1] if finished else written, skip_special_tokens=False
         )
-        said, calls = read_calls(text, tools)
+        said, calls = self._read(text, tools)
         reason = "length" if not finished else "tool_calls" if calls else "stop"
         return Generation(said, calls, reason, count, len(written), latency_ms)
-
-
-def read_calls(text: str, tools: list[dict[str, Any]]) -> tuple[str, tuple[tuple[str, str], ...]]:
-    """Splits what the model wrote into text and tool calls, in the format of the Qwen models."""
-    known = {tool["function"]["name"]: tool["function"]["parameters"] for tool in tools}
-    calls = []
-    for name, body in _CALL.findall(text):
-        types = known.get(name, {}).get("properties", {})
-        arguments = {
-            key: _typed(value, types.get(key, {}).get("type", "string"))
-            for key, value in _ARGUMENT.findall(body)
-        }
-        calls.append((name, json.dumps(arguments, ensure_ascii=False)))
-    if not calls:
-        return text, ()
-    return text[: text.index("<tool_call>")].strip(), tuple(calls)
-
-
-def _typed(value: str, kind: str) -> Any:
-    if kind == "string":
-        return value
-    try:
-        return json.loads(value)
-    except ValueError:
-        # Left as it is, so the workflow's own check refuses it.
-        return value

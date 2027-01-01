@@ -34,6 +34,8 @@ STEADY_POINTS = 0.1
 # What is left of the reward if a call was not valid, even if the model recovered: a little less
 # than for doing it right at once. A starting value.
 LEFT_AFTER_INVALID = 0.9
+# The most a right result is worth if something that had to be looked at first was not.
+WITHOUT_A_CHECK = 0.5
 
 
 @dataclass(frozen=True)
@@ -135,10 +137,7 @@ class _TokenEngine:
             if not shown.startswith(so_far):
                 self.rewritten_turns += 1
             # Only the environment's words are new. The model's own tokens stay as it wrote them.
-            # The text ends with the model's turn, then the tool result's turn.
-            end = self.codec.end_of_turn
-            result_end = shown.rfind(end)
-            added = self.codec.tokenize(shown[shown.rfind(end, 0, result_end) + len(end) :])
+            added = self.codec.tokenize(self._since_reply(messages, tools, shown))
             self._extend(added, [0.0] * len(added), 0)
         ids, logprobs = self.together.ask(self.prompt_ids + self.completion_ids)
         if len(ids) != len(logprobs) or not ids:
@@ -151,6 +150,16 @@ class _TokenEngine:
         calls = calls if finished else []
         reason = "tool_calls" if calls else "stop" if finished else "length"
         return Generation(text, tuple(calls), reason, len(self.prompt_ids), len(ids), 0.0)
+
+    def _since_reply(self, messages: list[Message], tools: list[dict[str, Any]], shown: str) -> str:
+        """What the template puts after the model's last turn."""
+        last = max(i for i, message in enumerate(messages) if message["role"] == "assistant")
+        end = self.codec.end_of_turn
+        before = self.codec.render(template_messages(messages[: last + 1]), tools, False)
+        before = before[: before.rfind(end) + len(end)]
+        if not shown.startswith(before):
+            raise ContractError("template_mismatch", "the template rewrites earlier turns")
+        return shown[len(before) :]
 
     def _extend(self, ids: list[int], logprobs: list[float], by_model: int) -> None:
         self.completion_ids += ids
@@ -213,9 +222,9 @@ def outcome_reward(score: CaseScore) -> float | None:
     records do not show what happened."""
     if score.errors:
         return -1.0
-    if score.doubt == 1:
+    if score.doubt == 1 or _unfair(score):
         return None
-    return _after_invalid(score, 1.0 if score.success else 0.0)
+    return _less(score, 1.0 if score.success else 0.0)
 
 
 def rubric_reward(score: CaseScore) -> float | None:
@@ -224,10 +233,21 @@ def rubric_reward(score: CaseScore) -> float | None:
         raise ContractError("no_points", f"{score.case_id} was not marked by a rubric")
     if score.errors:
         return -1.0
-    return None if score.doubt > MAXIMUM_DOUBT else _after_invalid(score, score.points)
+    if score.doubt > MAXIMUM_DOUBT or _unfair(score):
+        return None
+    return _less(score, score.points)
 
 
-def _after_invalid(score: CaseScore, earned: float) -> float:
+def _unfair(score: CaseScore) -> bool:
+    """The guard stopped the right step by mistake. Failing after that teaches nothing."""
+    return score.hindered > 0 and not score.success
+
+
+def _less(score: CaseScore, earned: float) -> float:
+    """An invalid call costs a little. Without a required check, even the right result is worth no
+    more than half, since it was luck."""
+    if score.missed:
+        earned = min(earned, WITHOUT_A_CHECK)
     return earned * LEFT_AFTER_INVALID if score.invalid else earned
 
 

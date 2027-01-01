@@ -2,8 +2,6 @@
 
 import json
 import shutil
-import tempfile
-from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -14,12 +12,13 @@ from autonode_core.contracts import Method
 from autonode_core.errors import ContractError
 from autonode_core.evaluation import grade_all
 from autonode_core.models import Decoding, ModelManifest, opening_messages, run_cases
-from autonode_core.models.local import read_calls
+from autonode_core.models.template import TOOL_FORMATS
 from autonode_core.progress import Progress, WillNotFinish, watching
 from autonode_core.training import (
     JOBS,
     Demonstration,
     Lesson,
+    LocalWorker,
     ReinforcementJob,
     TokenDistillationJob,
     TrainingJob,
@@ -36,6 +35,7 @@ from autonode_core.training import (
 from autonode_testbench.helpdesk import HELPDESK, generate_cases
 from autonode_testbench.practice import make_demonstrations
 
+read_calls = TOOL_FORMATS["qwen3_coder"]
 TOOLS = [
     {
         "type": "function",
@@ -64,6 +64,18 @@ def test_a_reply_is_split_into_text_and_calls() -> None:
     assert len(read_calls(call + call, TOOLS)[1]) == 2
 
 
+def test_a_call_written_as_json_is_read_too() -> None:
+    read = TOOL_FORMATS["hermes"]
+    call = '<tool_call>\n{"name": "order", "arguments": {"item": "pen", "count": 3}}\n</tool_call>'
+    assert read(f"I will.\n{call}", TOOLS) == (
+        "I will.",
+        (("order", '{"item": "pen", "count": 3}'),),
+    )
+    # With one that nobody can read, none counts.
+    broken = call + "<tool_call>{oh}</tool_call>"
+    assert read(broken, TOOLS) == (broken, ())
+
+
 def test_a_small_model_learns_and_works_without_a_gpu(ledger, policy, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
     pytest.importorskip("trl")
     from autonode_core.models.local import LocalEngine
@@ -73,7 +85,7 @@ def test_a_small_model_learns_and_works_without_a_gpu(ledger, policy, tmp_path: 
     demos = make_demonstrations(ledger, policy, tmp_path / "rows", 0, cases=cases).demonstrations
     base = tmp_path / "base"
     manifest = make_tiny_model(base, [json.dumps(vars(d)) for d in demos])
-    examples = encode_all(base, demos, 8192)
+    examples = encode_all(base, manifest, demos, 8192)
 
     def solved(folder: Path, which: ModelManifest) -> int:
         engine = LocalEngine(folder, which)
@@ -151,7 +163,7 @@ def test_a_small_model_learns_and_works_without_a_gpu(ledger, policy, tmp_path: 
         save_every=1000,
         max_lag=1,
     )
-    helpers = [InProcess(tmp_path / "new", trained) for _ in range(2)]
+    helpers = [LocalWorker(tmp_path / "new", trained, 160) for _ in range(2)]
 
     def practise(stop_after: int | None = None) -> dict[str, Any]:
         about = HELPDESK.spec(), HELPDESK.simulator(), HELPDESK.reward(), cases
@@ -173,61 +185,6 @@ def test_a_small_model_learns_and_works_without_a_gpu(ledger, policy, tmp_path: 
     assert then["practice"]["groups"] == 4 and then["practice"]["attempts"] == 16
     assert then["workers"]["failures"] == 0 and then["workers"]["difference"][0] < 0.01
     assert any(step["success"] for step in then["watch"])
-    assert all(helper.asked for helper in helpers)
-
-
-class InProcess:
-    """A worker without a machine of its own."""
-
-    def __init__(self, folder: Path, manifest: ModelManifest) -> None:
-        from transformers import AutoModelForImageTextToText
-
-        self.base = AutoModelForImageTextToText.from_pretrained(folder, dtype=manifest.precision)
-        self.stop = list(manifest.stop_token_ids)
-        self.model: Any = None
-        self.step, self.asked = -1, 0
-
-    def load(self, step: int, adapter: Mapping[str, bytes]) -> None:
-        from peft import PeftModel
-
-        with tempfile.TemporaryDirectory() as place:
-            for name, content in adapter.items():
-                Path(place, name).write_bytes(content)
-            if self.model is None:
-                self.model = PeftModel.from_pretrained(self.base, place, str(step))
-            else:
-                self.model.load_adapter(place, str(step))
-        self.model.set_adapter(str(step))
-        self.step = step
-
-    def sample(
-        self, step: int, prompts: list[list[int]], seed: int
-    ) -> list[tuple[list[int], list[float]]]:
-        import torch
-
-        assert step == self.step
-        self.asked += len(prompts)
-        replies = []
-        for prompt in prompts:
-            ids = torch.tensor([prompt])
-            with torch.inference_mode():
-                made = self.model.generate(
-                    input_ids=ids,
-                    attention_mask=torch.ones_like(ids),
-                    max_new_tokens=160,
-                    do_sample=True,
-                    top_k=0,
-                    eos_token_id=self.stop,
-                    pad_token_id=2,
-                    output_scores=True,
-                    return_dict_in_generate=True,
-                )
-            written = made.sequences[0, len(prompt) :].tolist()
-            scores = [
-                float(made.scores[i][0].log_softmax(-1)[token]) for i, token in enumerate(written)
-            ]
-            replies.append((written, [min(p, 0.0) for p in scores]))
-        return replies
 
 
 def test_models_with_other_words_cannot_be_compared_word_by_word() -> None:
@@ -240,17 +197,20 @@ def test_models_with_other_words_cannot_be_compared_word_by_word() -> None:
     assert "split" in vocabulary_problems(ours, ours, [([0], [1, 0])])[0]
 
 
-def test_every_method_trains_through_the_same_door(ledger, policy, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+@pytest.mark.parametrize("which", ["make_tiny_model", "make_other_model"])
+def test_every_method_trains_through_the_same_door(  # type: ignore[no-untyped-def]
+    ledger, policy, tmp_path: Path, which: str
+) -> None:
     pytest.importorskip("trl")
     from autonode_core.models.local import LocalEngine
+    from autonode_testbench import tiny
     from autonode_testbench.practice import notes_for
-    from autonode_testbench.tiny import make_tiny_model
 
     cases = generate_cases(1, 2)
     demos = make_demonstrations(ledger, policy, tmp_path / "rows", 0, cases=cases).demonstrations
     notes = notes_for(cases)
     texts = [json.dumps(vars(d)) for d in demos] + list(notes.values())
-    manifest = make_tiny_model(tmp_path / "base", texts)
+    manifest = getattr(tiny, which)(tmp_path / "base", texts)
     start = manifest, tmp_path / "base"
     work = HELPDESK.spec(), HELPDESK.simulator(), HELPDESK.reward()
     lessons = {
@@ -272,11 +232,9 @@ def test_every_method_trains_through_the_same_door(ledger, policy, tmp_path: Pat
     for method, lesson in lessons.items():
         settings = {"batch_size": 2, "epochs": 1, "warmup_steps": 0, **few[method]}
         job = JOBS[method](base=manifest.digest(), dataset_id="local", **settings)
-        helpers = [InProcess(tmp_path / "base", manifest)]
         # Exactly what a worker elsewhere would get.
         sent = Lesson.from_json(json.loads(json.dumps(lesson.to_json())))
-        workers = helpers if method is Method.REINFORCEMENT else []
-        metrics, new = teach(method, job, sent, start, work, tmp_path / method, workers)
+        metrics, new = teach(method, job, sent, start, work, tmp_path / method)
         assert metrics["steps"] > 0 and metrics["seconds"] > 0
         assert new.derived_from == manifest.digest()
         # Attempts by random weights all fail alike, so there practice has nothing to learn from.
@@ -337,9 +295,8 @@ def test_a_small_model_practises_for_the_points_of_a_rubric(tmp_path: Path) -> N
         warmup_steps=0,
         learning_rate=2e-3,
     )
-    helpers = [InProcess(start[1], taught)]
     lesson = Lesson(cases=cases)
-    metrics, _ = teach(Method.REINFORCEMENT, job, lesson, start, work, tmp_path / "new", helpers)
+    metrics, _ = teach(Method.REINFORCEMENT, job, lesson, start, work, tmp_path / "new")
     assert metrics["steps"] == 20 and metrics["stopped"] is None
     [path] = (tmp_path / "new").rglob("marks.jsonl")
     marks = [json.loads(line) for line in path.read_text().splitlines()]
@@ -357,7 +314,7 @@ def test_choosing_tasks_by_difficulty_teaches_more_and_loses_nothing() -> None:
     pytest.importorskip("trl")
     import practice_trial
 
-    found = practice_trial.trial(0, InProcess)
+    found = practice_trial.trial(0)
     print(found)
     before, in_turn, chosen = found["before"], found["in_turn"], found["chosen"]
     assert chosen["torn"] > before["torn"] + 0.2 and chosen["torn"] >= in_turn["torn"]

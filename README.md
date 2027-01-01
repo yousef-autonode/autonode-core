@@ -71,7 +71,7 @@ code, because a workflow's simulator and judges are, and returns a `loop.Service
 - a `Workflow`: the task definition, a simulator, one judge for tests and another for training, and
   how to tell kinds of request apart;
 - a `Platform`, which starts the training and measuring jobs (`jobs/cycle_on_gpus.py` has one for
-  Modal);
+  Modal, and `loop.Here` runs them on the same computer);
 - the access and acceptance policies, and a folder of sealed tests written by someone with no part
   in the training.
 

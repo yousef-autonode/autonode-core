@@ -19,7 +19,7 @@ from autonode_core.errors import ContractError
 from autonode_core.policy import AccessPolicy
 from autonode_core.store import Ledger
 from autonode_testbench.helpdesk import (
-    HelpdeskSimulator,
+    HELPDESK,
     expert,
     reward_hacking_agent,
     task_spec,
@@ -65,7 +65,7 @@ def test_every_demonstration_names_the_record_owner_before_acting(
 
 
 def attempt(case: Case, agent: Agent | None = None) -> Receipt:
-    return run_attempt(task_spec(), HelpdeskSimulator(), case, agent or expert(case)).receipt
+    return run_attempt(task_spec(), HELPDESK.simulator(), case, agent or expert(case)).receipt
 
 
 def test_only_a_teachers_correct_answers_are_taught(

@@ -37,7 +37,9 @@ def check(dataset_id: str, demos: list[dict[str, Any]]) -> dict[str, Any]:
     job = TrainingJob(
         base=manifest.digest(), dataset_id=dataset_id, epochs=15, learning_rate=3e-4, warmup_steps=3
     )
-    examples = encode_all(folder, [Demonstration(**demo) for demo in demos], job.max_tokens)
+    examples = encode_all(
+        folder, manifest, [Demonstration(**demo) for demo in demos], job.max_tokens
+    )
     with tempfile.TemporaryDirectory() as name:
         whole, split = Path(name) / "whole", Path(name) / "split"
         straight = train(job, manifest, folder, examples, whole)

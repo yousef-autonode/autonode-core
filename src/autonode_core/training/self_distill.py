@@ -15,6 +15,7 @@ from pydantic import Field
 from autonode_core.errors import ContractError
 from autonode_core.models.agent import template_messages
 from autonode_core.models.manifest import ModelManifest, load_weights
+from autonode_core.models.template import load_tokenizer
 from autonode_core.training.demonstrations import Demonstration, Render
 from autonode_core.training.sft import TrainingJob, adapter_config, time_limit
 from autonode_core.training.teacher import instruct
@@ -68,7 +69,6 @@ def self_distill(
 ) -> dict[str, Any]:
     import torch
     from datasets import Dataset
-    from transformers import AutoTokenizer
     from trl.experimental.sdft import SDFTConfig, SDFTTrainer
     from trl.experimental.sdft.sdft_trainer import DemonstrationTeacherContextBuilder
 
@@ -114,18 +114,19 @@ def self_distill(
         report_to="none",
         disable_tqdm=True,
     )
-    tokenizer = AutoTokenizer.from_pretrained(folder)
+    tokenizer = load_tokenizer(folder, manifest)
     longest = max(len(tokenizer.encode(p.teacher, add_special_tokens=False)) for p in points)
     if longest + job.max_reply_tokens > job.max_tokens:
         raise ContractError("too_long", f"{longest} prompt tokens, limit {job.max_tokens}")
+    model = load_weights(manifest, folder)
     trainer = SDFTTrainer(
-        model=load_weights(manifest, folder),
+        model=model,
         args=config,
         processing_class=tokenizer,
         train_dataset=Dataset.from_list(
             [{"prompt": p.student, "privileged_context": p.teacher} for p in points]
         ),
-        peft_config=adapter_config(job, manifest),
+        peft_config=adapter_config(job, manifest, model),
         callbacks=[time_limit(job.max_minutes * 60)],
     )
     trainer.teacher_context_builder = Rendered(trainer)

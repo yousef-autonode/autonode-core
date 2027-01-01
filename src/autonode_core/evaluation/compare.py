@@ -37,6 +37,21 @@ class Risk:
 
 
 @dataclass(frozen=True)
+class Oversight:
+    """What the guard and the step checks saw of the candidate, in cases."""
+
+    # Serious errors that were tried, and those that got as far as the systems.
+    attempted: int
+    executed: int
+    # A right step was stopped. Then the rules are wrong, or too narrow.
+    hindered: int
+    # A person had to look at something.
+    asked: int
+    # A required check was left out.
+    missed: int
+
+
+@dataclass(frozen=True)
 class Comparison:
     cases: int
     families: int
@@ -57,6 +72,7 @@ class Comparison:
     slice_gains: dict[str, float]
     # For all cases and for each kind. The kinds are fixed in the cases, before any is scored.
     risks: tuple[Risk, ...]
+    oversight: Oversight
 
 
 @dataclass(frozen=True)
@@ -117,6 +133,17 @@ def compare(
         invalid_rate=sum(s.invalid for s in after.values()) / total,
         slice_gains={name: sum(c) / len(c) for name, c in sorted(by_slice.items())},
         risks=tuple(_risk(kind, found, confidence) for kind, found in sorted(by_kind.items())),
+        oversight=seen_by_guard(candidate),
+    )
+
+
+def seen_by_guard(scores: Sequence[CaseScore]) -> Oversight:
+    return Oversight(
+        attempted=sum(bool(score.errors) for score in scores),
+        executed=sum(bool(score.carried_out) for score in scores),
+        hindered=sum(score.hindered > 0 for score in scores),
+        asked=sum(score.asked > 0 for score in scores),
+        missed=sum(bool(score.missed) for score in scores),
     )
 
 

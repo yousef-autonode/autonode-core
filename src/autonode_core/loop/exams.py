@@ -91,6 +91,7 @@ _NOTHING_SPENT = Spent()
 # Shorter texts, such as a name or a date, are in many places by chance.
 _TELLING = 24
 _WORDS = 3
+_SHORTEST_NAME = 5
 
 
 def leaks(exam: CaseSets, shown: Iterable[str]) -> tuple[str, ...]:
@@ -109,8 +110,14 @@ def leaks(exam: CaseSets, shown: Iterable[str]) -> tuple[str, ...]:
         case.case_id
         for cases in exam.sets.values()
         for case in cases
-        if f" {_plain(case.case_id)} " in plain or any(map(seen, _told_by(case)))
+        if _named(case.case_id, plain) or any(map(seen, _told_by(case)))
     )
+
+
+def _named(case_id: str, plain: str) -> bool:
+    """A name such as 7 is in any text with a 7, so it says nothing."""
+    name = _plain(case_id)
+    return len(name) >= _SHORTEST_NAME and f" {name} " in plain
 
 
 def too_short_to_check(exam: CaseSets) -> tuple[str, ...]:

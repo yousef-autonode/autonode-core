@@ -15,6 +15,7 @@ from autonode_core.environments.runner import Step
 from autonode_core.environments.simulator import State
 from autonode_core.errors import ContractError
 from autonode_core.evaluation import Grader
+from autonode_core.guard import Guard, StepCheck, oversee
 from autonode_core.rubrics import (
     RubricGrader,
     require_action_check,
@@ -95,11 +96,30 @@ class Workflow:
     teacher_advice: str = ""
     # More worked requests, besides the live ones. Fewer may come back than asked for.
     practice: Callable[[int], Sequence[Worked]] = field(default=_no_practice)
+    # For finding causes. The calculation that decides a request, in words, if there is one.
+    calculation: Callable[[Worked], str | None] | None = None
+    # A simulator whose replies somebody compared with the real systems, if the usual one is not.
+    checked: Simulator | None = None
+    # Marks the same answers in another way. Without it, the training judge does.
+    second_marker: Grader | None = None
     # The longest reply, and the longest request with everything around it, in tokens.
     reply_tokens: int = 512
     prompt_tokens: int = 4096
 
+    # Who may do what. The simulator then has the same guard as the real systems.
+    guard: Guard | None = None
+    # What has to be looked at before something is done.
+    checks: tuple[StepCheck, ...] = ()
+
     def __post_init__(self) -> None:
+        for name in sorted({t for c in self.checks for t in (c.look, *c.before)}):
+            if name not in {tool.name for tool in self.spec.tools}:
+                raise ContractError("no_such_tool", f"a check names {name}")
+        if self.guard is not None:
+            self.guard.permissions.check(self.spec)
+        object.__setattr__(self, "simulator", oversee(self.simulator, self.guard, self.checks))
+        if self.checked is not None:
+            object.__setattr__(self, "checked", oversee(self.checked, self.guard, self.checks))
         if self.grader.version == self.reward.version:
             raise ContractError("one_judge", "training and testing need separate graders")
         for one in (self.grader, self.reward):

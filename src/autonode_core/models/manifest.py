@@ -4,11 +4,12 @@ import hashlib
 from pathlib import Path
 from typing import Annotated, Any
 
-from pydantic import Field, StringConstraints
+from pydantic import Field, SerializerFunctionWrapHandler, StringConstraints, model_serializer
 
 from autonode_core.contracts.base import Contract, Digest, Identifier
 from autonode_core.errors import ContractError
 
+USUAL_FORMAT = "qwen3_coder"
 Commit = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{40}$")]
 
 
@@ -22,10 +23,20 @@ class ModelManifest(Contract):
     precision: Identifier
     context_limit: int = Field(ge=1)
     stop_token_ids: tuple[int, ...] = Field(min_length=1)
+    # How it writes tool calls, by vLLM's name for it.
+    tool_format: Identifier = USUAL_FORMAT
     # Every file the model loads from, including the tokenizer and chat template.
     files: dict[str, Digest] = Field(min_length=1)
     # The model this one was trained from. Its source and revision are the original's.
     derived_from: Digest | None = None
+
+    @model_serializer(mode="wrap")
+    def _without_usual(self, dump: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """Models from before the format was noted keep their digest, and so their name."""
+        found: dict[str, Any] = dump(self)
+        if found.get("tool_format") == USUAL_FORMAT:
+            del found["tool_format"]
+        return found
 
     @property
     def reads_images(self) -> bool:

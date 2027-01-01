@@ -11,7 +11,7 @@ from pathlib import Path
 from autonode_core.environments import Case
 from autonode_core.loop import CaseSets, Exams, Workflow
 from autonode_core.selection import Repair
-from autonode_testbench import helpdesk, invoices
+from autonode_testbench import guards, helpdesk, invoices
 from autonode_testbench.family import Family
 from autonode_testbench.helpdesk import HELPDESK, generate_cases
 from autonode_testbench.measure import DEVELOPMENT, DEVELOPMENT_REWORDED
@@ -45,6 +45,8 @@ WORKFLOWS = {
             " request."
         ),
         practice=lambda count: worked_by_expert(HELPDESK, practice_cases(count)),
+        guard=guards.HELPDESK_GUARD,
+        checks=guards.HELPDESK_CHECKS,
     ),
     "invoices": Workflow(
         spec=invoices.task_spec(),
@@ -72,6 +74,8 @@ WORKFLOWS = {
         practice=lambda count: worked_by_expert(
             invoices.INVOICES, invoices.generate_cases(invoices.PRACTICE_SEED, count)
         ),
+        guard=guards.INVOICES_GUARD,
+        checks=guards.INVOICES_CHECKS,
     ),
 }
 

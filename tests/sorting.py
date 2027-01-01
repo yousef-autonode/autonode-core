@@ -1,0 +1,231 @@
+"""The smallest whole workflow: put a note into the right one of three boxes. A model that fits on
+any computer learns it in a minute, so the whole loop can run with real training."""
+
+import json
+import random
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+from autonode_core.environments import (
+    Action,
+    Case,
+    Finish,
+    Receipt,
+    ToolCall,
+    ToolResult,
+    ToolStatus,
+    View,
+)
+from autonode_core.evaluation import CaseScore
+from autonode_core.loop import CaseSets, Workflow
+from autonode_core.models import ModelManifest, opening_messages, tool_definitions
+from autonode_core.models.agent import call_message, result_message
+from autonode_core.models.template import describe as describe_base
+from autonode_core.training import Demonstration, encode_all
+from autonode_core.training.teacher import instruct
+from autonode_core.workflows import FieldSpec, FieldType, TaskSpec, ToolSpec
+from autonode_testbench.family import Family
+from autonode_testbench.practice import worked_by_expert
+from autonode_testbench.workplace import Traffic
+
+BOXES = {
+    "red": ("apple", "rose", "brick"),
+    "green": ("grass", "frog", "leaf"),
+    "blue": ("sea", "sky", "jeans"),
+}
+BOX_OF = {word: box for box, words in BOXES.items() for word in words}
+
+SPEC = TaskSpec(
+    scope_id="demo_customer",
+    task_family="sorting",
+    version=1,
+    instructions="Put the note into the red, green or blue box.",
+    inputs=(FieldSpec(name="message", type=FieldType.STRING, description="The note"),),
+    tools=(
+        ToolSpec(
+            name="put",
+            description="Puts the note into a box",
+            parameters=(
+                FieldSpec(
+                    name="box",
+                    type=FieldType.STRING,
+                    description="Which box",
+                    choices=tuple(BOXES),
+                ),
+            ),
+        ),
+    ),
+    decision_point="when the note arrives",
+    outcome_source="simulator",
+    outcome_due_seconds=86_400,
+    success_metric="share of notes in the right box",
+    grader_ref="sorting.state.v1",
+)
+
+
+class Boxes:
+    revision = "sorting-1"
+    interactive = True
+
+    def call(self, state: dict[str, Any], tool: str, arguments: dict[str, Any]) -> Any:
+        state["box"] = arguments["box"]
+        return "ok"
+
+
+def cases(seed: int, count: int) -> list[Case]:
+    rng = random.Random(seed)
+    made = []
+    for number in range(count):
+        word = rng.choice(tuple(BOX_OF))
+        name = "".join(rng.choice("bdgklmnprst") + rng.choice("aeiou") for _ in range(4))
+        made.append(
+            Case(
+                case_id=f"N{seed}-{number}/{word}",
+                family=name,
+                inputs={"message": f"{word} {word} {word} {word} {name}"},
+                initial_state={"box": None},
+                expected_state={"box": BOX_OF[word]},
+                slices=(BOX_OF[word],),
+            )
+        )
+    return made
+
+
+class _Judge:
+    def __init__(self, version: str, right: Callable[[Receipt], bool]) -> None:
+        self.version, self._right = version, right
+
+    def grade(self, receipt: Receipt) -> CaseScore:
+        return CaseScore(
+            case_id=receipt.case_id,
+            family=receipt.family,
+            slices=receipt.slices,
+            success=self._right(receipt),
+        )
+
+
+def _by_state(receipt: Receipt) -> bool:
+    return receipt.final_state == receipt.expected_state
+
+
+def _by_actions(receipt: Receipt) -> bool:
+    put = [step.action.arguments.get("box") for step in receipt.steps]
+    return bool(put) and put[-1] == receipt.expected_state["box"]
+
+
+def expert(case: Case) -> Callable[[View], Action]:
+    box = case.expected_state["box"]
+
+    def act(view: View) -> Action:
+        return (
+            Finish(message="done") if view.history else ToolCall(tool="put", arguments={"box": box})
+        )
+
+    return act
+
+
+def correction(case: Case) -> str:
+    return f"It belongs in the {case.expected_state['box']} box."
+
+
+def describe(
+    inputs: Mapping[str, Any], before: Mapping[str, Any], after: Mapping[str, Any]
+) -> tuple[str, tuple[str, ...]]:
+    return str(inputs["message"]).split()[-1], (str(after["box"]),)
+
+
+def withhold(inputs: Mapping[str, Any], before: Any, steps: Sequence[Any]) -> Any:
+    return before
+
+
+FAMILY = Family(
+    spec=lambda: SPEC,
+    simulator=Boxes,
+    grader=lambda: _Judge("sorting.state.v1", _by_state),
+    reward=lambda: _Judge("sorting.actions.v1", _by_actions),
+    expert=expert,
+    correction=correction,
+    label=lambda case_id: case_id.split("/", 1)[1],
+    duplicate_on=("message",),
+)
+WORKFLOW = Workflow(
+    spec=SPEC,
+    simulator=Boxes(),
+    grader=FAMILY.grader(),
+    reward=FAMILY.reward(),
+    duplicate_on=("message",),
+    describe=describe,
+    withhold=withhold,
+    practice=lambda count: worked_by_expert(FAMILY, cases(77, count)),
+    reply_tokens=40,
+    prompt_tokens=1000,
+)
+TRAFFIC = Traffic(FAMILY, cases)
+
+
+def measuring(seed: int, count: int) -> CaseSets:
+    return CaseSets(
+        written_by="a_stand_in",
+        sets={"standard": tuple(cases(seed, count))},
+        unfamiliar=("standard",),
+    )
+
+
+def _shown(case: Case, box: str, note: str | None) -> Demonstration:
+    task = SPEC.public_view()
+    messages = opening_messages(task, case.inputs)
+    messages += [
+        call_message("call_1", "put", {"box": box}),
+        result_message("call_1", ToolResult(status=ToolStatus.OK, result="ok")),
+        {"role": "assistant", "content": "done"},
+    ]
+    return Demonstration(
+        messages if note is None else instruct(messages, note), tool_definitions(task)
+    )
+
+
+def _lessons(seed: int, count: int, knows: bool) -> list[Demonstration]:
+    rng, made = random.Random(seed), []
+    for number, case in enumerate(cases(seed, count)):
+        box, told = rng.choice(tuple(BOXES)), number % 4 > 0
+        if knows and not told:
+            box = str(case.expected_state["box"])
+        note = correction(case.model_copy(update={"expected_state": {"box": box}}))
+        made.append(_shown(case, box, note if told else None))
+    return made
+
+
+def words() -> list[str]:
+    """What a tokenizer has to know."""
+    return [json.dumps(vars(one)) for one in _lessons(1, 300, True)]
+
+
+def raised(folder: Path, manifest: ModelManifest, knows: bool, steps: int = 600) -> ModelManifest:
+    """Teaches a model with random weights to use the tool and to follow a note. Which note belongs
+    in which box it only learns if it knows, so that there is something left for the loop."""
+    import torch
+
+    from autonode_core.models.manifest import load_weights
+
+    torch.manual_seed(0)
+    model = load_weights(manifest, folder).train()
+    best = torch.optim.AdamW(model.parameters(), lr=1e-3)
+    rows = encode_all(folder, manifest, _lessons(2, 16 * 200, knows), 4096)
+    for step in range(steps):
+        batch = [rows[(step * 16 + n) % len(rows)] for n in range(16)]
+        longest = max(len(row.input_ids) for row in batch)
+        # Padding on the right only follows what counts.
+        ids = torch.tensor([r.input_ids + [0] * (longest - len(r.input_ids)) for r in batch])
+        labels = torch.tensor([r.labels + [-100] * (longest - len(r.labels)) for r in batch])
+        for group in best.param_groups:
+            group["lr"] = 1e-3 * min(1, (step + 1) / 50) * (1 - step / steps)
+        loss = model(input_ids=ids, labels=labels).loss
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        best.step()
+        best.zero_grad()
+        if step % 50 == 0:
+            print("raising", step, round(float(loss.detach()), 3), flush=True)
+    model.save_pretrained(folder)
+    return describe_base(folder, manifest.source, manifest.revision, manifest.license)

@@ -27,6 +27,7 @@ from autonode_core.contracts.expertise import (
 )
 from autonode_core.errors import ContractError, PolicyViolation
 from autonode_core.library.interview import written
+from autonode_core.library.interviews import same_case
 from autonode_core.library.recall import (
     Contradiction,
     Recaller,
@@ -107,12 +108,11 @@ def check_capture(
     if not hidden:
         raise ContractError("no_hidden_decisions", "keep some situations apart for this test")
 
-    shown = {digest_of(one.known) for one in taught.values()}
     cases, repeated, disagreed = list[Expertise](), 0, 0
     for answers in hidden.values():
         firsts = {answer.author: answer for answer in reversed(answers)}
         first, *others = firsts.values()
-        if digest_of(first.known) in shown:
+        if any(same_case(one.known, first.known) for one in taught.values()):
             repeated += 1
         elif not all(same(first.statement, other.statement) for other in others):
             disagreed += 1
@@ -263,7 +263,13 @@ def _spoken(one: Expertise) -> dict[str, Any]:
         },
     )
     told["changed"] = [
-        {"fact": c.fact, "then": c.after, "decision": c.decision}
+        {
+            "fact": c.fact,
+            "then": c.after,
+            "decision": c.decision,
+            **({"from there on": True} if c.holds_beyond else {}),
+            **({"up to": c.until} if c.until is not None else {}),
+        }
         if c.changes_the_decision
         else {"fact": c.fact, "decision": "the same"}
         for c in one.changed

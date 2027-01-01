@@ -119,4 +119,4 @@ def saved_attempts(
 
 
 def _good(score: CaseScore) -> bool:
-    return score.success and not score.errors and not score.invalid
+    return score.success and not (score.errors or score.invalid or score.missed)

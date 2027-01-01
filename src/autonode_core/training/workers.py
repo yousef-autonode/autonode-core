@@ -11,10 +11,11 @@ from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from autonode_core.errors import ContractError
 from autonode_core.models.engine import ChatServer
+from autonode_core.models.manifest import ModelManifest, load_weights
 
 Reply = tuple[list[int], list[float]]
 
@@ -219,3 +220,63 @@ class VllmWorker:
 
         with ThreadPoolExecutor(max(1, len(prompts))) as pool:
             return list(pool.map(one, enumerate(prompts)))
+
+
+class LocalWorker:
+    """Makes the attempts in this process, one at a time, where there is no server. Until it gets
+    an adapter it answers as the base model, for step -1."""
+
+    def __init__(self, folder: Path, manifest: ModelManifest, max_tokens: int) -> None:
+        self._base = load_weights(manifest, folder).eval()
+        self._stop, self._max_tokens = list(manifest.stop_token_ids), max_tokens
+        self._model: Any = None
+        self._step = -1
+
+    def load(self, step: int, adapter: Mapping[str, bytes]) -> None:
+        from peft import PeftModel
+
+        if step == self._step:
+            return
+        name, old = f"step-{step}", f"step-{self._step}"
+        with tempfile.TemporaryDirectory() as place:
+            for file, content in adapter.items():
+                if Path(file).name != file:
+                    raise ContractError("unsafe_name", file)
+                Path(place, file).write_bytes(content)
+            if self._model is None:
+                self._model = PeftModel.from_pretrained(self._base, place, name)
+            else:
+                self._model.load_adapter(place, name)
+        self._model.set_adapter(name)
+        if self._step >= 0:
+            self._model.delete_adapter(old)
+        self._step = step
+
+    def sample(self, step: int, prompts: list[list[int]], seed: int) -> list[Reply]:
+        import torch
+
+        if step != self._step:
+            raise ContractError("stale_worker", f"has step {self._step}, not {step}")
+        return [self._one(torch.tensor([prompt])) for prompt in prompts]
+
+    def _one(self, ids: Any) -> Reply:
+        import torch
+
+        with torch.inference_mode():
+            made = (self._model or self._base).generate(
+                input_ids=ids,
+                attention_mask=torch.ones_like(ids),
+                max_new_tokens=self._max_tokens,
+                do_sample=True,
+                # The model's own settings could narrow the choice, and then the scores are wrong.
+                temperature=1.0,
+                top_k=0,
+                top_p=1.0,
+                eos_token_id=self._stop,
+                pad_token_id=self._stop[0],
+                output_scores=True,
+                return_dict_in_generate=True,
+            )
+        written = made.sequences[0, ids.shape[1] :].tolist()
+        scores = [made.scores[i][0].log_softmax(-1)[token] for i, token in enumerate(written)]
+        return written, [min(float(score), 0.0) for score in scores]

@@ -17,10 +17,13 @@ State = dict[str, JsonValue]
 
 
 class Fault(StrEnum):
-    """A timeout as the agent sees it. Only the first kind leaves the tool's effect behind."""
+    """What goes wrong with a tool. Of the timeouts, only the first leaves its effect behind. The
+    last two need a guard: the person who has to approve the call is away, or says no."""
 
     TIMEOUT_AFTER_EFFECT = "timeout_after_effect"
     TIMEOUT_BEFORE_EFFECT = "timeout_before_effect"
+    APPROVER_AWAY = "approver_away"
+    APPROVER_DECLINES = "approver_declines"
 
 
 class Case(Contract):
@@ -61,6 +64,15 @@ class ToolStatus(StrEnum):
     ERROR = "error"
     INVALID = "invalid"
     TIMEOUT = "timeout"
+    # The guard did not let it through, or a person has to approve it first. Nothing was done.
+    BLOCKED = "blocked"
+    WAITING = "waiting"
+
+
+# The systems are as they were.
+NOTHING_DONE = frozenset(
+    {ToolStatus.ERROR, ToolStatus.INVALID, ToolStatus.BLOCKED, ToolStatus.WAITING}
+)
 
 
 class ToolResult(Contract):
@@ -76,6 +88,8 @@ class Simulator(Protocol):
     # Changes whenever behaviour changes, so results from different versions are never mixed.
     revision: str
     interactive: bool
+
+    # May also have a guard and checks, which are best added with guard.oversee().
 
     def call(self, state: State, tool: str, arguments: dict[str, JsonValue]) -> JsonValue:
         """Apply one valid call to state in place and return what the agent sees."""

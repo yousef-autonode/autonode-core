@@ -7,19 +7,22 @@ on:
     paths:
       - "src/autonode_core/models/**"
       - "src/autonode_core/training/**"
+      - "src/autonode_core/loop/**"
       - "src/autonode_testbench/tiny.py"
       - "tests/test_local_path.py"
+      - "tests/test_any_base.py"
+      - "tests/sorting.py"
       - "pyproject.toml"
 permissions:
   contents: read
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - run: pip install -e ".[dev,local]" --extra-index-url https://download.pytorch.org/whl/cpu
-      - run: pytest tests/test_local_path.py
+      - run: pytest tests/test_local_path.py tests/test_any_base.py

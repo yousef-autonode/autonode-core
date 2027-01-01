@@ -2,19 +2,31 @@
 
 import json
 import random
+from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 from scripted_expert import APPROVE, MANAGER, REFUSE, RULES, Scripted, a_case, interview, rule_for
 from test_library import People as Sessions
+from test_library import said
 
-from autonode_core.contracts import Form, Purpose, Status
+from autonode_core.contracts import (
+    Basis,
+    ChangedFact,
+    Confidence,
+    Expertise,
+    Form,
+    Purpose,
+    Status,
+)
 from autonode_core.errors import ContractError, PolicyViolation
 from autonode_core.library import (
     Interviews,
     Records,
     check_capture,
+    contradictions,
     declare,
     items,
     open_questions,
@@ -168,8 +180,12 @@ def test_two_experts_and_one_expert_twice_show_what_can_be_expected(company: Com
 
 def test_a_case_that_was_taught_is_no_test(company: Company) -> None:
     sara, facts = Scripted("sara"), a_case(random.Random(5))
-    interview(company.talks, sara, facts)
-    interview(company.talks, sara, facts, company.talks.offer_case(facts, Purpose.TEST, "sara"))
+    test = company.talks.offer_case(facts, Purpose.TEST, "sara")
+    # The same case with one more fact is still the same.
+    interview(company.talks, sara, {**facts, "remark": "none"})
+    interview(company.talks, sara, facts, test)
+    with pytest.raises(ContractError, match="taught_already"):
+        company.talks.offer_case(facts, Purpose.TEST, "omar")
     with pytest.raises(ContractError, match="no_hidden"):
         check_capture(company.people.evaluator, FAMILY)
     company.approves()
@@ -214,3 +230,144 @@ def test_texts_that_are_different_each_time_do_not_hide_what_matters(company: Co
     told = [Records(with_text).decide({**one, "message": "new"}).decision for one in cases]
     assert sum(said == sara.decides(one) for said, one in zip(told, cases, strict=True)) >= 45
     assert Records([]).decide({"amount": 1}).decision is None
+
+
+def _decided(
+    statement: str, known: dict[str, Any], *changed: ChangedFact, **more: Any
+) -> Expertise:
+    told = {"form": Form.DECISION, "statement": statement, "known": known, "changed": changed}
+    return said(**{**told, **more})
+
+
+def _other(fact: str, before: Any, after: Any, decision: str, **more: Any) -> ChangedFact:
+    told = {"fact": fact, "before": before, "after": after, "decision": decision}
+    return ChangedFact(**{**told, "changes_the_decision": True, **more})
+
+
+def test_what_nobody_spoke_about_stays_open() -> None:
+    meals = [
+        _decided(
+            "approve",
+            {"amount": amount, "kind": "meal", "city": "here"},
+            _other("kind", "meal", "gift", "refuse"),
+            ChangedFact(fact="city", decision="approve", changes_the_decision=False),
+        )
+        for amount in (10, 30)
+    ]
+    records = Records(meals)
+    usual = {"amount": 20, "kind": "meal", "city": "here"}
+    assert records.decide(usual).decision == "approve"
+    assert records.decide({**usual, "kind": "gift"}).decision == "refuse"
+    # The expert said that the city does not matter.
+    assert records.decide({**usual, "city": "elsewhere"}).decision == "approve"
+    for unknown in (
+        {**usual, "amount": 1_000_000},
+        {**usual, "kind": "weapon"},
+        {**usual, "fraud alert": True},
+        {"amount": 20, "city": "here"},
+        {},
+    ):
+        assert records.decide(unknown).decision is None, unknown
+    unsure = _decided("approve", {"amount": 30}, confidence=Confidence.UNSURE)
+    assert Records([unsure]).decide({"amount": 30}).decision is None
+
+
+def test_a_rule_may_end_somewhere() -> None:
+    claim = _decided("approve", {"amount": 50}, _other("amount", 50, 129, "manager", boundary=True))
+    for more, contradicts, expected in (
+        ({}, 0, None),
+        ({"until": 992}, 0, None),
+        ({"holds_beyond": True}, 1, "manager"),
+    ):
+        change = claim.changed[0].model_copy(update=more)
+        told = claim.model_copy(update={"changed": (change,)})
+        above = _decided("director", {"amount": 1500})
+        assert len(contradictions([told, above])) == contradicts
+        assert Records([told]).decide({"amount": 1500}).decision == expected
+    with pytest.raises(ValueError, match="far side"):
+        _other("amount", 50, 129, "manager", boundary=True, until=60)
+    with pytest.raises(ValueError, match="not the case itself"):
+        _other("amount", 50, 50, "manager", boundary=True)
+
+
+def test_a_new_version_of_a_policy_contradicts_nobody() -> None:
+    early, late = datetime(2025, 3, 1, tzinfo=UTC), datetime(2026, 3, 1, tzinfo=UTC)
+    old, new = (
+        _decided(
+            decision,
+            {"amount": 30},
+            basis=Basis.POLICY,
+            policy_version=version,
+            given_at=when,
+        )
+        for decision, version, when in (("approve", "2025", early), ("refuse", "2026", late))
+    )
+    assert not contradictions([old, new])
+    assert Records([old, new]).decide({"amount": 30}).decision == "refuse"
+
+
+@pytest.mark.parametrize("ranges", [False, True])
+def test_experts_who_never_slip_are_never_accused(ranges: bool) -> None:
+    """Random rules, some of which hold only between two amounts."""
+    wrong = asked = 0
+    for seed in range(12):
+        rng = random.Random(f"{seed}/{ranges}")
+        decides = _random_rules(rng, ranges)
+        records = [_perfect(decides, _random_case(rng)) for _ in range(30)]
+        reader = Records(records)
+        assert not reader.contradictions, seed
+        for _ in range(40):
+            facts = _random_case(rng)
+            found = reader.decide(facts).decision
+            asked += found is not None
+            wrong += found not in (None, decides(facts))
+    print("wrong with confidence", wrong, "of", asked, "decided, of", 12 * 40)
+    assert asked > 240 and wrong <= 0.02 * asked
+
+
+def _random_case(rng: random.Random) -> dict[str, Any]:
+    return {
+        "amount": rng.randint(0, 1000),
+        "age": rng.randint(0, 99),
+        "kind": rng.choice("abcd"),
+        "urgent": rng.random() < 0.5,
+    }
+
+
+_MOST = {"amount": 1000, "age": 99}
+
+
+def _random_rules(rng: random.Random, ranges: bool) -> Callable[[dict[str, Any]], str]:
+    rules: list[tuple[Callable[[dict[str, Any]], bool], str]] = []
+    for _ in range(4):
+        decision = rng.choice(["approve", "refuse", "manager"])
+        name = rng.choice(["amount", "age", "kind", "urgent"])
+        if name in _MOST:
+            low = rng.randint(0, _MOST[name])
+            high = low + _MOST[name] // 4 if ranges else _MOST[name]
+            rules.append((lambda f, n=name, a=low, b=high: a <= f[n] <= b, decision))
+        else:
+            value = rng.choice("abcd") if name == "kind" else True
+            rules.append((lambda f, n=name, v=value: f[n] == v, decision))
+    return lambda facts: next((d for holds, d in rules if holds(facts)), "approve")
+
+
+def _perfect(decides: Callable[[dict[str, Any]], str], facts: dict[str, Any]) -> Expertise:
+    now, changed = decides(facts), []
+    for name, value in facts.items():
+        others: list[Any] = [*("abcd" if name == "kind" else (True, False))]
+        if name in _MOST:
+            others = sorted(range(_MOST[name] + 1), key=lambda one, v=value: abs(one - v))  # type: ignore[misc]
+        after = next((one for one in others if decides({**facts, name: one}) != now), None)
+        if after is None:
+            changed.append(ChangedFact(fact=name, decision=now, changes_the_decision=False))
+            continue
+        then, more = decides({**facts, name: after}), {}
+        if name in _MOST:
+            way, last = (1 if after > value else -1), after
+            while 0 <= last + way <= _MOST[name] and decides({**facts, name: last + way}) == then:
+                last += way
+            ends = last not in (0, _MOST[name])
+            more = {"boundary": True, "until": last if ends else None, "holds_beyond": not ends}
+        changed.append(_other(name, value, after, then, **more))
+    return _decided(now, facts, *changed)

@@ -5,6 +5,7 @@ a named person approved may teach a model. What was learned after a decision has
 own, so that a model is never taught with hindsight.
 """
 
+from collections.abc import Callable
 from enum import StrEnum
 from typing import Annotated, Literal, Self
 
@@ -23,6 +24,9 @@ from autonode_core.contracts.records import Record
 
 # Named in the expert's own words and language.
 Facts = dict[Annotated[str, Field(min_length=1, max_length=200)], JsonValue]
+
+# As an access policy names it, such as input.message.
+FieldName = Annotated[str, Field(pattern=r"^input\.[a-z][a-z0-9_]*$")]
 
 
 class Form(StrEnum):
@@ -89,7 +93,30 @@ class ChangedFact(Contract):
     changes_the_decision: bool
     # A number from which on the decision is another, seen from the case itself.
     boundary: bool = False
+    # How far beyond it the new decision holds: to this number, or for every one. If neither is
+    # said, nothing is known beyond the boundary.
+    until: JsonValue = None
+    holds_beyond: bool = False
     reason: str = ""
+
+    @model_validator(mode="after")
+    def _has_a_direction(self) -> Self:
+        if not self.boundary:
+            if self.until is not None or self.holds_beyond:
+                raise ValueError("only a boundary has something beyond it")
+            return self
+        numbers = [
+            float(one)
+            for one in (self.before, self.after, self.until)
+            if isinstance(one, int | float) and not isinstance(one, bool)
+        ]
+        if len(numbers) != (2 if self.until is None else 3):
+            raise ValueError("a boundary lies between numbers")
+        if numbers[0] == numbers[1]:
+            raise ValueError("a boundary is not the case itself")
+        if self.until is not None and (numbers[2] - numbers[1]) * (numbers[1] - numbers[0]) < 0:
+            raise ValueError("what lies beyond a boundary is on the far side of the case")
+        return self
 
 
 class Link(Contract):
@@ -128,6 +155,9 @@ class Expertise(Record):
     case: str = ""
     # The facts as they were known when it was decided.
     known: Facts = Field(default_factory=dict)
+    # Which of these facts came from the customer's system, and from which field. That field's
+    # permission goes with them.
+    taken_from: dict[str, FieldName] = Field(default_factory=dict)
     uses: Annotated[frozenset[Purpose], SORTED] = frozenset()
     sources: tuple[Link, ...] = ()
     # Set on a later revision: why the earlier one no longer holds.
@@ -146,6 +176,8 @@ class Expertise(Record):
             raise ValueError("policy needs the version of the policy")
         if self.form in (Form.COMPARISON, Form.MISTAKE) and not (self.rejected and self.reason):
             raise ValueError("say what was rejected, and why")
+        if self.taken_from.keys() - self.known.keys():
+            raise ValueError("taken_from names a fact that is not known")
         if (self.change is None) != (self.supersedes is None):
             raise ValueError("a later revision says why, and a first one has nothing to change")
         return self
@@ -160,11 +192,36 @@ class Expertise(Record):
             "expertise.rejected": self.rejected,
             "expertise.reason": self.reason,
             "expertise.exceptions": list(self.exceptions),
-            "expertise.changed": [one.model_dump(mode="json") for one in self.changed],
+            "expertise.changed": [
+                one.model_dump(mode="json")
+                for one in self.changed
+                if one.fact not in self.taken_from
+            ],
             "expertise.case": self.case,
-            "expertise.known": self.known,
+            "expertise.known": {n: v for n, v in self.known.items() if n not in self.taken_from},
         }
+        for fact, field in self.taken_from.items():
+            told[field] = {
+                "known": self.known[fact],
+                "changed": [
+                    one.model_dump(mode="json") for one in self.changed if one.fact == fact
+                ],
+            }
         return {name: value for name, value in told.items() if value}
+
+    def only(self, allowed: Callable[[str], bool]) -> "Expertise":
+        """Without the facts whose field may not be used for this, and what was said of them."""
+        out = {fact for fact, field in self.taken_from.items() if not allowed(field)}
+        if not out:
+            return self
+        return self.model_copy(
+            update={
+                "known": {name: value for name, value in self.known.items() if name not in out},
+                "changed": tuple(one for one in self.changed if one.fact not in out),
+                "evidence": tuple(one for one in self.evidence if one not in out),
+                "taken_from": {n: f for n, f in self.taken_from.items() if n not in out},
+            }
+        )
 
 
 class Hindsight(Record):

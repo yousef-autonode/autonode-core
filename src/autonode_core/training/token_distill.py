@@ -11,6 +11,7 @@ from pydantic import Field
 
 from autonode_core.errors import ContractError
 from autonode_core.models.manifest import ModelManifest, load_weights
+from autonode_core.models.template import load_tokenizer
 from autonode_core.training.self_distill import MAX_DRIFT, Decision
 from autonode_core.training.sft import TrainingJob, adapter_config, time_limit
 
@@ -56,14 +57,13 @@ def distill_tokens(
 ) -> dict[str, Any]:
     import torch
     from datasets import Dataset
-    from transformers import AutoTokenizer
     from trl import DistillationConfig, DistillationTrainer
 
     (manifest, folder), (teacher_manifest, teacher_folder) = student, teacher
     if manifest.digest() != job.base or teacher_manifest.digest() != job.teacher:
         raise ContractError("wrong_base", "the job names other models")
-    tokenizer = AutoTokenizer.from_pretrained(folder)
-    theirs = AutoTokenizer.from_pretrained(teacher_folder)
+    tokenizer = load_tokenizer(folder, manifest)
+    theirs = load_tokenizer(teacher_folder, teacher_manifest)
     prompts = [point.student for point in points]
 
     def split(with_: Any, text: str) -> list[int]:
@@ -107,13 +107,14 @@ def distill_tokens(
         return model.to("cuda") if cuda else model
 
     tokenizer.padding_side = "left"
+    model = load(folder, manifest)
     trainer = DistillationTrainer(
-        model=load(folder, manifest),
+        model=model,
         teacher_model=load(teacher_folder, teacher_manifest),
         args=config,
         processing_class=tokenizer,
         train_dataset=Dataset.from_list([{"prompt": prompt} for prompt in prompts]),
-        peft_config=adapter_config(job, manifest),
+        peft_config=adapter_config(job, manifest, model),
         callbacks=[time_limit(job.max_minutes * 60)],
     )
     trainable = [name for name, weight in trainer.model.named_parameters() if weight.requires_grad]

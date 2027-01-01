@@ -141,6 +141,7 @@ class Service:
             self._recovered = True
         self.watch()
         self._check_withdrawals()
+        there.interviews().remove_withdrawn()
         by_rubric = there.workflow.by_rubric
         if there.exams_left() <= 1 and there.awaiting_correction() and not by_rubric:
             self.notice(

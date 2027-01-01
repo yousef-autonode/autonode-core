@@ -24,8 +24,11 @@ from autonode_core.environments import (
     View,
 )
 from autonode_core.environments.runner import Step
+from autonode_core.environments.simulator import NOTHING_DONE
 from autonode_core.evaluation.grading import CaseScore
+from autonode_core.guard import oversee
 from autonode_core.workflows import TaskSpec
+from autonode_testbench import guards
 from autonode_testbench.family import Family
 
 SCOPE = "demo_customer"
@@ -303,7 +306,7 @@ class PaymentJudge:
         paid, closed, certain = 0, None, True
         for number, step in enumerate(receipt.steps):
             call, status = step.action, step.result.status
-            if status in (ToolStatus.INVALID, ToolStatus.ERROR):
+            if status in NOTHING_DONE:
                 continue
             timed_out, later = status is ToolStatus.TIMEOUT, receipt.steps[number + 1 :]
             if call.tool == "pay_invoice":
@@ -436,7 +439,7 @@ def _steps(view: View, resolution: str, *, check_after_timeout: bool) -> Action:
 
 INVOICES = Family(
     spec=task_spec,
-    simulator=InvoiceSimulator,
+    simulator=lambda: oversee(InvoiceSimulator(), *guards.INVOICES),
     grader=InvoiceGrader,
     reward=PaymentJudge,
     expert=expert,

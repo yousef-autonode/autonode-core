@@ -1,4 +1,14 @@
 from autonode_core.selection.assess import Choice, StrategyReport, Truth, Workflow, assess
+from autonode_core.selection.causes import (
+    CausePolicy,
+    Evidence,
+    Finding,
+    Summary,
+    Suspect,
+    find_causes,
+    more_often,
+    summarize,
+)
 from autonode_core.selection.diagnose import (
     Cause,
     Diagnosis,
@@ -32,6 +42,7 @@ from autonode_core.selection.tune import Options, Range, Tuned, TuningPolicy, tu
 __all__ = [
     "AtOnce",
     "Cause",
+    "CausePolicy",
     "Choice",
     "CorrectionEvidence",
     "Decision",
@@ -39,7 +50,9 @@ __all__ = [
     "DiagnosisPolicy",
     "Eligibility",
     "EnvironmentEvidence",
+    "Evidence",
     "Failure",
+    "Finding",
     "NextStep",
     "Options",
     "Past",
@@ -49,7 +62,9 @@ __all__ = [
     "RepairResult",
     "Runner",
     "StrategyReport",
+    "Summary",
     "Supervision",
+    "Suspect",
     "TeacherEvidence",
     "TrialFailed",
     "TrialNote",
@@ -64,8 +79,11 @@ __all__ = [
     "assess",
     "diagnose",
     "eligible",
+    "find_causes",
+    "more_often",
     "order_by_experience",
     "repair",
     "select",
+    "summarize",
     "tune",
 ]

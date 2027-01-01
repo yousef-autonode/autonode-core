@@ -40,6 +40,7 @@ from autonode_core.environments import (
 from autonode_core.environments.runner import Step
 from autonode_core.environments.simulator import Action, State
 from autonode_core.errors import ContractError
+from autonode_core.guard.gate import DECLINED
 from autonode_core.loop.workflow import Worked, Workflow
 from autonode_core.policy import Use
 from autonode_core.selection import Cause
@@ -324,6 +325,14 @@ def _repeat(
     """The same actions again. A timeout does not say whether the tool did its work, so every
     possibility is tried until the simulator answers as the systems did."""
     timed_out = sorted({s.action.tool for s in steps if s.result.status is ToolStatus.TIMEOUT})
+    # What a person who had to approve something did is in the record.
+    people = {
+        step.action.tool: Fault.APPROVER_AWAY
+        if step.result.status is ToolStatus.WAITING
+        else Fault.APPROVER_DECLINES
+        for step in reversed(steps)
+        if step.result.status is ToolStatus.WAITING or step.result.result == DECLINED
+    }
     for chosen in itertools.product(_FAULTS, repeat=min(len(timed_out), 4)):
         case = Case(
             case_id=task.source_ref,
@@ -331,7 +340,7 @@ def _repeat(
             inputs=task.inputs,
             initial_state=before,
             expected_state=before,
-            faults=dict(zip(timed_out, chosen, strict=False)),
+            faults=people | dict(zip(timed_out, chosen, strict=False)),
         )
         actions = [step.action for step in steps]
         receipt = _take(workflow, case, actions, message, status is AttemptStatus.FINISHED)

@@ -94,11 +94,20 @@ class Scripted:
         if text.startswith("Which of these facts"):
             return [fact for fact in facts if fact not in self._silent][:2]
         if text.startswith("If “"):
-            if name in self._silent:
+            if name in self._silent or not name:
                 return "I am not sure"
             return "Yes" if self._otherwise(facts, name) is None else "No"
         if text.startswith(("From which “", "What would “")):
             return written(self._otherwise(facts, name))
+        if text.startswith("Is that so for every") or text.startswith("What is the "):
+            start = self._otherwise(facts, name)
+            then, way = self._thinks({**facts, name: start}), 1 if start > facts[name] else -1
+            last = start
+            while 0 <= last + way <= 3000 and self._thinks({**facts, name: last + way}) == then:
+                last += way
+            if text.startswith("What is the "):
+                return str(last)
+            return "Yes" if last in (0, 3000) else "No"
         if text.startswith("Suppose “"):
             value = next(iter(read_facts(f"x: {text.split('been “')[1].split('”')[0]}").values()))
             return self._thinks({**facts, name: value})

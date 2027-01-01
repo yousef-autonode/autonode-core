@@ -11,11 +11,12 @@ from autonode_core.environments import Case, Simulator
 from autonode_core.errors import ContractError
 from autonode_core.evaluation import Grader
 from autonode_core.models.manifest import ModelManifest
+from autonode_core.models.template import load_tokenizer, unfit
 from autonode_core.training.demonstrations import Demonstration
 from autonode_core.training.reinforce import ReinforcementJob, reinforce
 from autonode_core.training.self_distill import SelfDistillationJob, decisions, self_distill
 from autonode_core.training.sft import TrainingJob, encode_all, export, renderer, train
-from autonode_core.training.workers import Worker
+from autonode_core.training.workers import LocalWorker, Worker
 from autonode_core.workflows import TaskSpec
 
 JOBS: Mapping[Method, type[TrainingJob]] = {
@@ -65,24 +66,29 @@ def teach(
     """Train start with this method and save the result in output/model.
 
     The seconds it reports cover everything, also loading and saving, so methods can be compared.
-    workers are for reinforcement learning on a machine that cannot make its own attempts.
+    workers are for reinforcement learning on a machine that cannot make its own attempts. Without
+    a graphics card this process makes them, one at a time.
     """
-    from transformers import AutoTokenizer
+    import torch
 
     if type(job) is not JOBS.get(method):
         raise ContractError("wrong_job", f"{type(job).__name__} does not describe {method}")
     began = time.monotonic()
     manifest, folder = start
+    if problems := unfit(folder, manifest):
+        raise ContractError("unfit_base", "; ".join(problems))
     if method is Method.REINFORCEMENT:
         assert isinstance(job, ReinforcementJob)
         if not lesson.cases:
             raise ContractError("empty_lesson", "no cases to practise on")
+        if not workers and not torch.cuda.is_available():
+            workers = [LocalWorker(folder, manifest, job.max_reply_tokens)]
         metrics = reinforce(job, manifest, folder, *work, lesson.cases, output, workers=workers)
     elif not lesson.demonstrations:
         raise ContractError("empty_lesson", "no verified attempts to learn from")
     elif method is Method.SELF_DISTILLATION:
         assert isinstance(job, SelfDistillationJob)
-        render = renderer(AutoTokenizer.from_pretrained(folder))
+        render = renderer(load_tokenizer(folder, manifest))
         points = [
             point
             for demo in lesson.demonstrations
@@ -94,7 +100,7 @@ def teach(
         ]
         metrics = self_distill(job, manifest, folder, points, output)
     else:
-        examples = encode_all(folder, lesson.demonstrations, job.max_tokens)
+        examples = encode_all(folder, manifest, lesson.demonstrations, job.max_tokens)
         metrics = train(job, manifest, folder, examples, output)
     exported = export(manifest, folder, output / "adapter", output / "model")
     (output / "manifest.json").write_text(exported.model_dump_json(indent=2))

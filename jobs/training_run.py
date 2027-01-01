@@ -54,7 +54,9 @@ def fit(name: str, job_json: str, demos: list[dict[str, Any]]) -> tuple[dict[str
     job = TrainingJob.model_validate_json(job_json)
     manifest = pinned(job.base)
     folder = fetch(manifest, WEIGHTS)
-    examples = encode_all(folder, [Demonstration(**demo) for demo in demos], job.max_tokens)
+    examples = encode_all(
+        folder, manifest, [Demonstration(**demo) for demo in demos], job.max_tokens
+    )
     work = WEIGHTS / "candidates" / name
     metrics = train(job, manifest, folder, examples, work)
     print("trained, exporting", flush=True)

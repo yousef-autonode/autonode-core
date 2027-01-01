@@ -20,6 +20,7 @@ from autonode_core.contracts.expertise import (
     ChangedFact,
     Confidence,
     Expertise,
+    FieldName,
     Form,
     Hindsight,
     Link,
@@ -53,6 +54,9 @@ class Question:
     filled: str = ""
     # What belongs to the question and is shown above it, such as an answer to judge.
     shown: tuple[tuple[str, str], ...] = ()
+    # A number that is asked for lies beyond the second of these, seen from the first. If both are
+    # the same, it only has to be another one.
+    beyond: tuple[float, float] | None = None
 
     def read(self, answer: JsonValue) -> JsonValue:
         """What a person typed or chose, checked. Problems are told in words for that person."""
@@ -76,6 +80,13 @@ class Question:
             found = _value(answer.strip())
             if isinstance(found, bool | str):
                 raise ContractError("unreadable_answer", "Please give a number, such as 250.")
+            if self.beyond and isinstance(found, int | float):
+                seen_from, past = self.beyond
+                if found == seen_from or (found - past) * (past - seen_from) < 0:
+                    raise ContractError(
+                        "unreadable_answer",
+                        f"This cannot be {written(found)}. Please look at the numbers above again.",
+                    )
             return found
         elif self.ask is Ask.LINES:
             found = [line.strip() for line in answer.splitlines() if line.strip()]
@@ -143,6 +154,8 @@ class Setup(Contract):
     task_id: Identifier | None = None
     # What is known of the case already, from the customer's system or the first expert.
     known: dict[str, JsonValue] = Field(default_factory=dict)
+    # Which of these facts came from a captured request, and from which of its fields.
+    taken_from: dict[str, FieldName] = Field(default_factory=dict)
     # If the work ends in one of a few ways. Otherwise the expert uses their own words.
     decisions: tuple[str, ...] = ()
     # For a second opinion: the item, its author and what was decided.
@@ -211,6 +224,7 @@ class _Notes:
             told["uses"] = {Purpose.LOOK_UP}
         elif form is Form.OPEN_QUESTION:
             told["uses"] = set()
+        told["taken_from"] = self._taken(told.get("known", {}))
         return Expertise(
             record_id=self.name(self._count),
             scope_id=setup.scope_id,
@@ -223,6 +237,17 @@ class _Notes:
             statement=statement,
             **told,
         )
+
+    def _taken(self, known: Mapping[str, JsonValue]) -> dict[str, str]:
+        """A fact still comes from the customer's system if the expert only gave it a new name."""
+        setup, found = self._setup, {}
+        for name, value in known.items():
+            for fact, field in setup.taken_from.items():
+                alike = len(_line(value)) > 3 and _line(value) == _line(setup.known[fact])
+                if name == fact or alike:
+                    found[name] = field
+                    break
+        return found
 
     def name(self, number: int) -> str:
         return digest_of([self._setup.talk_id, number])[7:39]
@@ -308,6 +333,7 @@ def _with_changed_facts(
                 f"From which “{name}” on would you decide otherwise? Give the first such number.",
                 Ask.NUMBER,
                 help=f"It was: {now}",
+                beyond=(float(now), float(now)),
             )
         else:
             after = yield Question(
@@ -344,6 +370,9 @@ def _changed(
         else (yield _which((YES, NO), "Is that another decision than before?")) == NO
     )
     why = "" if same else (yield Question("Why?", optional=True))
+    until, beyond = None, False
+    if boundary and not same:
+        until, beyond = yield from _how_far(name, before, after)
     return ChangedFact(
         fact=name,
         before=before,
@@ -351,8 +380,33 @@ def _changed(
         decision=what,
         changes_the_decision=not same,
         boundary=boundary and not same,
+        until=until,
+        holds_beyond=beyond,
         reason=why,
     )
+
+
+def _how_far(
+    name: str, before: JsonValue, after: JsonValue
+) -> Generator[Question, Any, tuple[JsonValue, bool]]:
+    """Many rules end somewhere, such as at the amount from which on somebody else decides."""
+    assert isinstance(before, int | float) and isinstance(after, int | float)
+    larger = after > before
+    way, last = ("larger", "largest") if larger else ("smaller", "smallest")
+    always = yield _which(
+        (YES, NO, NOT_SURE),
+        f"Is that so for every “{name}” that is {way} than {written(after)}?",
+        help="Everything else stays as it was.",
+    )
+    if always != NO:
+        return None, always == YES
+    until = yield Question(
+        f"What is the {last} “{name}” for which it is so?",
+        Ask.NUMBER,
+        help=f"It starts at {written(after)}.",
+        beyond=(float(before), float(after)),
+    )
+    return until, False
 
 
 def _opening(setup: Setup) -> Generator[Question, Any, dict[str, JsonValue]]:

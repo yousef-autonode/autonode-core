@@ -228,6 +228,16 @@ def _interviews(args: argparse.Namespace) -> int:
     return 0
 
 
+def _base(args: argparse.Namespace) -> int:
+    from autonode_core.models.template import describe, unfit
+
+    manifest = describe(args.folder, args.source, args.revision, args.license)
+    if problems := unfit(args.folder, manifest):
+        raise ContractError("unfit_base", "; ".join(problems))
+    print(manifest.model_dump_json(indent=2))
+    return 0
+
+
 def _serve(args: argparse.Namespace) -> int:
     service: Service = _made(args.service)
     try:
@@ -288,6 +298,13 @@ def _parser() -> argparse.ArgumentParser:
     affected.add_argument("--policy", type=Path, required=True)
     affected.add_argument("--identity", required=True, help="name of an evaluator")
     affected.set_defaults(run=_affected)
+
+    base = commands.add_parser("base", help="check a downloaded base model and print its manifest")
+    base.add_argument("folder", type=Path)
+    base.add_argument("--source", required=True, help="where it came from, such as owner/name")
+    base.add_argument("--revision", required=True, help="the full commit it was downloaded at")
+    base.add_argument("--license", required=True)
+    base.set_defaults(run=_base)
 
     serve = commands.add_parser(
         "serve", help="look after a deployment: watch, learn, test, release and withdraw"

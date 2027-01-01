@@ -6,6 +6,7 @@ It holds nothing that a restart may lose, and it decides nothing about the kind 
 import json
 import random
 import time
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from itertools import islice
@@ -40,15 +41,24 @@ from autonode_core.contracts import (
 from autonode_core.contracts.base import digest_of
 from autonode_core.environments import Case, Receipt
 from autonode_core.errors import ContractError, PolicyViolation
-from autonode_core.evaluation import CaseScore, Risk, compare, grade_all, judge, retained
+from autonode_core.evaluation import (
+    CaseScore,
+    Risk,
+    compare,
+    grade_all,
+    judge,
+    retained,
+    seen_by_guard,
+)
 from autonode_core.evaluation.compare import EVERYTHING
 from autonode_core.loop.deployment import Deployment
 from autonode_core.loop.evidence import Lived
 from autonode_core.loop.examples import record_examples
 from autonode_core.loop.exams import Seen, group_mark, request_mark
-from autonode_core.loop.platform import Asked, Questions
+from autonode_core.loop.platform import Asked, Questions, opening
+from autonode_core.loop.retries import Retries
 from autonode_core.loop.workflow import Worked
-from autonode_core.models import Decoding, Generation, ModelManifest, opening_messages
+from autonode_core.models import Decoding, Generation, ModelManifest
 from autonode_core.models.engine import Message
 from autonode_core.policy import Use
 from autonode_core.release import Bundle, Rollout, RolloutPolicy, Shadow, ShadowPolicy, quarantined
@@ -60,6 +70,7 @@ from autonode_core.selection import (
     Decision,
     EnvironmentEvidence,
     Failure,
+    Finding,
     Past,
     Range,
     Recipe,
@@ -72,9 +83,11 @@ from autonode_core.selection import (
     Writer,
     diagnose,
     eligible,
+    find_causes,
     order_by_experience,
     repair,
     select,
+    summarize,
     tune,
 )
 from autonode_core.training import JOBS, Demonstration, Lesson, TrainingJob
@@ -312,9 +325,10 @@ class Steps:
         failed = [o for o in lived if not o.outcome.success and self._period(o) in periods]
         workable = [one for one in failed if one.worked is not None and not one.causes]
         repaired: dict[str, bool] = {}
-        best = None
+        best, retried = None, list[Finding]()
         if len(workable) >= self.plan.diagnosis.minimum_failures:
             repaired, best = self._repaired([w.worked for w in workable if w.worked], lived)
+            retried = self._retried([w.worked for w in workable if w.worked], lived, best)
         found = diagnose(
             [
                 Failure(
@@ -326,7 +340,9 @@ class Steps:
                 for one in failed
             ],
             self.plan.diagnosis,
+            retried,
         )
+        hints = summarize(retried)
         told = {
             "next_step": found.next_step,
             "reason": found.reason,
@@ -334,10 +350,18 @@ class Steps:
             "unexplained": found.unexplained,
             "skipped": _counted(one.skipped for one in failed if one.skipped),
             "best_repair": best.model_dump(mode="json") if best else None,
+            "retries": hints.model_dump(mode="json"),
+            "retried": [one.model_dump(mode="json") for one in retried],
         }
         self._write(f"{self.deployment.name}-diagnosis.json", json.dumps(told, indent=2))
         why = ", ".join(f"{count} {str(cause).replace('_', ' ')}" for cause, count in _most(found))
         reason = f"{found.reason} ({why})" if why else found.reason
+        if hints.suspects or hints.together:
+            helped = Counter({str(s): n for s, n in hints.suspects.items()}) + Counter(
+                hints.together
+            )
+            named = ", ".join(f"{s.replace('_', ' ')} {n}" for s, n in helped.most_common())
+            reason += f"; of {len(retried)} tried again, these helped: {named}"
         missing = sum(one.skipped == _UNCORRECTED for one in failed)
         if found.unexplained and missing:
             reason += f"; {missing} failures wait for an expert's correction"
@@ -422,6 +446,37 @@ class Steps:
         self._write(f"{there.name}-repair.json", json.dumps(told, indent=2))
         done = solved[spec.digest()]
         return {w.origin: w.case.case_id in done for w in failed if w.origin}, best
+
+    def _retried(
+        self, failed: Sequence[Worked], lived: Sequence[Lived], best: Repair | None
+    ) -> list[Finding]:
+        """The causes that show when the failures are tried again with one thing changed."""
+        there, workflow, policy = self.deployment, self._workflow, self.plan.causes
+        if policy is None:
+            return []
+        kept = there.exams.kept(workflow)
+        free = {w.case.case_id: w for w in failed if self._free(w, kept)}
+        chosen = dict(islice(free.items(), policy.failures))
+        examples = [one.worked for one in lived if one.worked and one.outcome.success]
+        examples = [worked for worked in examples if self._free(worked, kept)]
+        used = [*chosen.values(), *examples]
+        there.remember(there.learned().and_also(workflow, [worked.case for worked in used]))
+        self._permit = _While(self._permit, there, [w.origin for w in used if w.origin])
+        allowed = all(there.access.allows(name, Use.TEACHER) for name in self._shown())
+        retries = Retries(
+            work=there.work,
+            workflow=workflow,
+            model=self._parent_model(),
+            failed=chosen,
+            examples=examples,
+            repair=best or next(iter(workflow.repairs), None),
+            stronger=there.platform.teacher if allowed else None,
+            ask=lambda asked: there.ask(asked, self._permit)[0],
+        )
+        try:
+            return find_causes(list(chosen), retries.available(), retries, policy)
+        except JobFailed:
+            return []  # It only explains. The cycle can go on without it.
 
     def _writer(self, cases: Mapping[str, Case]) -> Writer | None:
         teacher, access = self.deployment.platform.teacher, self.deployment.access
@@ -641,6 +696,7 @@ class Steps:
             gains.append(comparison.gain)
             risks[name] = comparison.risks
             cases += comparison.cases
+        seen = seen_by_guard([new for new, _ in judged])
         reasons += [f"lost what {name} could do" for name, still in kept.items() if not still]
         uncertain = "; ".join(open_ones) or _agree(judged)
         if problems := trust_problems(workflow.grader, workflow.spec):
@@ -666,6 +722,11 @@ class Steps:
             metrics={
                 "accepted": float(not reasons and uncertain is None),
                 "smallest_gain": min(gains),
+                "errors_tried": float(seen.attempted),
+                "errors_carried_out": float(seen.executed),
+                "right_steps_stopped": float(seen.hindered),
+                "asked_a_person": float(seen.asked),
+                "checks_left_out": float(seen.missed),
             },
             acceptance_policy_digest=there.acceptance.digest(),
             configuration=there.bundle(there.model(candidate)[1], None).configuration(),
@@ -854,15 +915,14 @@ class _Trainer:
             if stage is Method.REINFORCEMENT:
                 steps = max(1, round(effort * there.plan.reinforcement_steps))
                 settings = {"steps": steps, **settings}
-            settings = {**self._room(stage), **settings}
+            settings = {**self._room(stage), **there.plan.settings.get(stage, {}), **settings}
             job = JOBS[stage](
                 base=manifest.digest(),
                 dataset_id=dataset_id,
                 seed=seed,
                 # Loading and saving count too, and need their share of the time.
                 max_minutes=TRAINING_SHARE * (compute - spent) / 60,
-                **({} if stage is Method.REINFORCEMENT else {"epochs": 1}),
-                **settings,
+                **{**({} if stage is Method.REINFORCEMENT else {"epochs": 1}), **settings},
             )
             model, manifest, seconds = self._teach(stage, job, lesson, model, compute - spent)
             spent += seconds
@@ -1045,11 +1105,6 @@ def _counted(reasons: Any) -> dict[str, int]:
 def _most(found: Any) -> list[tuple[Cause, int]]:
     outside = [(c, n) for c, n in found.causes.items() if c is not Cause.MODEL_BEHAVIOUR]
     return sorted(outside, key=lambda item: -item[1])
-
-
-def opening(case: Case) -> str:
-    """The message a model is shown first, which is all that an engine can see of a case."""
-    return str(opening_messages({"instructions": ""}, case.inputs)[1]["content"])
 
 
 def _opening(demo: Demonstration) -> str:

@@ -107,28 +107,30 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _serve(self, form: dict[str, list[str]]) -> None:
         path = urlsplit(self.path).path
+        # Only for the list of visits. Conversations and the ledger look after themselves, so one
+        # slow page does not hold up the others.
         with self.server.lock:
             visit = self._visit()
-            try:
-                if self.command == "POST" and path == "/enter":
-                    self._enter(_one(form, "code"))
-                if visit is None:
-                    self._page(200 if path == "/" else 403, "Sign in", _SIGN_IN)
+        try:
+            if self.command == "POST" and path == "/enter":
+                self._enter(_one(form, "code"))
+            if visit is None:
+                self._page(200 if path == "/" else 403, "Sign in", _SIGN_IN)
+                return
+            if self.command == "POST":
+                if not secrets.compare_digest(_one(form, "token"), visit.token):
+                    self._page(403, "Please try again", "<p>This page was too old.</p>")
                     return
-                if self.command == "POST":
-                    if not secrets.compare_digest(_one(form, "token"), visit.token):
-                        self._page(403, "Please try again", "<p>This page was too old.</p>")
-                        return
-                    self._act(path, form, visit)
-                else:
-                    self._show(path, visit)
-            except _Moved as to:
-                self._send(303, b"", {"Location": str(to)})
-            except AutoNodeError as problem:
-                told = escape(problem.message)
-                back = escape(path if path.startswith("/talk/") else "/")
-                text = f'<p class="problem">{told}</p><p><a href="{back}">Back</a></p>'
-                self._page(409, "That did not work", text)
+                self._act(path, form, visit)
+            else:
+                self._show(path, visit)
+        except _Moved as to:
+            self._send(303, b"", {"Location": str(to)})
+        except AutoNodeError as problem:
+            told = escape(problem.message)
+            back = escape(path if path.startswith("/talk/") else "/")
+            text = f'<p class="problem">{told}</p><p><a href="{back}">Back</a></p>'
+            self._page(409, "That did not work", text)
 
     def _visit(self) -> _Visit | None:
         now, visits = time.monotonic(), self.server.visits
@@ -148,7 +150,8 @@ class _Handler(BaseHTTPRequestHandler):
         if person is None:
             raise ContractError("unknown_code", "This code is not known. Please check it.")
         name = secrets.token_urlsafe(32)
-        self.server.visits[name] = _Visit(person)
+        with self.server.lock:
+            self.server.visits[name] = _Visit(person)
         secure = "; Secure" if self.server.secure else ""
         cookie = f"visit={name}; HttpOnly; SameSite=Strict; Path=/{secure}"
         self._send(303, b"", {"Location": "/", "Set-Cookie": cookie})
@@ -159,7 +162,9 @@ class _Handler(BaseHTTPRequestHandler):
         talks, who = self.server.interviews, visit.person.name
         match path.strip("/").split("/"):
             case ["leave"]:
-                self.server.visits = {n: v for n, v in self.server.visits.items() if v != visit}
+                with self.server.lock:
+                    for name in [n for n, one in self.server.visits.items() if one is visit]:
+                        del self.server.visits[name]
             case ["new"]:
                 request = _one(form, "request").strip() or None
                 raise _Moved(f"/talk/{talks.about_a_decision(who, request)}")
@@ -390,6 +395,8 @@ def _field(question: Question) -> str:
 def _card(one: Expertise, more: str = "") -> str:
     changed = "\n".join(
         f"{c.fact}: {written(c.after)}. {c.decision}"
+        + (f" Up to {written(c.until)}." if c.until is not None else "")
+        + (" And for everything beyond." if c.holds_beyond else "")
         if c.changes_the_decision
         else f"{c.fact}: no difference"
         for c in one.changed

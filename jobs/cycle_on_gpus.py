@@ -27,6 +27,8 @@ CARD = "A10"  # every earlier reply time was measured on it
 # Every method trains, and makes its attempts, on this one, so their seconds can be compared.
 TRAINER = "A100-80GB"
 TEACHER = "teacher"
+# Any manifest in models/ will do.
+BASE = "models/qwen3.5-4b.json"
 # The most one method may use for one full trial, and a little more to load and save.
 TRIAL_SECONDS = 3 * 60 * 60
 GIVE_UP_SECONDS = 4 * 60 * 60
@@ -142,11 +144,13 @@ def question_once(key: str, questions_json: str) -> Any:
 
 
 def _folder(model: str) -> tuple[Path, Any]:
-    from autonode_core.loop import UNTRAINED
+    from autonode_core.loop import UNTRAINED, which_base
     from autonode_core.models import ModelManifest, fetch
 
-    if model == UNTRAINED:
-        manifest = ModelManifest.model_validate_json(Path("/app/manifest.json").read_text())
+    if model.startswith(UNTRAINED):
+        paths = [Path("/app/manifest.json"), *sorted(Path("/app/models").glob("*.json"))]
+        known = [ModelManifest.model_validate_json(path.read_text()) for path in paths]
+        manifest = which_base(model, known)
         return fetch(manifest, WEIGHTS), manifest
     weights.reload()
     if model == TEACHER:
@@ -243,9 +247,13 @@ class OutOfTime(BaseException):
 class Modal:
     teacher: str | None = TEACHER
 
-    def __init__(self, run: str, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(
+        self, run: str, clock: Callable[[], float] = time.monotonic, first: Any = None
+    ) -> None:
+        """first is the manifest of the base that the deployment began with, one of models/. Without
+        it, the usual one."""
         # Another run of this job must do its own work.
-        self._run = run
+        self._run, self._first = run, first
         self._clock, self._began = clock, clock()
         self.keys: list[str] = []
         self._key_of: dict[str, str] = {}
@@ -256,6 +264,12 @@ class Modal:
         if self._clock() - self._began > BEGIN_SECONDS:
             raise OutOfTime
 
+    def _named(self, model: str) -> str:
+        """A worker does not know which base a deployment began with, so it is told."""
+        from autonode_core.loop import UNTRAINED, untrained_name
+
+        return untrained_name(self._first) if self._first and model == UNTRAINED else model
+
     def _started(self, key: str, call: Any) -> Any:
         self.keys.append(key)
         self._key_of[call.object_id] = key
@@ -265,22 +279,25 @@ class Modal:
         self, key: str, name: str, work: str, method: Any, job: Any, lesson: Any, start: str
     ) -> Any:
         self._begin()
-        about = work, method.value, job.model_dump_json(), lesson.to_json(), start
+        about = work, method.value, job.model_dump_json(), lesson.to_json(), self._named(start)
         return self._started(key, teach_once.spawn(f"{self._run}/{key}", name, *about))
 
     def attempt(self, key: str, asked: Any) -> Any:
         self._begin()
+        asked = asked.model_copy(update={"model": self._named(asked.model)})
         return self._started(key, attempt_once.spawn(f"{self._run}/{key}", asked.model_dump_json()))
 
     def question(self, key: str, questions: Any) -> Any:
         self._begin()
-        told = questions.model_dump_json()
+        model = self._named(questions.model)
+        told = questions.model_copy(update={"model": model}).model_dump_json()
         return self._started(key, question_once.spawn(f"{self._run}/{key}", told))
 
     def measure(self, key: str, work: str, model: str, sets: Any) -> Any:
         self._begin()
         sent = {name: [c.model_dump(mode="json") for c in cases] for name, cases in sets.items()}
-        return self._started(key, measure_once.spawn(f"{self._run}/{key}", work, model, sent))
+        about = work, self._named(model), sent
+        return self._started(key, measure_once.spawn(f"{self._run}/{key}", *about))
 
     def attach(self, call_id: str) -> Any:
         print("found again:", call_id, flush=True)
@@ -334,7 +351,7 @@ class Modal:
     def engine(self, model: str) -> Any:
         # A release must not be cut short either, so it is not begun late.
         self._begin()
-        return _Remote(model)
+        return _Remote(self._named(model))
 
     def times_run(self) -> dict[str, int]:
         return {key: claims.get(f"ran/{self._run}/{key}", 0) for key in dict.fromkeys(self.keys)}
@@ -385,7 +402,7 @@ class Test:
     If output/ holds the files of a run that was cut off, this one carries on from there.
     """
 
-    def __init__(self, small: bool) -> None:
+    def __init__(self, small: bool, base: str = BASE) -> None:
         import json
         import tempfile
         from datetime import UTC, datetime
@@ -413,7 +430,7 @@ class Test:
                 **({"minimum_cases": 40} if small else {}),
             }
         )
-        self.base = load_definition(ModelManifest, ROOT / "models/qwen3.5-4b.json")
+        self.base = load_definition(ModelManifest, ROOT / base)
         # Every method gets one full trial. The best ones get another if they are close.
         trials = TrialPolicy(
             efforts=(1,),
@@ -442,7 +459,7 @@ class Test:
             print("carrying on after", list(self.report), flush=True)
         started = self.report.get("started") or f"{datetime.now(UTC):%Y%m%d%H%M%S}"
         self.report |= {"started": started, "small": small, "marks": self.marks.digest()}
-        self.platform = Modal(started)
+        self.platform = Modal(started, first=self.base)
 
     def desk(self, name: str) -> Any:
         from autonode_testbench.full_cycle import Desk
@@ -472,10 +489,10 @@ def told(cycle: Any) -> Any:
     return cycle and {"ending": cycle.ending, "reason": cycle.reason}
 
 
-def run(small: bool) -> None:
+def run(small: bool, base: str = BASE) -> None:
     """Notice a problem, try every method, survive a crash, release the best. Then find nothing to
     do. Then let a poor model through the test on purpose, and see it withdrawn."""
-    test = Test(small)
+    test = Test(small, base)
     unfinished = test.output / "unfinished"
     unfinished.unlink(missing_ok=True)
     try:

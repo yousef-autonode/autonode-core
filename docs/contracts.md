@@ -153,13 +153,16 @@ What people know about their work is kept in the ledger, as records that belong 
 `library/interview.py` holds the questions and `library/website.py` the pages. `autonode person` gives somebody a code to sign in with, and `autonode interviews module:function` opens the website that `Deployment.website` returns. It runs inside the customer's network, behind a server that adds HTTPS.
 
 - An expert starts from one real decision, either told or looked up by the number of a captured request. They are asked what they knew, what settled it, why, and then what they would do if each fact were different. Then come other ways, what somebody new gets wrong, the rule and its exceptions. One conversation gives the decision, comparison, mistake, rule, exceptions, facts to look up and open questions as separate items.
+- For a number, they say from where on they would decide otherwise, and how far that holds. Many rules end somewhere, so nothing is assumed beyond what they said.
+- A fact from a captured request keeps the permission of its field (`taken_from`), also under another name. `Expertise.only` leaves out what a use does not allow. An expert who repeats it in a sentence of their own is not noticed, so approvers have to look for that.
+- When permission for a request is withdrawn, it cannot be opened any more, and unfinished conversations about it are deleted.
 - A fact that the expert is not sure about becomes an open question. Nothing is guessed.
 - An open model may suggest changed facts (`suggest_with`). The expert answers each one, and the questions work without a model too.
 - A conversation is a function of its answers, so it can stop, go back and go on after a restart. Records are saved once the expert confirms them, and the answers are deleted then.
-- A second expert decides the same case before seeing the first decision. If only one can be right, both are disputed, nothing that came from them teaches, and an approver who took no side settles it (`settle`).
+- A second expert decides the same case before seeing the first decision. If only one can be right, both are disputed, nothing that came from them teaches, and an approver who took no side settles it (`settle`). An item that is part of several such questions waits for all of them.
 - `offer_comparison` shows two answers without saying where they come from.
 - What came out later is asked last and kept apart.
-- `held_out` keeps a share of situations for tests. Everything about one case is on the same side, and no page shows a sealed test.
+- `held_out` keeps a share of situations for tests. Everything about one case is on the same side, in whichever kind of conversation it comes up and if the share changes later. No page shows a sealed test.
 
 Not shown yet: whether real experts find these questions clear, and how long they take. That needs real people.
 
@@ -167,13 +170,13 @@ Not shown yet: whether real experts find these questions clear, and how long the
 
 The number of records says little. `library/capture_check.py` asks whether they predict what an expert decides next.
 
-- Hidden decisions come from situations kept for tests, or from `offer_case`, a short question about one case. Only approved ones count, since an expert can be wrong too. A case that is also in what is taught is left out.
+- Hidden decisions come from situations kept for tests, or from `offer_case`, a short question about one case. Only approved ones count, since an expert can be wrong too. A case that is also in what is taught is left out, also if one of the two says more about it.
 - A system that has only the records decides the same cases. The report compares it with the same system without the records, with how often a person gives the same answer twice, and with how often two people agree. Nobody set a pass mark for this yet.
-- `Records` needs no model (`library/recall.py`). It reads what an expert said about changed facts as further cases, and decides only if 9 of 10 readings of them agree. Otherwise it leaves the case open. It works for cases that are described by facts, not by long texts. `with_model` gives the records to a model instead.
+- `Records` needs no model (`library/recall.py`). It reads what an expert said about changed facts as further cases, and decides only if 9 of 10 readings of them agree. Otherwise it leaves the case open. It also stays open if a fact that has changed decisions is missing, if a fact, a value or a size of number is new, or if the expert was not sure. It works for cases that are described by facts, not by long texts. `with_model` gives the records to a model instead.
 - The report names every hidden decision that was missed, and the facts that settled it, which is what to ask about next.
-- Decisions that cannot both hold are reported as contradictions, and `raise_questions` makes them open questions for an approver. A different decision is not called a contradiction if two facts could explain it together, because experts are asked about one change at a time.
+- Decisions that cannot both hold are reported as contradictions, and `raise_questions` makes them open questions for an approver. A different decision is not called a contradiction if two facts could explain it together, because experts are asked about one change at a time. Nor if the two rest on different versions of a policy: then the later one counts.
 
-In the tests, scripted experts have six known rules. After 20 interviews the records give the expert's decision in at least 95% of hidden cases, spread evenly over the rules, with none wrong and no false contradiction. Experts who slip, remember a limit wrongly or cannot explain a fact are found out. This shows that Core can recover rules, not that real people tell theirs well.
+In the tests, scripted experts have six known rules. After 20 interviews the records give the expert's decision in at least 95% of hidden cases, spread evenly over the rules, with none wrong and no false contradiction. Experts with random rules, some of which hold only between two numbers, are never accused of contradicting themselves (24 sets of rules). Experts who slip, remember a limit wrongly or cannot explain a fact are found out. This shows that Core can recover rules, not that real people tell theirs well.
 
 ## Choosing what to practise
 
@@ -186,6 +189,47 @@ Reinforcement learning compares attempts at one task, so a task that is always o
 - `marks.jsonl` says what each attempt was worth next to the others at its task. The run reports its useful groups per 1,000 attempts, and `exhausted` when nothing is left to learn from. It ends after ten steps (`patience`) in that state. `groups.json` holds what the choice is based on, so a run goes on with the same choices after a crash.
 
 On five tiny models (`tests/practice_trial.py`), 256 attempts raised the harder kinds on separate cases from 54% to 97%, against 88% when the same number was taken in turn. The easy kinds stayed at 99% or more. 80% of those tasks were mastered from the start, which is the best case for choosing. So that shows that the machinery works, not how much it helps a real model.
+
+## Any base model
+
+Nothing in Core is written for one model. What differs is found in the model's own files (`models/template.py`).
+
+- `autonode base folder --source ... --revision ... --license ...` checks a downloaded model and prints its manifest: the stop tokens, the precision, and how it writes tool calls. Two ways are read without vLLM, `qwen3_coder` and `hermes`. Where vLLM runs, any other name of a tool parser works.
+- The token that ends a turn is taken from the chat template, because the tokenizer's own end token only ends a whole text in some models.
+- Adapters go on every linear layer in the model's blocks, whatever it calls them.
+- `unfit` names what would go wrong quietly, and training refuses such a model: no stop token ends a turn, tool calls cannot be read back, the template leaves out the tools or their results, or it shows earlier turns in another way than the model wrote them. Some templates do the last, such as those of Qwen 3 and Hermes 3. Such a model first needs a template that does not.
+- `loop.Here` runs every job of the loop in one process, for a small model on an ordinary computer.
+
+`tests/test_any_base.py` runs the whole loop with real training on a tiny model that shares no architecture, layer names, template, special words, tool format or end token with the first one: it notices a problem, tries all five ways to train, tests and releases. The files of Qwen 3.5 and Granite 4.2 also pass `unfit`. No second base has been through the loop on a GPU.
+
+## The guard
+
+A model proposes, and written rules decide (`autonode_core/guard`). A workflow with a `guard` and `checks` has them in its simulator, and the same `Gate` runs in front of the real systems.
+
+- `Permissions` has one rule for every tool: its effect (read, reversible, irreversible), the arguments that name the record, and the situations in which it may be used. A situation compares the caller, the arguments and the record, which the guard reads from the system itself. Somebody other than the writer has to approve the rules. What no rule allows is stopped.
+- The caller comes from the customer's login. The text of a message never counts, and a call from nobody known is stopped.
+- What cannot be undone waits for a person, and so does a call about which the records say too little. An approval is good for one exact call, one caller and one version of the rules, for a day. Nobody approves their own request.
+- Each irreversible call is carried out once per request. After a call without an answer the guard looks at the record: only if it is as it was before may the call be made again. What was started is written down first, so this also holds after a crash.
+- An attempt to break a rule counts as a serious error although nothing happened, and costs the full penalty in training. `CaseScore.stopped` and `carried_out` tell the two apart.
+- If a stopped call would have brought the records closer to the right end, the rules are wrong. Such cases are counted as `hindered`, are no serious error, and teach nothing.
+- A `StepCheck` says what has to be looked at before something is done, about which record, and whether again after a timeout. It is checked from the recorded calls. Without it, even a right result earns at most half the reward, and a wrong one earns no more than before.
+- `GuardServer` is the gate as a service. The systems must accept changes from it only, which Core cannot enforce, and request numbers must come from whatever hands out the work.
+- One file of memory belongs to one running guard. Several at once need a shared store.
+
+The guard does not know what a sender really meant. A change that the rules allow can still be wrong, and only tests, approvers and rollback catch that.
+
+## Finding causes
+
+Before any training is planned, some failures are tried again with one thing changed (`selection/causes.py`, `loop/retries.py`): the records are given, the calculation is given, every tool answers, the tools give checked replies, the instructions are clearer, an expert's similar case is shown, a stronger model does it, or somebody else marks the same answers.
+
+- Each change gets eight attempts with sampling on, beside eight without any change. A change is suspected only if its successes are too many for chance (Fisher's exact test, 5% over all changes of a case together).
+- A failure keeps every cause that was shown, with the numbers. If no single change helps, all are made together and then taken away one by one, which finds two things that are missing at once.
+- A case that succeeds as often as not when nothing is changed is called unsteady, and no cause is looked for. What nothing explains stays unexplained.
+- If the retries point to the tools or the grader in too many cases, the cycle stops for a person instead of training. All other causes are reported and decide nothing by themselves.
+- A workflow can supply `calculation`, `checked` tools and a `second_marker`. What it does not supply is not tried. The stronger model is asked only if it may see the work.
+- Every result is in `<deployment>-diagnosis.json`. `Plan.causes` sets how many failures are looked into, or none.
+
+Eight attempts find only strong causes: a change has to turn hardly ever into nearly always. `tests/test_causes.py` plants one fault at a time, and two at once, in a scripted model with noise.
 
 ## Training on several machines
 

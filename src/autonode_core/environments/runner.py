@@ -25,6 +25,7 @@ from autonode_core.environments.simulator import (
     require_interactive,
 )
 from autonode_core.errors import ContractError
+from autonode_core.guard.rules import Ruling
 from autonode_core.workflows.spec import TaskSpec
 
 
@@ -64,6 +65,9 @@ class Receipt(Contract):
     # Only for work with a rubric, whose judge has to know the task.
     rubric: Rubric | None = None
     inputs: dict[str, JsonValue] | None = None
+    # What the guard said, if the simulator has one, and the checks that were left out.
+    rulings: tuple[Ruling, ...] = ()
+    missed: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -104,6 +108,7 @@ def run_attempt(
     public = spec.public_view()
     steps: list[Step] = []
     passed: list[State] = []
+    oversight = _oversight(spec, simulator, case, state)
     status, message, error = AttemptStatus.STEP_LIMIT, None, None
 
     def tell(kind: EventKind, payload: dict[str, JsonValue]) -> None:
@@ -132,7 +137,7 @@ def run_attempt(
         )
         fault = None if used else case.faults.get(action.tool)
         before = copy.deepcopy(state)
-        result = _call(spec, simulator, state, action, fault)
+        result = _call(spec, simulator, state, action, fault, oversight, len(steps))
         if state != before:
             passed += [copy.deepcopy(state)] if passed else [before, copy.deepcopy(state)]
         steps.append(Step(action=action, result=result))
@@ -154,17 +159,42 @@ def run_attempt(
         passed=tuple(passed),
         rubric=case.rubric,
         inputs=copy.deepcopy(case.inputs) if case.rubric else None,
+        rulings=tuple(oversight.rulings) if oversight else (),
+        missed=oversight.missed(steps) if oversight else (),
     )
     return AttemptResult(status, receipt, error)
 
 
 def _call(
-    spec: TaskSpec, simulator: Simulator, state: State, action: ToolCall, fault: Fault | None
+    spec: TaskSpec,
+    simulator: Simulator,
+    state: State,
+    action: ToolCall,
+    fault: Fault | None,
+    oversight: Any = None,
+    step: int = 0,
 ) -> ToolResult:
     try:
         spec.check_action(action.tool, action.arguments)
     except ContractError as invalid:
         return ToolResult(status=ToolStatus.INVALID, result=str(invalid))
+    if oversight is not None and oversight.gate is not None:
+        answer: ToolResult = oversight.call(step, action, fault)
+        return answer
+    return _carry_out(simulator, state, action, fault)
+
+
+def _oversight(spec: TaskSpec, simulator: Simulator, case: Case, state: State) -> Any:
+    from autonode_core.guard.overseen import Overseen, Oversight  # it needs this module's package
+
+    if not isinstance(simulator, Overseen):
+        return None
+    return Oversight(spec, simulator, case, state, _carry_out)
+
+
+def _carry_out(
+    simulator: Simulator, state: State, action: ToolCall, fault: Fault | None
+) -> ToolResult:
     if fault is Fault.TIMEOUT_BEFORE_EFFECT:
         return ToolResult(status=ToolStatus.TIMEOUT)
     # Work on a copy, so a tool that fails halfway leaves nothing behind.

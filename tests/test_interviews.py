@@ -3,6 +3,7 @@
 import re
 import threading
 from collections.abc import Callable, Iterator
+from datetime import timedelta
 from html import unescape
 from http.client import HTTPConnection
 from pathlib import Path
@@ -22,8 +23,11 @@ from autonode_core.contracts import (
     Form,
     Hindsight,
     Purpose,
+    Revocation,
     Status,
+    Task,
 )
+from autonode_core.contracts.base import utc_now
 from autonode_core.errors import ContractError, PolicyViolation
 from autonode_core.library import (
     Ask,
@@ -37,8 +41,9 @@ from autonode_core.library import (
     suggest_with,
     usable,
 )
+from autonode_core.library.shelf import LIBRARY
 from autonode_core.models import EngineError, Generation
-from autonode_core.policy import AccessPolicy
+from autonode_core.policy import AccessPolicy, Use
 from autonode_core.store import Ledger
 from autonode_testbench.full_cycle import Desk
 
@@ -53,6 +58,7 @@ SAID: dict[str, Any] = {
     "If “age of laptop”": "No",
     "From which “age of laptop”": "5",
     "Suppose “age of laptop”": "order one",
+    "Is that so for every “age of laptop” that is larger": "Yes",
     "Is that another decision": "Yes",
     "Why?": "It is due.",
     "If “manager agreed”": "Yes",
@@ -117,6 +123,7 @@ def test_one_decision_gives_a_record_for_everything_that_was_said(
     # A number that starts with zero is a code.
     assert decision.known["phone"] == "0123"
     first, second = decision.changed
+    assert first.holds_beyond and first.until is None
     assert (first.before, first.after, first.decision, first.reason) == (
         2,
         5,
@@ -162,7 +169,7 @@ def test_a_conversation_stops_and_goes_on_and_is_saved_once(
     talks = Interviews(people.reader, tmp_path / "talks", FAMILY)
     assert list(talks.open_talks("sara")) == [talk] and not talks.open_talks("omar")
     talk_through(talks, talk, "sara", SAID)
-    [kept] = (tmp_path / "talks").iterdir()
+    [kept] = (tmp_path / "talks").glob("*.json")
     assert kept.stat().st_mode & 0o077 == 0
     # A crash halfway through saving.
     append, calls = type(people.reader).append, []
@@ -307,13 +314,17 @@ def test_two_answers_are_compared_without_saying_whose_they_are(
         talk = talks.offer_comparison({"request": f"laptop {number}"}, pair)
         assert talks.open_talks("sara").keys() == {talk}
         question = talks.ask(talk, "sara")
-        # Whoever takes it has it.
-        assert question is not None and not talks.open_talks("omar")
+        # Looking at it does not take it, and nobody can delete it for the others.
+        assert question is not None and talks.open_talks("omar").keys() == {talk}
+        with pytest.raises(PolicyViolation, match="not_yours"):
+            talks.drop(talk, "omar")
         shown = dict(question.shown)
         better = next(name for name, text in shown.items() if "new" in text)
         orders.add(better)
         verdict = {0: "Both are good", 1: "Both are wrong"}.get(number, better)
-        talk_through(talks, talk, "sara", {"Which answer": verdict, **told})
+        talks.answer(talk, "sara", verdict, 0)
+        assert not talks.open_talks("omar")
+        talk_through(talks, talk, "sara", told)
         made = talks.finish(talk, "sara").expertise
         if number > 1:
             assert made[0].statement == pair[1] and made[0].rejected == pair[0]
@@ -476,3 +487,156 @@ def test_a_deployment_shows_nothing_of_its_sealed_tests(make: Callable[..., Desk
             site.approver("sara")
     finally:
         site.server_close()
+
+
+class Requests(Sessions):
+    """Two captured requests, one of them about a laptop."""
+
+    def __init__(self, ledger: Ledger, policy: AccessPolicy) -> None:
+        super().__init__(ledger, policy)
+        self.ids = {}
+        for number in ("R1", "R2"):
+            task = Task(
+                scope_id=policy.scope_id,
+                provenance=LIBRARY,
+                task_family=FAMILY,
+                spec_version=1,
+                source_ref=number,
+                inputs={"request_id": number, "message": f"{number} wants a laptop for Lina"},
+                decision_at=utc_now(),
+                outcome_due_at=utc_now() + timedelta(days=1),
+            )
+            self.reader.append(task)
+            self.ids[number] = task.record_id
+
+    def revokes(self, number: str) -> None:
+        self.reader.append(
+            Revocation(
+                scope_id=self.reader.policy.scope_id,
+                provenance=LIBRARY,
+                task_id=self.ids[number],
+                reason="asked to",
+            )
+        )
+
+
+ABOUT = {
+    **SAID,
+    "What did you know": "what they wrote: R1 wants a laptop for Lina\nage of laptop: 2",
+    "If “what they wrote”": "Yes",
+}
+
+
+def test_a_fact_keeps_the_permission_of_the_field_it_came_from(
+    ledger: Ledger, policy: AccessPolicy, tmp_path: Path
+) -> None:
+    only_kept = frozenset({Use.COLLECT, Use.STORE})
+    strict = policy.model_copy(update={"grants": {**policy.grants, "input.message": only_kept}})
+    people = Requests(ledger, strict)
+    talks = Interviews(people.reader, tmp_path / "talks", FAMILY)
+    talk = talks.about_a_decision("sara", "R1")
+    talk_through(talks, talk, "sara", ABOUT)
+    [decision, *_] = talks.finish(talk, "sara").expertise
+    # The expert called it something else.
+    assert decision.taken_from == {"what they wrote": "input.message"}
+    for one in people.curator.all(Expertise):
+        told = strict.fields_for(people.curator.identity, one, Use.TRAIN)
+        assert "Lina" not in repr(told) and "Lina" not in repr(
+            one.only(lambda field: strict.allows(field, Use.TRAIN))
+        )
+        if one.form is Form.DECISION:
+            assert told["expertise.known"] == {"age of laptop": 2}
+
+
+def test_a_request_that_lost_its_permission_is_gone_from_the_pages(
+    ledger: Ledger, policy: AccessPolicy, tmp_path: Path
+) -> None:
+    people = Requests(ledger, policy)
+    talks = Interviews(people.reader, tmp_path / "talks", FAMILY)
+    begun = talks.about_a_decision("sara", "R1")
+    other = talks.about_a_decision("sara", "R2")
+    people.revokes("R1")
+    with pytest.raises(ContractError, match="unknown_request"):
+        talks.about_a_decision("sara", "R1")
+    with pytest.raises(ContractError, match="unknown_talk"):
+        talks.ask(begun, "sara")
+    assert list(talks.open_talks("sara")) == [other]
+    assert not any("R1 wants" in path.read_text() for path in (tmp_path / "talks").glob("*.json"))
+
+
+def test_an_item_in_two_disputes_waits_for_both(people: Sessions, talks: Interviews) -> None:
+    talk = talks.about_a_decision("sara")
+    talk_through(talks, talk, "sara", SAID)
+    [first, *_] = talks.finish(talk, "sara").expertise
+    asked, others = [], []
+    begun = [talks.second_opinion(who, first.record_id) for who in ("omar", "ali")]
+    for who, talk in zip(("omar", "ali"), begun, strict=True):
+        talk_through(talks, talk, who, OTHER)
+        mine, question = talks.finish(talk, who).expertise
+        asked.append(question.record_id)
+        others.append(mine.record_id)
+    settle(people.head, asked[0], [first.record_id], "x")
+    assert items(people.head)[first.record_id].status is Status.DISPUTED
+    settle(people.head, asked[1], [others[1]], "x")
+    shelf = items(people.head)
+    assert shelf[first.record_id].status is shelf[others[0]].status is Status.WITHDRAWN
+    assert shelf[others[1]].status is Status.VERIFIED
+
+
+def test_one_case_is_never_both_taught_and_a_test(
+    ledger: Ledger, policy: AccessPolicy, tmp_path: Path
+) -> None:
+    people = Requests(ledger, policy)
+    talks = Interviews(people.reader, tmp_path / "talks", FAMILY)
+    talk = talks.offer_case({}, Purpose.TEST, "sara", source_ref="R1")
+    told = {"What would you do": "refuse", "Which of": ["message"], "Why?": "", "How sure": "Sure"}
+    talk_through(talks, talk, "sara", told)
+    talks.finish(talk, "sara")
+    # Whatever is said about that request later is for tests as well, also with another share.
+    talk = talks.about_a_decision("omar", "R1")
+    talk_through(talks, talk, "omar", ABOUT)
+    talks.finish(talk, "omar")
+    assert all(one.uses == {Purpose.TEST} for one in people.evaluator.all(Expertise))
+    talks.about_a_decision("omar", "R2")
+    later = Interviews(people.reader, tmp_path / "talks", FAMILY, held_out=1.0)
+    with pytest.raises(ContractError, match="test_and_practice"):
+        later.offer_case({}, Purpose.TEST, "sara", source_ref="R2")
+
+
+def test_a_boundary_has_to_make_sense(people: Sessions, talks: Interviews) -> None:
+    talk = talks.about_a_decision("sara")
+    while not (question := talks.ask(talk, "sara")).text.startswith("From which"):  # type: ignore[union-attr]
+        talks.answer(talk, "sara", say(SAID, question.text), talks.number(talk, "sara"))  # type: ignore[union-attr]
+
+    def answers(*given: str) -> None:
+        for one in given:
+            talks.answer(talk, "sara", one, talks.number(talk, "sara"))
+
+    with pytest.raises(ContractError, match="cannot be 2"):
+        answers("2")
+    answers("5", "order one", "Yes", "It is due.", "No")
+    with pytest.raises(ContractError, match="cannot be 4"):
+        answers("4")
+    answers("9")
+    talk_through(talks, talk, "sara", SAID)
+    [decision, *_] = talks.finish(talk, "sara").expertise
+    assert (decision.changed[0].after, decision.changed[0].until) == (5, 9)
+
+
+def test_others_do_not_wait_for_a_slow_model(people: Sessions, tmp_path: Path) -> None:
+    started, go_on = threading.Event(), threading.Event()
+
+    def slow(known: Any, decision: str) -> list[tuple[str, Any]]:
+        started.set()
+        assert go_on.wait(20)
+        return []
+
+    talks = Interviews(people.reader, tmp_path / "talks", FAMILY, suggest=slow)
+    mine, theirs = talks.about_a_decision("sara"), talks.about_a_decision("omar")
+    working = threading.Thread(target=talk_through, args=(talks, mine, "sara", SAID))
+    working.start()
+    assert started.wait(20)
+    assert talks.ask(theirs, "omar") is not None
+    go_on.set()
+    working.join(20)
+    assert not working.is_alive()

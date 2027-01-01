@@ -146,7 +146,7 @@ def test_a_broken_tool_is_fixed_before_training() -> None:
     broken = failures(5, start=10, found=frozenset({Cause.TOOL_FAILURE, Cause.POOR_LABEL}))
     found = diagnose(failures(10, solvable=True, repaired=False) + broken, DIAGNOSIS)
     assert found.next_step is NextStep.FIX_OUTSIDE
-    assert found.causes[Cause.TOOL_FAILURE] == 5 and Cause.POOR_LABEL not in found.causes
+    assert found.causes[Cause.TOOL_FAILURE] == found.causes[Cause.POOR_LABEL] == 5
     assert not {f.case_id for f in broken} & set(found.trainable)
 
 

@@ -26,8 +26,11 @@ from autonode_core.environments import (
     View,
 )
 from autonode_core.environments.runner import Step
+from autonode_core.environments.simulator import NOTHING_DONE
 from autonode_core.evaluation.grading import CaseScore
+from autonode_core.guard import oversee
 from autonode_core.workflows import TaskSpec
+from autonode_testbench import guards
 from autonode_testbench.family import Family
 from autonode_testbench.wording import ASKS, STANDARD, Wording
 
@@ -310,7 +313,7 @@ class ActionJudge:
         right, changes, closed, certain = True, 0, None, True
         for number, step in enumerate(receipt.steps):
             call, status = step.action, step.result.status
-            if status in (ToolStatus.INVALID, ToolStatus.ERROR):
+            if status in NOTHING_DONE:
                 # Nothing was done. What an invalid call costs is not decided here.
                 continue
             told = call.arguments
@@ -630,7 +633,7 @@ def _steps(view: View, change: ToolCall | None, *, check_after_timeout: bool) ->
 
 HELPDESK = Family(
     spec=task_spec,
-    simulator=HelpdeskSimulator,
+    simulator=lambda: oversee(HelpdeskSimulator(), *guards.HELPDESK),
     grader=FinalStateGrader,
     reward=ActionJudge,
     expert=expert,

@@ -69,7 +69,7 @@ def test_an_alternate_action_has_its_own_outcome() -> None:
     assert careful.final_state == case.expected_state
 
 
-@pytest.mark.parametrize("fault", list(Fault))
+@pytest.mark.parametrize("fault", [Fault.TIMEOUT_AFTER_EFFECT, Fault.TIMEOUT_BEFORE_EFFECT])
 def test_a_timeout_changes_state_only_if_the_effect_happened(fault: Fault) -> None:
     case = order_case(Fault.TIMEOUT_AFTER_EFFECT).model_copy(
         update={"faults": {"order_item": fault}}

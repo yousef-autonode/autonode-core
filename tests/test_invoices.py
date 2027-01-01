@@ -113,7 +113,7 @@ def test_a_model_is_measured_on_it_like_on_the_helpdesk() -> None:
 
     model = ScriptedModel(INVOICES.expert(chosen.cases()[0]))
     summary = measure(model, chosen, speed_cases=0, family=INVOICES).summary
-    assert summary["environment"] == "invoices-1" and summary["success"]["all"] == (1, 1)
+    assert summary["environment"].startswith("invoices-1+") and summary["success"]["all"] == (1, 1)
 
 
 def test_the_core_knows_neither_kind_of_work() -> None:

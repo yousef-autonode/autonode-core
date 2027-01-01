@@ -8,10 +8,11 @@ from pydantic import Field
 
 from autonode_core.contracts.base import Contract, Identifier
 from autonode_core.errors import ContractError
+from autonode_core.selection.causes import OUTSIDE, Finding
 
 
 class Cause(StrEnum):
-    """In order of precedence: a case with a broken tool says nothing about the model."""
+    """Everything but the last lies outside the model."""
 
     TOOL_FAILURE = "tool_failure"
     MISSING_CONTEXT = "missing_context"
@@ -51,27 +52,32 @@ class DiagnosisPolicy(Contract):
 class Diagnosis(Contract):
     next_step: NextStep
     reason: str
+    # A failure with several causes counts under each.
     causes: dict[Cause, int]
     unexplained: int
     # The failures that training could address.
     trainable: tuple[Identifier, ...]
 
 
-def cause_of(failure: Failure) -> Cause | None:
-    """None means unexplained: nobody showed that the case can be solved at all."""
-    for cause in Cause:
-        if cause in failure.found:
-            return cause
-    return Cause.MODEL_BEHAVIOUR if failure.solvable else None
+def causes_of(failure: Failure) -> frozenset[Cause]:
+    """Empty means unexplained: nobody showed that the case can be solved at all. While something
+    outside the model is wrong, nothing is known about the model."""
+    if failure.found:
+        return failure.found
+    return frozenset({Cause.MODEL_BEHAVIOUR}) if failure.solvable else frozenset()
 
 
-def diagnose(failures: Sequence[Failure], policy: DiagnosisPolicy) -> Diagnosis:
+def diagnose(
+    failures: Sequence[Failure], policy: DiagnosisPolicy, retried: Sequence[Finding] = ()
+) -> Diagnosis:
+    """retried are findings on a sample of the failures that seem to be the model's."""
     if len({f.case_id for f in failures}) != len(failures):
         raise ContractError("repeated_case", "each failed case must be listed once")
-    causes = [cause_of(failure) for failure in failures]
-    counts = Counter(cause for cause in causes if cause is not None)
-    unexplained = causes.count(None)
-    ours = [f for f, c in zip(failures, causes, strict=True) if c is Cause.MODEL_BEHAVIOUR]
+    causes = [causes_of(failure) for failure in failures]
+    counts = Counter(cause for found in causes for cause in found)
+    unexplained = causes.count(frozenset())
+    ours = [f for f, c in zip(failures, causes, strict=True) if c == {Cause.MODEL_BEHAVIOUR}]
+    doubtful = sum(bool(OUTSIDE & {*one.suspects, *one.together}) for one in retried)
     outside = len(failures) - len(ours) - unexplained
     tried = [f for f in ours if f.repaired is not None]
     repaired = sum(bool(f.repaired) for f in tried)
@@ -83,6 +89,10 @@ def diagnose(failures: Sequence[Failure], policy: DiagnosisPolicy) -> Diagnosis:
     elif len(ours) < policy.minimum_failures:
         step = NextStep.INVESTIGATE
         reason = f"only {len(ours)} failures are known to be the model's, {unexplained} unexplained"
+    elif doubtful > policy.maximum_outside_share * len(retried):
+        # A tool that is wrong in the simulator too, or a grader that somebody else disagrees with.
+        step = NextStep.FIX_OUTSIDE
+        reason = f"retries point to the tools or the grader in {doubtful} of {len(retried)}"
     elif not tried:
         step, reason = NextStep.INVESTIGATE, "no simple repair has been tried yet"
     elif repaired >= policy.enough_repaired * len(tried):

@@ -37,6 +37,7 @@ from autonode_core.training.token_distill import (
 from autonode_core.training.workers import (
     SERVER_ENVIRONMENT,
     SERVER_OPTIONS,
+    LocalWorker,
     VllmWorker,
     Worker,
     Workers,
@@ -56,6 +57,7 @@ __all__ = [
     "Group",
     "Instructed",
     "Lesson",
+    "LocalWorker",
     "Mastery",
     "Practice",
     "ReinforcementJob",

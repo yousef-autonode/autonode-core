@@ -10,8 +10,16 @@ from autonode_core.continual.remote import Call, Permit
 from autonode_core.contracts import Method
 from autonode_core.contracts.base import Contract
 from autonode_core.environments import Case, Receipt
+from autonode_core.errors import ContractError
 from autonode_core.loop.workflow import Workflow
-from autonode_core.models import ALONE, Decoding, Engine, run_cases
+from autonode_core.models import (
+    ALONE,
+    Decoding,
+    Engine,
+    ModelManifest,
+    opening_messages,
+    run_cases,
+)
 from autonode_core.models.engine import Message
 from autonode_core.selection import Repair
 from autonode_core.training import (
@@ -40,6 +48,10 @@ class Asked(Contract):
     notes: dict[str, str] | None = None
     # Another version of the workflow's own instructions.
     repair: Repair | None = None
+    # Every case with each of the settings, one round after the other, instead of only the failed.
+    each: bool = False
+    # Whether the tools give the workflow's checked replies.
+    checked: bool = False
 
     def answer(
         self, workflow: Workflow, engine: Engine, folder: Path, saved: Callable[[], None]
@@ -52,13 +64,32 @@ class Asked(Contract):
             told = Corrected(told, self.notes)
         spec = self.repair.apply(workflow.spec) if self.repair else workflow.spec
 
-        def attempt(cases: Sequence[Case]) -> tuple[list[Receipt], list[int]]:
-            work = spec, workflow.simulator, workflow.reward
-            return teacher_attempts(*work, cases, told, self.decodings)
+        simulator = workflow.checked if self.checked else workflow.simulator
+        if simulator is None:
+            raise ContractError("nothing_checked", f"{self.work} has no checked tool replies")
+        receipts: list[Receipt] = []
+        right: list[int] = []
+        rounds = [(one,) for one in self.decodings] if self.each else [self.decodings]
+        for number, settings in enumerate(rounds):
 
-        place = folder / self.digest()[7:19]
-        receipts, right = saved_attempts(place, self.cases, attempt, saved)
+            def attempt(
+                cases: Sequence[Case], settings: tuple[Decoding, ...] = settings
+            ) -> tuple[list[Receipt], list[int]]:
+                work = spec, simulator, workflow.reward
+                return teacher_attempts(*work, cases, told, settings)
+
+            place = folder / self.digest()[7:19]
+            if self.each:
+                place /= str(number)
+            made, won = saved_attempts(place, self.cases, attempt, saved)
+            receipts += made
+            right += won
         return {"receipts": [receipt.model_dump_json() for receipt in receipts], "right": right}
+
+
+def opening(case: Case) -> str:
+    """The message a model is shown first, which is all that an engine can see of a case."""
+    return str(opening_messages({"instructions": ""}, case.inputs)[1]["content"])
 
 
 class Questions(Contract):
@@ -93,6 +124,22 @@ def measure_sets(
         receipts = [receipt.model_dump_json() for receipt in run.receipts]
         found[name] = {"receipts": receipts, "ms": alone.latency_ms(0.95)}
     return found
+
+
+UNTRAINED = "untrained"
+
+
+def untrained_name(base: ModelManifest) -> str:
+    """What a base is called that a deployment changed to later. Its first one is UNTRAINED."""
+    return f"{UNTRAINED}-{base.digest()[7:19]}"
+
+
+def which_base(name: str, bases: Sequence[ModelManifest]) -> ModelManifest:
+    """The untrained model a deployment means, given its bases, the first one first."""
+    found = {untrained_name(base): base for base in bases} | {UNTRAINED: bases[0]}
+    if name not in found:
+        raise ContractError("unknown_model", name)
+    return found[name]
 
 
 class Platform(Protocol):

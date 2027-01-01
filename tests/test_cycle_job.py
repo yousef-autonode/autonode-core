@@ -76,7 +76,7 @@ def rented(job: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Rented:
     for name in ("examples", "models"):
         (root / name).symlink_to(job.ROOT / name)
     monkeypatch.setattr(job, "ROOT", root)
-    monkeypatch.setattr(job, "Modal", lambda run: laptop)
+    monkeypatch.setattr(job, "Modal", lambda run, first: laptop)
     known = type("Known", (), {"remote": lambda name: made(name).model_dump_json()})
     monkeypatch.setattr(job, "manifest_of", known)
 

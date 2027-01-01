@@ -1,10 +1,15 @@
-"""A very small model with random weights, for trying the whole path without a GPU or a download."""
+"""Very small models with random weights, for trying the whole path without a GPU or a download.
 
-import json
+There are two. They share no architecture, layer names, template, special words, way of writing tool
+calls or end token, so whatever works with both does not rest on how one of them does things.
+"""
+
 from collections.abc import Iterable
 from pathlib import Path
+from typing import Any
 
-from autonode_core.models import ModelManifest, file_digest
+from autonode_core.models import ModelManifest
+from autonode_core.models.template import describe
 
 # The same layout as the Qwen models' own template, without images and other extras.
 TEMPLATE = """\
@@ -31,32 +36,66 @@ TEMPLATE = """\
 {% endif %}"""
 SPECIAL = ["<|im_end|>", "<|im_start|>", "<|endoftext|>"]
 
+# The layout of the Llama models, with the tool calls of the Hermes ones.
+OTHER_TEMPLATE = """\
+<|begin|>{%- for message in messages %}
+{%- if message.role == 'assistant' %}<|head|>assistant<|/head|>
 
-def make_tiny_model(folder: Path, texts: Iterable[str], seed: int = 0) -> ModelManifest:
-    """texts teach the tokenizer its words."""
-    import torch
+{{ message.content }}{% for call in message.tool_calls or [] %}<tool_call>
+{{ {'name': call.function.name, 'arguments': call.function.arguments} | tojson }}
+</tool_call>{% endfor %}<|eot|>
+{%- else %}<|head|>{{ 'ipython' if message.role == 'tool' else message.role }}<|/head|>
+
+{{ message.content }}
+{%- if loop.first and tools %}{% for tool in tools %}
+
+{{ tool | tojson }}{% endfor %}{% endif %}<|eot|>
+{%- endif %}{% endfor %}{% if add_generation_prompt %}<|head|>assistant<|/head|>
+
+{% endif %}"""
+# The first one ends a whole text. Only the second ends a turn.
+OTHER_SPECIAL = ["<|end_of_text|>", "<|eot|>", "<|begin|>", "<|head|>", "<|/head|>"]
+
+
+def _tokenizer(texts: Iterable[str], special: list[str], vocabulary: int, template: str) -> Any:
     from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
-    from transformers import AutoConfig, AutoModelForImageTextToText, PreTrainedTokenizerFast
+    from transformers import PreTrainedTokenizerFast
 
     words = Tokenizer(models.BPE())
     words.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
     words.decoder = decoders.ByteLevel()
     trainer = trainers.BpeTrainer(
-        vocab_size=1000,
-        special_tokens=SPECIAL,
+        vocab_size=vocabulary,
+        special_tokens=special,
         initial_alphabet=pre_tokenizers.ByteLevel.alphabet(),
         show_progress=False,
     )
     words.train_from_iterator(texts, trainer)
-    tokenizer = PreTrainedTokenizerFast(
-        tokenizer_object=words, eos_token=SPECIAL[0], pad_token=SPECIAL[2]
-    )
-    tokenizer.chat_template = TEMPLATE
-    size = len(tokenizer)
+    tokenizer = PreTrainedTokenizerFast(tokenizer_object=words, eos_token=special[0])
+    tokenizer.chat_template = template
+    return tokenizer
+
+
+def _save(model: Any, tokenizer: Any, folder: Path, source: str) -> ModelManifest:
+    # Words this small could never be told apart with confidence, and training leaves them alone.
+    model.get_input_embeddings().weight.data *= 10
+    folder.mkdir(parents=True, exist_ok=True)
+    model.save_pretrained(folder)
+    tokenizer.save_pretrained(folder)
+    return describe(folder, source, "0" * 40, "none")
+
+
+def make_tiny_model(folder: Path, texts: Iterable[str], seed: int = 0) -> ModelManifest:
+    """texts teach the tokenizer its words."""
+    import torch
+    from transformers import AutoConfig, AutoModelForImageTextToText
+
+    tokenizer = _tokenizer(texts, SPECIAL, 1000, TEMPLATE)
+    tokenizer.pad_token = SPECIAL[2]
     config = AutoConfig.for_model(
         "qwen3_5",
         text_config={
-            "vocab_size": size,
+            "vocab_size": len(tokenizer),
             "hidden_size": 128,
             "intermediate_size": 256,
             "num_hidden_layers": 4,
@@ -69,7 +108,7 @@ def make_tiny_model(folder: Path, texts: Iterable[str], seed: int = 0) -> ModelM
             "linear_key_head_dim": 32,
             "linear_value_head_dim": 32,
             "max_position_embeddings": 4096,
-            "eos_token_id": 0,
+            "eos_token_id": [0, 2],
             "pad_token_id": 2,
             "tie_word_embeddings": True,
         },
@@ -83,21 +122,31 @@ def make_tiny_model(folder: Path, texts: Iterable[str], seed: int = 0) -> ModelM
         tie_word_embeddings=True,
     )
     torch.manual_seed(seed)
-    folder.mkdir(parents=True, exist_ok=True)
     model = AutoModelForImageTextToText.from_config(config).float()
-    # Words this small could never be told apart with confidence, and training leaves them alone.
-    model.get_input_embeddings().weight.data *= 10
-    model.save_pretrained(folder)
-    tokenizer.save_pretrained(folder)
-    kept = {path.name: file_digest(path) for path in sorted(folder.iterdir()) if path.is_file()}
-    architecture = json.loads((folder / "config.json").read_text())["architectures"][0]
-    return ModelManifest(
-        source="autonode/tiny",
-        revision="0" * 40,
-        license="none",
-        architecture=architecture,
-        precision="float32",
-        context_limit=4096,
-        stop_token_ids=(0, 2),
-        files=kept,
+    return _save(model, tokenizer, folder, "autonode/tiny")
+
+
+def make_other_model(folder: Path, texts: Iterable[str], seed: int = 0) -> ModelManifest:
+    """The second one. Its layers that come in pairs elsewhere are a single one here."""
+    import torch
+    from transformers import AutoConfig, AutoModelForCausalLM
+
+    tokenizer = _tokenizer(texts, OTHER_SPECIAL, 800, OTHER_TEMPLATE)
+    config = AutoConfig.for_model(
+        "phi3",
+        vocab_size=len(tokenizer),
+        hidden_size=128,
+        intermediate_size=256,
+        num_hidden_layers=4,
+        num_attention_heads=4,
+        num_key_value_heads=4,
+        max_position_embeddings=2048,
+        original_max_position_embeddings=2048,
+        bos_token_id=2,
+        eos_token_id=[0, 1],
+        pad_token_id=0,
+        tie_word_embeddings=True,
     )
+    torch.manual_seed(seed)
+    model = AutoModelForCausalLM.from_config(config).float()
+    return _save(model, tokenizer, folder, "autonode/other_tiny")

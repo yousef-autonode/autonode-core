@@ -1,6 +1,7 @@
 """Supervised fine-tuning with TRL. Runs on a GPU worker, so heavy imports stay inside."""
 
 import json
+import re
 import shutil
 from collections.abc import Sequence
 from pathlib import Path
@@ -12,6 +13,7 @@ from autonode_core import progress
 from autonode_core.contracts.base import Contract, Digest, Identifier
 from autonode_core.errors import ContractError
 from autonode_core.models.manifest import ModelManifest, file_digest, load_weights
+from autonode_core.models.template import load_tokenizer
 from autonode_core.models.vllm import DRAFT_HEAD
 from autonode_core.training.demonstrations import (
     Demonstration,
@@ -21,19 +23,32 @@ from autonode_core.training.demonstrations import (
     segments,
 )
 
-# The names of the layers that adapters change, in the models tried so far.
-_LAYERS = (
-    r"(q_proj|k_proj|v_proj|o_proj|in_proj_qkv|in_proj_z|out_proj|gate_proj|up_proj|down_proj)"
-)
+# Gates with one number per attention head, too small for an adapter to be worth it.
+_LEFT_ALONE = frozenset({"in_proj_a", "in_proj_b"})
 
 
-def adapter_config(job: "TrainingJob", manifest: ModelManifest) -> Any:
+def adapter_config(job: "TrainingJob", manifest: ModelManifest, model: Any) -> Any:
+    """Adapters for every linear layer in the model's repeated blocks, whatever it calls them."""
+    import torch
     from peft import LoraConfig
 
     # Text layers only. The image encoder has layers of the same names.
     where = r".*language_model.*\." if manifest.reads_images else r".*\."
+    names = {
+        name.rsplit(".", 1)[-1]
+        for name, layer in model.named_modules()
+        if isinstance(layer, torch.nn.Linear)
+        and re.search(r"\.\d+\.", name)
+        and re.match(where, name)
+    } - _LEFT_ALONE
+    if not names:
+        raise ContractError("unfit_base", "no layer was found that an adapter could change")
+    layers = "|".join(sorted(map(re.escape, names)))
     return LoraConfig(
-        r=job.lora_rank, lora_alpha=job.lora_alpha, target_modules=where + _LAYERS, bias="none"
+        r=job.lora_rank,
+        lora_alpha=job.lora_alpha,
+        target_modules=f"{where}({layers})",
+        bias="none",
     )
 
 
@@ -93,10 +108,10 @@ def renderer(tokenizer: Any) -> Render:
     return render
 
 
-def encode_all(folder: Path, demos: Sequence[Demonstration], max_tokens: int) -> list[Encoded]:
-    from transformers import AutoTokenizer
-
-    tokenizer = AutoTokenizer.from_pretrained(folder)
+def encode_all(
+    folder: Path, manifest: ModelManifest, demos: Sequence[Demonstration], max_tokens: int
+) -> list[Encoded]:
+    tokenizer = load_tokenizer(folder, manifest)
     render = renderer(tokenizer)
 
     def tokenize(text: str) -> list[int]:
@@ -124,7 +139,7 @@ def train(
     """
     import torch
     from datasets import Dataset
-    from transformers import AutoTokenizer, TrainerCallback
+    from transformers import TrainerCallback
     from transformers.trainer_utils import get_last_checkpoint
     from trl import SFTConfig, SFTTrainer
 
@@ -160,9 +175,9 @@ def train(
     trainer = SFTTrainer(
         model=model,
         args=config,
-        processing_class=AutoTokenizer.from_pretrained(folder),
+        processing_class=load_tokenizer(folder, manifest),
         train_dataset=Dataset.from_list([vars(example) for example in examples]),
-        peft_config=adapter_config(job, manifest),
+        peft_config=adapter_config(job, manifest, model),
         callbacks=[StopEarly(), time_limit(job.max_minutes * 60)],
     )
     trainable = [name for name, weight in trainer.model.named_parameters() if weight.requires_grad]

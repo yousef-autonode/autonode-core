@@ -17,6 +17,7 @@ from autonode_core.errors import ContractError
 from autonode_core.evaluation import CaseScore, Grader
 from autonode_core.models.agent import opening_messages
 from autonode_core.models.manifest import ModelManifest, load_weights
+from autonode_core.models.template import load_tokenizer
 from autonode_core.models.vllm import tool_call_parser
 from autonode_core.rubrics import require_action_check, require_asked, require_trusted
 from autonode_core.training.practice import (
@@ -88,7 +89,7 @@ def reinforce(
     """
     import torch
     from datasets import Dataset
-    from transformers import AutoTokenizer, TrainerCallback
+    from transformers import TrainerCallback
     from transformers.trainer_utils import get_last_checkpoint
     from trl import GRPOConfig, GRPOTrainer
 
@@ -106,12 +107,12 @@ def reinforce(
             raise ContractError("untrainable_rubric", f"none, or a model wrote it: {drafted[0]}")
     pay = reward or (rubric_reward if by_rubric else outcome_reward)
     watch = watch or RewardWatch(max_growth=MAX_GROWTH if by_rubric else None)
-    tokenizer = AutoTokenizer.from_pretrained(folder)
+    tokenizer = load_tokenizer(folder, manifest)
     codec = Codec(
         render=renderer(tokenizer),
         tokenize=lambda text: list(tokenizer.encode(text, add_special_tokens=False)),
         decode=lambda ids: str(tokenizer.decode(ids, skip_special_tokens=False)),
-        parse=tool_call_parser(tokenizer),
+        parse=tool_call_parser(tokenizer, manifest.tool_format),
         end_of_turn=tokenizer.eos_token,
     )
     task = spec.public_view()
@@ -197,8 +198,9 @@ def reinforce(
         done = int(checkpoint.rsplit("-", 1)[1])
         watch.history = json.loads(notes.read_text())[:done]
         practice.add(load_groups(groups, done))
+    model = load_weights(manifest, folder)
     trainer = GRPOTrainer(
-        model=load_weights(manifest, folder),
+        model=model,
         reward_funcs=given_reward,
         args=GRPOConfig(
             output_dir=str(output),
@@ -229,7 +231,7 @@ def reinforce(
         train_dataset=Dataset.from_list(
             [{"prompt": opening_messages(task, case.inputs)} for case in cases]
         ),
-        peft_config=adapter_config(job, manifest),
+        peft_config=adapter_config(job, manifest, model),
         rollout_func=roll_out,
         callbacks=[StopEarly(), time_limit(job.max_minutes * 60)],
     )

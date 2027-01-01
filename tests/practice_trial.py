@@ -14,11 +14,13 @@ from autonode_core.contracts import Method
 from autonode_core.environments import Case, Receipt
 from autonode_core.evaluation import CaseScore
 from autonode_core.models import ModelManifest, opening_messages
+from autonode_core.models.template import load_tokenizer
 from autonode_core.training import (
     JOBS,
     Codec,
     Demonstration,
     Lesson,
+    LocalWorker,
     ReinforcementJob,
     TaskChoice,
     collect,
@@ -97,7 +99,6 @@ def prepared(place: Path, seed: int = 0) -> tuple[ModelManifest, Path]:
 def practised(
     start: tuple[ModelManifest, Path],
     place: Path,
-    helper: Any,
     choice: TaskChoice | None,
     seed: int,
 ) -> tuple[dict[str, Any], ModelManifest]:
@@ -116,18 +117,14 @@ def practised(
         seed=seed,
     )
     lesson = Lesson(cases=PRACTICE)
-    helpers = [helper(start[1], start[0])]
-    metrics, new = teach(Method.REINFORCEMENT, job, lesson, start, WORK, place, helpers)
+    metrics, new = teach(Method.REINFORCEMENT, job, lesson, start, WORK, place)
     return metrics, new
 
 
-def solved(folder: Path, manifest: ModelManifest, helper: Any, tries: int = 8) -> dict[str, float]:
+def solved(folder: Path, manifest: ModelManifest, tries: int = 8) -> dict[str, float]:
     """The share of attempts at separate cases that succeed, for the two halves of the work."""
-    from transformers import AutoTokenizer
-
-    tokenizer = AutoTokenizer.from_pretrained(folder)
-    worker = helper(folder, manifest)
-    worker.model = worker.base
+    tokenizer = load_tokenizer(folder, manifest)
+    worker = LocalWorker(folder, manifest, 12)
 
     def sample(prompts: list[list[int]]) -> list[tuple[list[int], list[float]]]:
         return list(worker.sample(-1, prompts, 0))
@@ -148,14 +145,14 @@ def solved(folder: Path, manifest: ModelManifest, helper: Any, tries: int = 8) -
     return found
 
 
-def trial(seed: int, helper: Any) -> dict[str, Any]:
+def trial(seed: int) -> dict[str, Any]:
     with tempfile.TemporaryDirectory() as folder:
         place = Path(folder)
         taught, where = prepared(place, seed)
-        found: dict[str, Any] = {"before": solved(where, taught, helper)}
+        found: dict[str, Any] = {"before": solved(where, taught)}
         for name, choice in (("in_turn", None), ("chosen", TaskChoice())):
-            metrics, new = practised((taught, where), place / name, helper, choice, seed)
-            found[name] = solved(place / name / "model", new, helper) | {
+            metrics, new = practised((taught, where), place / name, choice, seed)
+            found[name] = solved(place / name / "model", new) | {
                 "useful": metrics["practice"]["useful_groups"],
                 "stopped": metrics["stopped"],
             }
@@ -163,8 +160,6 @@ def trial(seed: int, helper: Any) -> dict[str, Any]:
 
 
 if __name__ == "__main__":
-    from test_local_path import InProcess
-
     for seed in range(int(sys.argv[1])):
         began = time.monotonic()
-        print(seed, trial(seed, InProcess), round(time.monotonic() - began), "s", flush=True)
+        print(seed, trial(seed), round(time.monotonic() - began), "s", flush=True)

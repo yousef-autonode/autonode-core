@@ -112,10 +112,30 @@ def stopped_in(shelf: Shelf) -> frozenset[str]:
     return frozenset(with_descendants(shelf, found))
 
 
+def asked_about(shelf: Shelf, but: str | None = None) -> set[str]:
+    """Items on a side of a question between experts that nobody has settled yet."""
+    found = set[str]()
+    for name, one in shelf.items():
+        if (
+            name != but
+            and one.expertise.form is Form.OPEN_QUESTION
+            and one.status is Status.CAPTURED
+        ):
+            sides = {
+                link.record_id
+                for link in one.expertise.sources
+                if link.record_type == "expertise" and link.record_id in shelf
+            }
+            # With a single source it only asks for more about that item.
+            found |= sides if len(sides) > 1 else set()
+    return found
+
+
 def usable_in(shelf: Shelf, purpose: Purpose) -> dict[str, Item]:
-    """Only what a named person approved, and only for what it was given for. What came from a
-    disputed item waits until that is settled."""
+    """Only what a named person approved, and only for what it was given for. What is in dispute,
+    or came from it, waits until every question about it is settled."""
     open_still = {name for name, one in shelf.items() if one.status is Status.DISPUTED}
+    open_still |= asked_about(shelf)
     out = stopped_in(shelf) | with_descendants(shelf, open_still)
     return {
         name: one
@@ -137,6 +157,8 @@ def check_change(shelf: Shelf, change: StatusChange) -> None:
         raise ConflictError("retry_conflict", "somebody else moved this item in the meantime")
     if change.about_test != (Purpose.TEST in item.expertise.uses):
         raise ContractError("wrong_mark", "about_test has to say if the item is kept for tests")
+    if change.status is Status.APPROVED and item.record_id in asked_about(shelf):
+        raise ContractError("still_open", "experts disagree about it, and nobody has settled that")
     if (
         change.status is Status.APPROVED
         and change.by == item.expertise.author
