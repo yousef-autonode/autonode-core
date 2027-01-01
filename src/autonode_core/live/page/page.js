@@ -39,6 +39,15 @@ function show(id, seen, make) {
   for (const one of place.querySelectorAll("details")) if (open.has(one.dataset.key)) one.open = true;
   if (key) place.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
 }
+// Some browsers keep nothing for a page. Then it starts at night every time.
+function remember(mode) {
+  try {
+    if (mode) localStorage.setItem("mode", mode);
+    return localStorage.getItem("mode");
+  } catch {
+    return null;
+  }
+}
 const mode = () => document.documentElement.dataset.mode;
 const change = (next) => {
   Object.assign(state, next);
@@ -126,7 +135,7 @@ function controls() {
       "data-key": "mode",
       onclick: () => {
         document.documentElement.dataset.mode = day ? "night" : "day";
-        localStorage.setItem("mode", mode());
+        remember(mode());
         drawn.clear();
         draw();
       },
@@ -725,5 +734,5 @@ scenePlace.addEventListener("mousemove", (event) => {
 });
 scenePlace.addEventListener("mouseleave", () => state.hover !== null && change({ hover: null }));
 addEventListener("resize", () => draw());
-document.documentElement.dataset.mode = localStorage.getItem("mode") ?? "night";
+document.documentElement.dataset.mode = remember() ?? "night";
 refresh();
