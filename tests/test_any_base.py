@@ -41,10 +41,11 @@ SETTINGS[Method.SELF_DISTILLATION] |= {"max_reply_tokens": 40}
 SETTINGS[Method.TOKEN_DISTILLATION] |= {"max_reply_tokens": 40, "warmup_steps": 0}
 SETTINGS[Method.PREFERENCE] = {"epochs": 2, "max_reply_tokens": 40, "learning_rate": 5e-4}
 SETTINGS[Method.REINFORCEMENT] = {
+    # Fewer cases or faster steps, and it ends up with the same box for every note.
     "attempts": 8,
-    "cases_per_step": 2,
-    "batch_size": 16,
-    "learning_rate": 2e-3,
+    "cases_per_step": 4,
+    "batch_size": 32,
+    "learning_rate": 5e-4,
     "warmup_steps": 0,
     "max_reply_tokens": 40,
     "lora_rank": 32,

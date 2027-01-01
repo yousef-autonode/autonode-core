@@ -129,7 +129,7 @@ def test_the_whole_loop_runs_for_an_agent_that_others_built(
     monkeypatch.setitem(TRAFFIC, "sorting", sorting.TRAFFIC)
     shown, folder = in_its_words(), tmp_path / "base"
     made = make_other_model(folder, sorting.words(shown))
-    base = sorting.raised(folder, made, False, 300, shown), folder
+    base = sorting.raised(folder, made, False, shown), folder
     # Enough for the first method to learn all of it.
     settings = SETTINGS | {Method.SFT: SETTINGS[Method.SFT] | {"epochs": 6}}
     desk = desk_with(tmp_path, policy, base, None, WORKFLOW, TheirApplication, settings)

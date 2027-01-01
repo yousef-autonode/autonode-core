@@ -372,7 +372,9 @@ def test_a_small_model_practises_for_the_points_of_a_rubric(tmp_path: Path) -> N
     assert metrics["steps"] == 20 if metrics["stopped"] is None else "trusted" in metrics["stopped"]
     [path] = (tmp_path / "new").rglob("marks.jsonl")
     marks = [json.loads(line) for line in path.read_text().splitlines()]
-    assert len(marks) == 8 * metrics["steps"] and all(len(mark["findings"]) >= 4 for mark in marks)
+    # Its last attempts may be what made it stop.
+    attempted = {8 * metrics["steps"], 8 * (metrics["steps"] + (metrics["stopped"] is not None))}
+    assert len(marks) in attempted and all(len(mark["findings"]) >= 4 for mark in marks)
     # The trainer was paid exactly the rubric's points.
     paid = [mark["reward"] for mark in marks]
     assert paid == [-1 if mark["errors"] else mark["points"] for mark in marks]

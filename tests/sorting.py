@@ -204,6 +204,7 @@ def _shown(case: Case, box: str, note: str | None) -> Demonstration:
     )
 
 
+MOST_STEPS = 2000
 Shown = Callable[[Case, str, str | None], Demonstration]
 
 
@@ -214,7 +215,7 @@ def _lessons(seed: int, count: int, knows: bool, shown: Shown) -> list[Demonstra
         if knows and not told:
             box = str(case.expected_state["box"])
         note = correction(case.model_copy(update={"expected_state": {"box": box}}))
-        if number % 4 == 1:
+        if number % 4 < 3:
             note = _remembered(rng, case, box)
         made.append(shown(case, box, note if told else None))
     return made
@@ -237,10 +238,13 @@ def words(shown: Shown = _shown) -> list[str]:
 
 
 def raised(
-    folder: Path, manifest: ModelManifest, knows: bool, steps: int = 600, shown: Shown = _shown
+    folder: Path, manifest: ModelManifest, knows: bool, shown: Shown = _shown
 ) -> ModelManifest:
     """Teaches a model with random weights to use the tool and to follow a note. Which note belongs
-    in which box it only learns if it knows, so that there is something left for the loop."""
+    in which box it only learns if it knows, so that there is something left for the loop.
+
+    Its words come out differently each time, and with them how fast it learns. So it goes on until
+    it can do it with notes that it has not seen."""
     import torch
 
     from autonode_core.models.manifest import load_weights
@@ -248,21 +252,46 @@ def raised(
     torch.manual_seed(0)
     model = load_weights(manifest, folder).train()
     best = torch.optim.AdamW(model.parameters(), lr=1e-3)
-    rows = encode_all(folder, manifest, _lessons(2, 16 * 200, knows, shown), 4096)
-    for step in range(steps):
-        batch = [rows[(step * 16 + n) % len(rows)] for n in range(16)]
-        longest = max(len(row.input_ids) for row in batch)
+    fresh = encode_all(folder, manifest, _lessons(3, 200, knows, shown), 4096)
+    fresh = [row for number, row in enumerate(fresh) if knows or number % 4][:96]
+
+    def batch(rows: Sequence[Any]) -> tuple[Any, Any]:
+        longest = max(len(row.input_ids) for row in rows)
         # Padding on the right only follows what counts.
-        ids = torch.tensor([r.input_ids + [0] * (longest - len(r.input_ids)) for r in batch])
-        labels = torch.tensor([r.labels + [-100] * (longest - len(r.labels)) for r in batch])
+        ids = [row.input_ids + [0] * (longest - len(row.input_ids)) for row in rows]
+        labels = [row.labels + [-100] * (longest - len(row.labels)) for row in rows]
+        return torch.tensor(ids), torch.tensor(labels)
+
+    def right() -> float:
+        good = 0
+        with torch.no_grad():
+            for start in range(0, len(fresh), 16):
+                ids, labels = batch(fresh[start : start + 16])
+                said = model(input_ids=ids).logits[:, :-1].argmax(-1)
+                good += int(((said == labels[:, 1:]) | (labels[:, 1:] < 0)).all(1).sum())
+        return good / len(fresh)
+
+    for step in range(MOST_STEPS):
+        if step % 100 == 0:
+            # Never the same lesson twice, or it would learn them by heart.
+            lessons = _lessons(1000 + step, 1600, knows, shown)
+            rows = encode_all(folder, manifest, lessons, 4096)
+        ids, labels = batch(rows[step % 100 * 16 :][:16])
         for group in best.param_groups:
-            group["lr"] = 1e-3 * min(1, (step + 1) / 50) * (1 - step / steps)
+            group["lr"] = 5e-4 * min(1, (step + 1) / 50)
         loss = model(input_ids=ids, labels=labels).loss
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         best.step()
         best.zero_grad()
-        if step % 50 == 0:
-            print("raising", step, round(float(loss.detach()), 3), flush=True)
+        if step % 50 == 49:
+            share = right()
+            print("raising", step + 1, round(float(loss.detach()), 3), round(share, 2), flush=True)
+            if share >= 0.98:
+                break
+    else:
+        raise AssertionError(
+            "the base never learned to follow a note, so the loop would show nothing"
+        )
     model.save_pretrained(folder)
     return describe_base(folder, manifest.source, manifest.revision, manifest.license)
