@@ -4,6 +4,7 @@ any computer learns it in a minute, so the whole loop can run with real training
 import json
 import random
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -224,7 +225,10 @@ def _remembered(rng: random.Random, case: Case, box: str) -> str:
     word = str(case.inputs["message"]).split()[0]
     alike = [one for one in cases(rng.randrange(10**6), 60) if one.case_id.endswith(f"/{word}")]
     told = [one.model_copy(update={"expected_state": {"box": box}}) for one in alike[:3]]
-    return quoted(map(handled, worked_by_expert(FAMILY, told)))
+    worked = worked_by_expert(FAMILY, told)
+    # An expert explains some of them.
+    worked = [replace(one, why=one.note if rng.random() < 0.5 else "") for one in worked]
+    return quoted(map(handled, worked))
 
 
 def words(shown: Shown = _shown) -> list[str]:

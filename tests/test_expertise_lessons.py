@@ -289,7 +289,7 @@ def test_harder_requests_are_proven_and_new(make: Callable[..., Desk], gpu: Lapt
 
 
 def test_what_is_kept_for_a_test_is_never_looked_up(make: Callable[..., Desk]) -> None:
-    desk = make(ONCE, **SMALL, memory=3, remember_requests=True)
+    desk = make(ONCE, **SMALL, memory=50, remember_requests=True)
     desk.live([701, 702, 703, 704])
     people, kept = People(desk.ledger, desk.access), desk.exams.kept(desk.workflow)
     lived = [o for o in desk.lived() if o.worked and not o.outcome.success]

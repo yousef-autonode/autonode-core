@@ -1,6 +1,7 @@
 """Work done through agents that other people built, from live work to training examples."""
 
 import json
+import re
 import sys
 import time
 from collections.abc import Sequence
@@ -18,7 +19,7 @@ from test_live_capture import KEEP, START, running
 from test_rollouts import Model
 from test_training import END, RENDER, Tokens
 
-from autonode_core.agents import Process, Visit, lead, reproduce_with, run_harness
+from autonode_core.agents import Process, Visit, harness, lead, reproduce_with, run_harness
 from autonode_core.agents.harness import PATIENCE, asked_of
 from autonode_core.capture import Capture, Collector, Gateway, Observer
 from autonode_core.contracts import Outcome, PrivateEvidence, Provenance
@@ -35,7 +36,7 @@ from autonode_core.environments import (
 )
 from autonode_core.errors import ContractError
 from autonode_core.evaluation import grade
-from autonode_core.loop.evidence import AFTER, BEFORE, OTHER_AGENT, UNSEEN, Lived, relive
+from autonode_core.loop.evidence import AFTER, BEFORE, OTHER_AGENT, OTHERWISE, UNSEEN, Lived, relive
 from autonode_core.loop.examples import record_examples
 from autonode_core.models import Decoding, EngineError, Generation, ModelAgent, run_cases
 from autonode_core.models.agent import template_messages, template_tools
@@ -277,8 +278,6 @@ def test_an_agent_that_breaks_fails_its_attempt_and_a_server_that_breaks_stops_t
     done, _ = run_harness(SPEC, SIMULATOR, case, Breaking(), Scripted(), SEVERAL)
     assert done.status is AttemptStatus.AGENT_ERROR and "no such setting" in str(done.error)
     assert not grade(WORK.grader, done.receipt).success
-    with pytest.raises(ContractError, match="never finished"):
-        run_cases(SPEC, SIMULATOR, CASES[:3], Scripted(), SEVERAL, harness=Breaking())
 
     class Down:
         def generate(self, *_: Any) -> Generation:
@@ -286,6 +285,68 @@ def test_an_agent_that_breaks_fails_its_attempt_and_a_server_that_breaks_stops_t
 
     with pytest.raises(EngineError):
         run_harness(SPEC, SIMULATOR, case, AgentsSDK(), Down(), SEVERAL)
+
+
+@pytest.mark.parametrize("failures", [2, 3])
+def test_an_agent_that_does_not_start_says_nothing_about_the_model(
+    failures: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(harness, "BETWEEN_TRIES", 0)
+    started = []
+
+    class Hiccup(AgentsSDK):
+        def run(self, visit: Visit) -> str:
+            started.append(visit)
+            if len(started) <= failures:
+                raise RuntimeError("the container did not start")
+            return super().run(visit)
+
+    engine = Scripted(*as_said(by_expert(CASES[0])))
+    work = SPEC, SIMULATOR, CASES[:1], engine, SEVERAL
+    if failures < harness.TRIES:
+        run = run_cases(*work, harness=Hiccup())
+        assert grade(WORK.grader, run.receipts[0]).success and len(started) == 3
+    else:
+        with pytest.raises(ContractError, match="did not start"):
+            run_cases(*work, harness=Hiccup())
+
+
+def test_an_agent_is_never_told_what_core_calls_the_case() -> None:
+    from autonode_core.agents.openenv import application
+
+    class Nosy(AgentsSDK):
+        def run(self, visit: Visit) -> str:
+            seen.append(repr(visit))
+            pytest.importorskip("openenv")
+            from starlette.testclient import TestClient
+
+            with TestClient(application(visit)) as there:
+                seen.extend((there.post("/reset", json={}).text, there.get("/state").text))
+            box = Process("x", (sys.executable, "-c", TELLS), seconds=60)
+            seen.append(box.run(visit))
+            return "done"
+
+    names = []
+    for name in ("helpdesk", "invoices"):
+        work, seen = WORKFLOWS[name], list[str]()
+        for case in [worked.case for worked in work.practice(3)][:3]:
+            run_harness(work.spec, work.simulator, case, Nosy(), Scripted(), SEVERAL)
+            told = " ".join(seen)
+            # The request itself is theirs to read.
+            for value in case.inputs.values():
+                told = told.replace(str(value), "")
+            # What the tools are called is the same for every case.
+            public = json.dumps(work.spec.public_view())
+            kinds = {case.family, *case.slices}
+            hidden = {case.case_id, *(kind for kind in kinds if kind not in public)}
+            assert len(hidden) > 1 and not [one for one in hidden if one in told]
+            assert json.dumps(case.expected_state) not in told
+            names.append(re.findall("attempt='([0-9a-f]{32})'", told)[-1])
+            seen.clear()
+    assert len(set(names)) == 6
+
+
+TELLS = "import json, os, sys; print(sys.stdin.read(), dict(os.environ), os.getcwd(), os.listdir())"
 
 
 def test_an_agent_that_goes_in_circles_is_stopped() -> None:
@@ -359,6 +420,25 @@ def test_an_explained_correction_in_the_agents_own_words() -> None:
     assert "Z-000" in json.dumps(demo.messages[-3]) and "ACME" in demo.messages[0]["content"]
 
 
+def test_what_the_model_reads_besides_the_text_counts_too() -> None:
+    said = {"role": "user", "content": "hi"}
+    for more in ({"name": "ann"}, {"reasoning": "hm"}):
+        assert asked_of([said | more], []) != asked_of([said], [])
+
+
+@pytest.mark.parametrize("prints", [False, True])
+def test_a_template_that_prints_the_names_of_calls_is_noticed(prints: bool) -> None:
+    from autonode_core.models.template import prints_call_names
+
+    class Tokenizer:
+        def apply_chat_template(self, messages: Any, **_: Any) -> str:
+            return " ".join(
+                f"{m['content']} {m.get('tool_call_id') if prints else ''}" for m in messages
+            )
+
+    assert prints_call_names(Tokenizer()) is prints
+
+
 # Live work, as the customer runs it
 
 
@@ -384,6 +464,7 @@ def lived(
     fields: Sequence[str] = ("harness", "messages", "tools"),
     hands_over: bool = False,
     runs: str = "acme-helper-1",
+    differs: Any = None,
 ) -> tuple[Lived, list[Any]]:
     """One request, worked on by the same agent in the customer's own application."""
     import dataclasses
@@ -442,7 +523,7 @@ def lived(
 
     workflow = dataclasses.replace(WORK, harness=AgentsSDK(runs, hands_over=hands_over))
     sessions = roles["reader"], roles["evaluator"], roles["curator"]
-    [one] = relive(*sessions, workflow, OBSERVATION)
+    [one] = relive(*sessions, workflow, OBSERVATION, differs=differs)
     return one, roles["reader"].events(task.task_id)
 
 
@@ -544,6 +625,39 @@ def test_a_step_can_be_stopped_without_the_systems_noticing() -> None:
     done, asked = lead(AgentsSDK(), SPEC, SIMULATOR, case, steps, "ok", instead=(1, stopped))
     assert len(done.receipt.steps) == len(steps) - 1
     assert asked[1].messages[-1]["content"] == "blocked: no"
+
+
+def test_live_work_that_was_shown_otherwise_is_not_learned(
+    ledger: Ledger, policy: AccessPolicy, tmp_path: Path
+) -> None:
+    engine = Scripted(*as_said(by_expert(CASES[0])))
+    one, _ = lived(ledger, policy, tmp_path, engine, differs=lambda *_: "one token more")
+    assert one.worked is None and one.skipped == f"{OTHERWISE}: one token more"
+
+
+def test_what_the_server_read_is_compared_with_training(
+    ledger: Ledger, policy: AccessPolicy, tmp_path: Path, make: Any, monkeypatch: Any
+) -> None:
+    def shown(messages: Any, tools: Any) -> list[int]:
+        text = RENDER(template_messages(messages), template_tools(tools) or [], True)
+        return list(Tokens()(text))
+
+    desk = make()
+    monkeypatch.setattr(desk.platform, "shown", lambda model: shown)
+    engine = Scripted(*as_said(by_expert(CASES[0])))
+    one, events = lived(ledger, policy, tmp_path, engine, differs=desk._differs)
+    assert one.worked is not None and one.unread == 0
+    [asked, *_] = [e.payload for e in events if e.kind == "model_request"]
+    [said, *_] = [e.payload for e in events if e.kind == "model_response"]
+    told = desk._differs("t", asked, {**said, "prompt_token_ids": [9, 9, 9]})
+    assert "3 tokens were served" in told
+    # Without tokens only its settings can tell.
+    quiet = {"prompt_token_ids": None}
+    assert desk._differs("t", asked, quiet) is None
+    odd = {"sampling": {"chat_template_kwargs": {"enable_thinking": True}}}
+    assert "chat_template_kwargs" in desk._differs("t", {**asked, **odd}, quiet)
+    picture = {"messages": [{"role": "user", "content": [{"type": "image_url"}]}]}
+    assert "training cannot show it" in desk._differs("t", {**asked, **picture}, said)
 
 
 def test_a_model_that_reads_something_else_than_in_training_is_not_used() -> None:

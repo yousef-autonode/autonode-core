@@ -257,6 +257,9 @@ class Steps:
             "worked": sum(one.worked is not None for one in lived),
             "skipped": _counted(one.skipped for one in lived if one.worked is None),
         }
+        if unread := sum(one.unread for one in lived):
+            # Nobody can tell whether these replies were given to the text that training shows.
+            about["replies_without_tokens"] = unread
         withdrawn = there.withdrawn()
         found = self._explained(
             [

@@ -16,6 +16,7 @@ from autonode_core.errors import ContractError
 from autonode_core.loop.platform import Asked, Questions, Sets, measure_sets, which_base
 from autonode_core.loop.workflow import Workflow
 from autonode_core.models import Engine, ModelManifest
+from autonode_core.models.exact import Shown, shown_in_training
 from autonode_core.models.local import LocalEngine
 from autonode_core.training import JOBS, Lesson, TrainingJob, teach
 
@@ -63,6 +64,10 @@ class Here:
                 manifest, folder = self._model(model)
                 found = self._engines[model] = LocalEngine(folder, manifest)
             return found
+
+    def shown(self, model: str) -> Shown | None:
+        manifest, folder = self._model(model)
+        return shown_in_training(folder, manifest)
 
     def _result(self, call_id: str) -> Path:
         return self._folder / "results" / f"{call_id}.json"

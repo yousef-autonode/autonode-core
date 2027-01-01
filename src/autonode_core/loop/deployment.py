@@ -83,6 +83,7 @@ from autonode_core.loop.platform import (
 from autonode_core.loop.router import Router
 from autonode_core.loop.workflow import Worked, Workflow
 from autonode_core.models import Engine, ModelManifest
+from autonode_core.models.exact import Shown, difference
 from autonode_core.policy import AcceptancePolicy, AccessPolicy, Identity, Role, Use
 from autonode_core.release import Bundle, Rollout, in_use, recover, withdraw
 from autonode_core.selection import CausePolicy, DiagnosisPolicy, TrialPolicy, TuningPolicy
@@ -214,6 +215,7 @@ class Deployment:
         self._memory_to, self._memory_tests = 0, tuple[str, ...]()
         self._waiting = False
         self._known: Known = {}
+        self._shows: dict[str, Shown | None] = {}
         self._recalling = threading.Lock()
 
     def session(self, role: str) -> Session:
@@ -342,9 +344,41 @@ class Deployment:
         when = reader.position(), cutoff
         if self._relived is None or self._relived[0] != when:
             sessions = reader, self.session("evaluator"), self.session("curator")
-            found = relive(*sessions, self.workflow, self.plan.observation, cutoff, self._known)
+            found = relive(
+                *sessions, self.workflow, self.plan.observation, cutoff, self._known, self._differs
+            )
             self._relived = when, [self._with_notes(one) for one in found]
         return self._relived[1]
+
+    def _differs(self, task: str, asked: Mapping[str, Any], said: Mapping[str, Any]) -> str | None:
+        """Whether the server read something else than what training would show the model."""
+        served = self.router.served_by(task)
+        read, messages = said.get("prompt_token_ids"), asked.get("messages")
+        if read is None:
+            # A door of Core's own ignores such settings.
+            settings = {} if served else asked.get("sampling") or {}
+            found = [name for name in ("tool_choice", "chat_template_kwargs") if settings.get(name)]
+            plain = {"tool_choice": "auto", "chat_template_kwargs": {"enable_thinking": False}}
+            odd = [name for name in found if settings[name] != plain[name]]
+            return f"it was asked with {odd[0]}, and nobody recorded what it read" if odd else None
+        if not messages or self.workflow.decoding.thinking or self.router.shown_to(task):
+            # With notes from earlier work it read more, and that is known.
+            return None
+        problem = None
+        for name in {self.model_in(one) for one in served} or {self.base_name}:
+            if name not in self._shows:
+                self._shows[name] = self.platform.shown(name)
+            shown = self._shows[name]
+            if shown is None:
+                return None if served else "it cannot be compared here"
+            try:
+                problem = difference(shown, messages, asked.get("tools") or [], read)
+            except Exception as error:
+                # Such as a picture, or a role that the template does not know.
+                problem = f"training cannot show it, {error}"[:300]
+            if problem is None:
+                return None
+        return problem
 
     def _with_notes(self, one: Lived) -> Lived:
         shown = self.router.shown_to(one.task.record_id)

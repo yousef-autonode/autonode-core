@@ -13,7 +13,7 @@ from autonode_core.environments import Case, Simulator
 from autonode_core.errors import ContractError
 from autonode_core.evaluation import Grader
 from autonode_core.models.manifest import ModelManifest
-from autonode_core.models.template import load_tokenizer, unfit
+from autonode_core.models.template import load_tokenizer, prints_call_names, unfit
 from autonode_core.training.demonstrations import Demonstration
 from autonode_core.training.prefer import PreferenceJob, prefer
 from autonode_core.training.reinforce import ReinforcementJob, reinforce
@@ -95,6 +95,10 @@ def teach(
     manifest, folder = start
     if problems := unfit(folder, manifest):
         raise ContractError("unfit_base", "; ".join(problems))
+    if harness is not None and prints_call_names(load_tokenizer(folder, manifest)):
+        raise ContractError(
+            "unfit_base", "its template prints the names of calls, which an agent makes up anew"
+        )
     if method is Method.REINFORCEMENT:
         assert isinstance(job, ReinforcementJob)
         if not lesson.cases:

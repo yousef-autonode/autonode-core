@@ -223,10 +223,12 @@ class InUse:
     @modal.enter()
     def load(self) -> None:
         from autonode_core.models import serve
+        from autonode_core.models.exact import Exact, shown_in_training
 
         print(f"serving {self.model} on {gpu_name()}", flush=True)
-        self._running: AbstractContextManager[Any] = serve(*_folder(self.model))
-        self._engine = self._running.__enter__()
+        found = _folder(self.model)
+        self._running: AbstractContextManager[Any] = serve(*found)
+        self._engine = Exact(self._running.__enter__(), shown_in_training(*found))
 
     @modal.method()
     def generate(self, messages: Any, tools: Any, decoding_json: str) -> dict[str, Any]:
@@ -376,6 +378,9 @@ class Modal:
         # A release must not be cut short either, so it is not begun late.
         self._begin()
         return _Remote(self._named(model))
+
+    def shown(self, model: str) -> Any:
+        return None  # InUse compares every reply itself.
 
     def times_run(self) -> dict[str, int]:
         return {key: claims.get(f"ran/{self._run}/{key}", 0) for key in dict.fromkeys(self.keys)}

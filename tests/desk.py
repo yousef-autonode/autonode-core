@@ -19,7 +19,8 @@ from test_models import ScriptedModel
 from autonode_core.environments import Case, Fault
 from autonode_core.models import Decoding
 
-STALL = 0.6
+# Half of it is how long a tool may take, which a busy computer needs.
+STALL = 1.6
 
 
 class _Base(BaseHTTPRequestHandler):

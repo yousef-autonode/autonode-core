@@ -65,10 +65,10 @@ def run_cases(
     broke: list[str] = []
 
     def through(harness: "Harness", case: Case) -> tuple[Receipt, list[Generation]]:
-        from autonode_core.agents.harness import about, run_harness
+        from autonode_core.agents.harness import about, measured
 
         work = spec, simulator, case, harness, about(engine, case), decoding, limits
-        result, asked = run_harness(*work)
+        result, asked = measured(*work)
         if result.error is not None:
             broke.append(f"{case.case_id}: {result.error}")
         progress.add(weight(parallel))

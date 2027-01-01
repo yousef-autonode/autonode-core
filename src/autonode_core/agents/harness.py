@@ -8,6 +8,7 @@ through the same runner as every other, with the same guard, faults and limits.
 import json
 import threading
 import time
+import uuid
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass, field
@@ -39,6 +40,8 @@ from autonode_core.workflows import TaskSpec
 
 # What an agent may ask the model for each step it may take, before it is going in circles.
 ASKED_PER_STEP = 5
+# An agent that does not even start, such as a container that fails, is tried this often.
+TRIES, BETWEEN_TRIES = 3, 1.0
 # How long one of several tools waits for the one that came before it last time.
 PATIENCE = 5.0
 
@@ -65,9 +68,11 @@ class Over(Exception):
 
 @dataclass
 class Visit:
-    """All that the agent gets of a case."""
+    """All that the agent gets of a case. What Core calls the case may say what the right answer
+    is, so the agent never learns that name."""
 
-    case_id: str
+    # Another one for each attempt, for logs.
+    attempt: str
     inputs: dict[str, JsonValue]
     # The tools as the model of Core's own agent would see them. An agent may word them its way.
     tools: list[dict[str, Any]]
@@ -115,7 +120,8 @@ def asked_of(messages: Sequence[Message], tools: Sequence[dict[str, Any]]) -> st
         ]
         answers = message.get("tool_call_id")
         place = None if answers is None else names.setdefault(str(answers), len(names))
-        shown.append([message["role"], plain_text(message.get("content")), calls, place])
+        about = message.get("name"), message.get("reasoning")
+        shown.append([message["role"], plain_text(message.get("content")), calls, place, *about])
     return digest_of([shown, list(tools)])
 
 
@@ -144,7 +150,7 @@ def run_harness(
         opened.callback(door.server_close)
         opened.callback(door.shutdown)
         visit = Visit(
-            case_id=case.case_id,
+            attempt=uuid.uuid4().hex,
             inputs=json.loads(json.dumps(case.inputs)),
             tools=tool_definitions(spec.public_view()),
             model_url=f"http://127.0.0.1:{door.server_address[1]}/v1",
@@ -170,6 +176,28 @@ def run_harness(
         update={"steps": steps, "replies": tuple(one.reply for one in door.asked)}
     )
     return AttemptResult(result.status, receipt, result.error), tuple(door.asked)
+
+
+def measured(
+    spec: TaskSpec,
+    simulator: Simulator,
+    case: Case,
+    harness: Harness,
+    engine: Engine,
+    decoding: Decoding,
+    limits: Limits | None = None,
+) -> tuple[AttemptResult, tuple[Asked, ...]]:
+    """An attempt that says something about the model. An agent that breaks before it asked the
+    model anything says nothing, so it is tried again, and after that nobody knows."""
+    for left in reversed(range(TRIES)):
+        made = run_harness(spec, simulator, case, harness, engine, decoding, limits)
+        if made[0].error is None or made[1]:
+            return made
+        if left:
+            time.sleep(BETWEEN_TRIES)
+    raise ContractError(
+        "not_measured", f"{case.case_id}: the agent broke before it used the model: {made[0].error}"
+    )
 
 
 def _serve(door: "_Door") -> None:

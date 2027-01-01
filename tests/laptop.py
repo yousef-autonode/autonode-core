@@ -224,6 +224,9 @@ class Laptop:
     def engine(self, model: str) -> Engine:
         return Loaded(self.agents[model])
 
+    def shown(self, model: str) -> Any:
+        return None
+
 
 def made(name: str) -> ModelManifest:
     files = {**BASE.files, "made.json": digest_of(name)}

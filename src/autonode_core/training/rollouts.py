@@ -13,7 +13,7 @@ from pathlib import Path
 from statistics import fmean
 from typing import Any
 
-from autonode_core.agents.harness import Harness, run_harness
+from autonode_core.agents.harness import Harness, measured
 from autonode_core.environments import AttemptStatus, Case, Limits, Receipt, Simulator, run_attempt
 from autonode_core.errors import ContractError
 from autonode_core.evaluation import CaseScore, Grader, grade
@@ -274,7 +274,7 @@ def collect(
         engine = _CallEngine(codec, together)
         try:
             work = spec, simulator, case, harness, engine, decoding, limits
-            result, _ = run_harness(*work)
+            result, _ = measured(*work)
         finally:
             together.leave()
         return Rollout(

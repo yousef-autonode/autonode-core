@@ -7,7 +7,7 @@ system's word that the request was handled well. Both are repeated in the simula
 import itertools
 import json
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, cast
 
@@ -54,8 +54,12 @@ NO_RUBRIC = "nobody wrote down what a good answer to it contains"
 INCOMPLETE = "the expert's steps change nothing, and they did not confirm that this is right"
 OTHER_AGENT = "another version of the agent did it than the one that can be run here"
 UNSEEN = "nobody recorded what the agent showed its model"
+OTHERWISE = "the model was shown something else than it would be in training"
 _TOO_LITTLE = "it cannot be repeated without records that the work never showed"
 _FAULTS = (Fault.TIMEOUT_AFTER_EFFECT, Fault.TIMEOUT_BEFORE_EFFECT)
+# Given the task, what the model was asked and what it replied, as recorded: how the text that it
+# read differs from what training would show. None if it does not, or if nobody can tell.
+Differs = Callable[[str, Mapping[str, Any], Mapping[str, Any]], str | None]
 
 
 @dataclass(frozen=True)
@@ -75,6 +79,8 @@ class Lived:
     awaits: Case | None = None
     # The agents that did it, by what they call themselves. None stands for one without a name.
     harness: frozenset[str | None] = frozenset()
+    # Replies of an agent of the customer's own for which the server did not tell what it read.
+    unread: int = 0
 
 
 # By task, what came of it, with the workflow and the records that it was found with.
@@ -89,6 +95,7 @@ def relive(
     sources: ObservationPolicy,
     cutoff: int | None = None,
     known: Known | None = None,
+    differs: Differs | None = None,
 ) -> list[Lived]:
     """Every live request with a trusted outcome, as the ledger stood at the cutoff.
 
@@ -136,7 +143,7 @@ def relive(
         seen = [may_learn, may_show, *record.problems, *(one.record_id for one in records)]
         before = known.get(task.record_id)
         if before is None or before[0] is not workflow or before[1] != seen:
-            before = workflow, seen, _relive(workflow, *about, may_learn)
+            before = workflow, seen, _relive(workflow, *about, may_learn, differs)
             known[task.record_id] = before
         found.append(before[2])
     return found
@@ -149,9 +156,16 @@ def _relive(
     evidence: PrivateEvidence | None,
     corrections: list[Correction],
     may_learn: bool,
+    differs: Differs | None,
 ) -> Lived:
     task = record.task
     nothing = Lived(task, outcome, harness=_harness(record) if record.attempts else frozenset())
+    if workflow.harness is not None and record.attempts:
+        read = list(_read(record))
+        unread = sum(reply.get("prompt_token_ids") is None for _, reply in read)
+        nothing = replace(nothing, unread=unread)
+        if differs and (found := [x for one in read if (x := differs(task.record_id, *one))]):
+            return replace(nothing, skipped=f"{OTHERWISE}: {found[0]}")
     causes = {Cause(c.cause) for c in corrections if c.cause in set(Cause)}
     required = {field.name for field in workflow.spec.inputs if field.required}
     if required - {name for name, value in task.inputs.items() if value not in (None, "")}:
@@ -378,6 +392,16 @@ def _harness(record: Trajectory) -> frozenset[str | None]:
         for event in record.whole(record.latest)
         if event.kind is EventKind.MODEL_REQUEST
     )
+
+
+def _read(record: Trajectory) -> Iterator[tuple[dict[str, Any], dict[str, Any]]]:
+    """Each question to the model with its answer, as they were recorded."""
+    asked: dict[str | None, dict[str, Any]] = {}
+    for event in record.whole(record.latest):
+        if event.kind is EventKind.MODEL_REQUEST:
+            asked[event.record_id] = event.payload
+        elif event.kind is EventKind.MODEL_RESPONSE and event.parent_event_id in asked:
+            yield asked[event.parent_event_id], event.payload
 
 
 def _replies(record: Trajectory) -> tuple[Reply, ...] | None:

@@ -21,6 +21,7 @@ from autonode_core.models import (
     run_cases,
 )
 from autonode_core.models.engine import Message
+from autonode_core.models.exact import Shown
 from autonode_core.selection import Repair
 from autonode_core.training import (
     Corrected,
@@ -195,6 +196,11 @@ class Platform(Protocol):
         ...
 
     def engine(self, model: str) -> Engine: ...
+
+    def shown(self, model: str) -> Shown | None:
+        """What training shows this model for a conversation, to compare live work with. None if
+        that can only be told where the model runs, which then has to compare it itself."""
+        ...
 
 
 def pause(seconds: float) -> Callable[[], None]:

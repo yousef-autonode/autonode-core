@@ -229,6 +229,17 @@ def unfit(folder: Path, manifest: ModelManifest) -> list[str]:
     return found
 
 
+def prints_call_names(tokenizer: Any) -> bool:
+    """Whether the model reads the names of calls. Another agent makes them up anew each time, so
+    what it showed live could not be shown again in training."""
+    shown = set()
+    for name in ("call_1", "call_2"):
+        made = call_message(name, _TOOL, _ARGUMENTS)
+        result: Message = {"role": "tool", "tool_call_id": name, "content": _RESULT}
+        shown.add(_render(tokenizer, [*_conversation()[:2], made, result], _TOOLS, True))
+    return len(shown) > 1
+
+
 def describe(folder: Path, source: str, revision: str, license: str) -> ModelManifest:
     """The manifest of a base model from its own files. Nothing in it is a guess: what the files do
     not say is an error."""

@@ -58,12 +58,12 @@ def application(visit: Visit) -> Any:
     steps = 0
 
     class Request(Observation):  # type: ignore[misc]
-        case_id: str
+        attempt: str
         inputs: dict[str, Any]
 
     class Attempt(Environment):  # type: ignore[misc]
         def reset(self, seed: Any = None, episode_id: Any = None, **_: Any) -> Any:
-            return Request(case_id=visit.case_id, inputs=visit.inputs)
+            return Request(attempt=visit.attempt, inputs=visit.inputs)
 
         def step(self, action: Any, timeout_s: Any = None, **_: Any) -> Any:
             nonlocal steps
@@ -93,6 +93,6 @@ def application(visit: Visit) -> Any:
 
         @property
         def state(self) -> Any:
-            return State(episode_id=visit.case_id, step_count=steps)
+            return State(episode_id=visit.attempt, step_count=steps)
 
     return create_fastapi_app(Attempt, Action, Observation)

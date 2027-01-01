@@ -59,6 +59,7 @@ def desk_with(
     teacher: Base | None = None,
     workflow: Workflow = sorting.WORKFLOW,
     kind: type[Desk] = Desk,
+    settings: dict[Method, dict[str, Any]] = SETTINGS,
 ) -> Desk:
     exams = Exams(place / "exams")
     exams.add(Exams.VALIDATION, sorting.measuring(501, 60))
@@ -74,9 +75,9 @@ def desk_with(
     )
     about = plan(
         TrialPolicy(efforts=(1,), compute_per_trial=1200, total_compute=16_000),
-        settings=SETTINGS,
+        settings=settings,
         practice=120,
-        qualify=20,
+        qualify=40,
         reinforcement_steps=20,
         shadowed=20,
         minimum_outcomes=20,
