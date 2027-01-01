@@ -20,7 +20,7 @@ from autonode_core.environments import (
 )
 from autonode_core.evaluation import CaseScore
 from autonode_core.loop import CaseSets, Worked, Workflow
-from autonode_core.loop.memory import handled
+from autonode_core.loop.memory import from_work
 from autonode_core.models import ModelManifest, opening_messages, tool_definitions
 from autonode_core.models.agent import call_message, result_message
 from autonode_core.models.template import describe as describe_base
@@ -229,7 +229,8 @@ def _remembered(rng: random.Random, case: Case, box: str) -> str:
     worked = worked_by_expert(FAMILY, told)
     # An expert explains some of them.
     worked = [replace(one, why=one.note if rng.random() < 0.5 else "") for one in worked]
-    return quoted(map(handled, worked))
+    # Put into words by the memory itself, so that the base knows the very form it will see.
+    return quoted(entry.text for entry in from_work(WORKFLOW, worked))
 
 
 def words(shown: Shown = _shown) -> list[str]:
