@@ -21,6 +21,8 @@ from autonode_core.contracts.records import Task
 from autonode_core.data.lineage import affected_by
 from autonode_core.errors import AutoNodeError, ContractError
 from autonode_core.library import People, Website, impact_of
+from autonode_core.live import Folder as Sheets
+from autonode_core.live import View, Watching
 from autonode_core.loop.service import Service
 from autonode_core.policy.acceptance import AcceptancePolicy
 from autonode_core.policy.access import AccessPolicy, Identity, Role
@@ -228,6 +230,25 @@ def _interviews(args: argparse.Namespace) -> int:
     return 0
 
 
+def _live(args: argparse.Namespace) -> int:
+    folder: Path = args.folder / "live" if (args.folder / "live").is_dir() else args.folder
+    if not folder.is_dir():
+        raise ContractError("unreadable_file", f"{folder}: nothing has run here yet")
+    view = View(Sheets(folder))
+    if args.print:
+        print(json.dumps(view.runs(), indent=2))
+        return 0
+    server = Watching((args.host, args.port), view, behind_https=args.behind_https)
+    print(f"open this, and keep it to yourself: {server.link}", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
 def _base(args: argparse.Namespace) -> int:
     from autonode_core.models.template import describe, unfit
 
@@ -328,6 +349,16 @@ def _parser() -> argparse.ArgumentParser:
     )
     interviews.add_argument("website", help="module:function, which returns a library.Website")
     interviews.set_defaults(run=_interviews)
+
+    watch = commands.add_parser("live", help="watch a run while it goes on")
+    watch.add_argument("folder", type=Path, help="the folder of the deployment")
+    watch.add_argument("--print", action="store_true", help="only list the runs, and end")
+    watch.add_argument("--host", default="127.0.0.1")
+    watch.add_argument("--port", type=int, default=0, help="without it, any that is free")
+    watch.add_argument(
+        "--behind-https", action="store_true", help="a server in front of this one adds HTTPS"
+    )
+    watch.set_defaults(run=_live)
 
     schema = commands.add_parser("schema", help="print the JSON schema of a contract")
     schema.add_argument("kind", choices=sorted({**RECORD_TYPES, **DEFINITIONS}))

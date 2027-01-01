@@ -21,6 +21,7 @@ from autonode_core.models.manifest import ModelManifest, load_weights
 from autonode_core.models.template import load_tokenizer, reader
 from autonode_core.training.demonstrations import Demonstration, Render
 from autonode_core.training.sft import TrainingJob, adapter_config, renderer, time_limit
+from autonode_core.training.shown import tell_batches
 from autonode_core.training.workers import LocalWorker, Worker
 from autonode_core.workflows import FieldType, TaskSpec
 
@@ -276,6 +277,12 @@ def prefer(
     trainable = [name for name, weight in trainer.model.named_parameters() if weight.requires_grad]
     if not trainable or any("lora_" not in name for name in trainable):
         raise ContractError("wrong_parameters", "only adapter weights may be trained")
+    # The end of a prompt holds what the model had to answer.
+    told = [
+        {"asked": one.prompt[-1500:], "taught": one.chosen, "instead_of": one.rejected}
+        for one in made
+    ]
+    tell_batches(trainer, told)
     trainer.train()
     history = trainer.state.log_history
     trainer.save_model(str(output / "adapter"))

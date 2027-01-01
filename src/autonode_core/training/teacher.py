@@ -6,7 +6,7 @@ from itertools import zip_longest
 from pathlib import Path
 from typing import Any
 
-from autonode_core import progress
+from autonode_core import live, progress
 from autonode_core.agents.harness import Harness
 from autonode_core.environments import Case, Limits, Receipt, Simulator
 from autonode_core.errors import ContractError
@@ -107,6 +107,8 @@ def teacher_attempts(
         scores = {score.case_id: score for score in grade_all(grader, run.receipts)}
         failed = [c for c in waiting if not _good(scores[c.case_id])]
         right.append(len(waiting) - len(failed))
+        for case in waiting[:3]:
+            live.answer(case.inputs, latest[case.case_id], scores[case.case_id])
         print(f"{right[-1]} of {len(waiting)} right in round {len(right)}", flush=True)
         waiting = failed
     return [latest[case.case_id] for case in cases], right

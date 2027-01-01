@@ -10,8 +10,10 @@ import modal
 from shared import (
     ROOT,
     WEIGHTS,
+    Sheets,
     Standstill,
     beats,
+    dollars,
     gpu_name,
     serving,
     training_and_serving,
@@ -219,13 +221,19 @@ class InUse:
     """A model that handles live work, kept apart from training."""
 
     model: str = modal.parameter()
+    run: str = modal.parameter(default="")
 
     @modal.enter()
     def load(self) -> None:
+        from autonode_core.live import Sheet
         from autonode_core.models import serve
         from autonode_core.models.exact import Exact, shown_in_training
 
-        print(f"serving {self.model} on {gpu_name()}", flush=True)
+        card = gpu_name()
+        print(f"serving {self.model} on {card}", flush=True)
+        # No job pays for it, and it costs as much as one.
+        about = {"card": card, "dollars_an_hour": dollars(card, 3600)}
+        self._sheet = Sheet(Sheets(self.run or "jobs"), "serving", self.model, **about)
         found = _folder(self.model)
         self._running: AbstractContextManager[Any] = serve(*found, tokens=True)
         self._engine = Exact(self._running.__enter__(), shown_in_training(*found))
@@ -235,16 +243,18 @@ class InUse:
         from autonode_core.models import Decoding
 
         decoding = Decoding.model_validate_json(decoding_json)
+        self._sheet.add(1)
         return vars(self._engine.generate(messages, tools, decoding))
 
     @modal.exit()
     def unload(self) -> None:
         self._running.__exit__(None, None, None)
+        self._sheet.close()
 
 
 class _Remote:
-    def __init__(self, model: str) -> None:
-        self._served = InUse(model=model)
+    def __init__(self, model: str, run: str = "") -> None:
+        self._served = InUse(model=model, run=run)
 
     def generate(self, messages: Any, tools: Any, decoding: Any) -> Any:
         from autonode_core.models import EngineError, Generation
@@ -278,6 +288,7 @@ class Modal:
         self.teacher_model = load_definition(ModelManifest, ROOT / TEACHER_PATH)
         # Another run of this job must do its own work.
         self._run, self._first = run, first
+        self.sheets = Sheets(run)
         self._clock, self._began = clock, clock()
         self.keys: list[str] = []
         self._key_of: dict[str, str] = {}
@@ -377,7 +388,7 @@ class Modal:
     def engine(self, model: str) -> Any:
         # A release must not be cut short either, so it is not begun late.
         self._begin()
-        return _Remote(self._named(model))
+        return _Remote(self._named(model), self._run)
 
     def shown(self, model: str) -> Any:
         return None  # InUse compares every reply itself.

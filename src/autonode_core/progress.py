@@ -9,6 +9,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 
+from autonode_core import live
 from autonode_core.errors import AutoNodeError
 
 # The first minutes of the real work are the trial. Nothing in them is thrown away.
@@ -87,10 +88,12 @@ def watching(progress: Progress) -> Iterator[None]:
 
 
 def expect(units: float, seconds: float | None = None) -> None:
+    live.expect(units)
     if _open is not None:
         _open.expect(units, seconds)
 
 
 def add(units: float = 1) -> None:
+    live.add(units)
     if _open is not None:
         _open.add(units)

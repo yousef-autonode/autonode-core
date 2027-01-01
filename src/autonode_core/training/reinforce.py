@@ -12,6 +12,7 @@ from typing import Any
 
 from pydantic import Field
 
+from autonode_core import live
 from autonode_core.agents.harness import Harness
 from autonode_core.environments import Case, Limits, Simulator
 from autonode_core.errors import ContractError
@@ -21,6 +22,7 @@ from autonode_core.models.manifest import ModelManifest, load_weights
 from autonode_core.models.template import load_tokenizer
 from autonode_core.models.vllm import tool_call_parser
 from autonode_core.rubrics import require_action_check, require_asked, require_trusted
+from autonode_core.training import shown
 from autonode_core.training.practice import (
     Practice,
     TaskChoice,
@@ -29,9 +31,12 @@ from autonode_core.training.practice import (
     write_whole,
 )
 from autonode_core.training.rollouts import (
+    OUTCOME_PAID,
+    POINTS_PAID,
     Codec,
     RewardWatch,
     Rollout,
+    by_task,
     collect,
     grouped,
     note_marks,
@@ -127,6 +132,17 @@ def reinforce(
     if len(by_opening) != len(cases):
         raise ContractError("ambiguous_cases", "two cases open with the same message")
 
+    live.about(
+        environment={
+            "simulator": type(simulator).__name__,
+            "revision": simulator.revision,
+            "tools": [{"name": tool.name, "about": tool.description} for tool in spec.tools],
+            "most_steps": job.max_turns,
+            "reward": "one of its own" if reward else POINTS_PAID if by_rubric else OUTCOME_PAID,
+            "judge": grader.version,
+            "agent": harness.version if harness else None,
+        }
+    )
     practice = Practice(cases, job.choice, job.seed)
     helpers = Workers(workers, job.max_lag) if workers else None
     differences: list[float] = []
@@ -175,9 +191,25 @@ def reinforce(
         note_marks(output / "marks.jsonl", now, rollouts, rewards, job.attempts)
         practice.add(grouped(grader, rollouts, earned, job.attempts, now, practice.checked()))
         save_groups(groups, practice.groups)
-        latest = watch.add(rollouts, rewards, practice.groups, job.choice is not None)
+        before = len(watch.history)
+        try:
+            latest = watch.add(rollouts, rewards, practice.groups, job.choice is not None)
+        finally:
+            # Also the step that made the watch stop. The trainer counts a step once it is done.
+            ends = by_task(rollouts, earned, job.attempts)
+            numbers = watch.history[before] if len(watch.history) > before else {}
+            live.point(now + 1, numbers, tasks=ends, watch=watch.readings)
+            if live.watched():
+                about = chosen, rollouts, earned, ends, job.attempts
+                live.lesson(now + 1, "tasks", shown.tasks(*about))
         write_whole(notes, json.dumps(watch.history))
         print(f"step {now}", {k: round(v, 3) for k, v in latest.items()}, flush=True)
+        # The best and the worst attempt at the first task.
+        same = sorted(range(min(job.attempts, len(rollouts))), key=lambda n: rewards[n])
+        for number in dict.fromkeys((same[-1], same[0])):
+            one = rollouts[number]
+            facts = {"step": now + 1, "reward": rewards[number]}
+            live.answer(chosen[number].inputs, one.receipt, one.score, **facts)
         # An attempt over the limit is cut, and what was cut simply does not train.
         limit = job.max_attempt_tokens
         cut = sum(len(r.completion_ids) > limit for r in rollouts)
@@ -256,6 +288,7 @@ def reinforce(
             raise
         stopped = str(problem)
         print("stopped early:", stopped, flush=True)
+        live.about(stopped=stopped)
     history = trainer.state.log_history
     trainer.save_model(str(output / "adapter"))
     return {

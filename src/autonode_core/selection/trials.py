@@ -9,6 +9,7 @@ from typing import Protocol, Self
 
 from pydantic import Field, model_validator
 
+from autonode_core import live
 from autonode_core.contracts.base import Contract, Digest, Identifier, Name
 from autonode_core.errors import AutoNodeError, ContractError
 from autonode_core.evaluation import CaseScore, compare, judge
@@ -130,6 +131,12 @@ def select(
     if len(set(names)) != len(names):
         raise ContractError("repeated_recipe", "recipe names must differ")
     eligibility = affordable(eligibility, policy)
+    live.thing(
+        "step",
+        "select",
+        recipes=[{"name": r.name, "parts": r.stages} for r in eligibility.recipes],
+        left_out=eligibility.excluded,
+    )
     trials = _Trials(incumbent, runner, acceptance, policy, family_of, parallel)
     alive = list(eligibility.recipes)
     for effort in policy.efforts:
@@ -162,6 +169,7 @@ def select(
         reason = "the compute ran out before any candidate met every requirement"
     else:
         reason = "no candidate met every requirement"
+    live.thing("step", "select", chosen=chosen.name if chosen else None)
     return Decision(
         incumbent=acceptance.incumbent,
         recipe=chosen.name if chosen else None,
@@ -233,6 +241,20 @@ class _Trials:
         self.notes += late
 
     def _run(self, recipe: Recipe, effort: float, seed: int, limit: float) -> TrialNote:
+        name = f"{recipe.name} {effort:g} {seed}"
+        about = {"recipe": recipe.name, "effort": effort, "seed": seed, "limit": limit}
+        live.thing("trial", name, state="running", **about)
+        before = live.doing.set(name)
+        try:
+            note = self._tried(recipe, effort, seed, limit)
+        finally:
+            live.doing.reset(before)
+        why = note.obstacles if note.candidate is None else ()
+        facts = note.model_dump(mode="json", exclude={"recipe", "effort", "seed"})
+        live.thing("trial", name, state="failed" if why else "done", **facts)
+        return note
+
+    def _tried(self, recipe: Recipe, effort: float, seed: int, limit: float) -> TrialNote:
         try:
             result = self._runner.run(recipe, effort, seed, limit)
         except TrialFailed as failed:

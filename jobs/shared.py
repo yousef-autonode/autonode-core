@@ -25,6 +25,32 @@ EXTRAS = 1.2
 weights = modal.Volume.from_name("autonode-weights", create_if_missing=True)
 # How far each call is, so that whoever waits for it can see that it stands still.
 beats = modal.Dict.from_name("autonode-beats", create_if_missing=True)
+# What each machine is doing, for jobs/live.py. Modal deletes an entry after seven quiet days.
+news = modal.Dict.from_name("autonode-live", create_if_missing=True)
+
+
+class Sheets:
+    """The sheets of one run, as autonode_core.live.Store wants them."""
+
+    def __init__(self, run: str) -> None:
+        self.run = run
+
+    def write(self, name: str, text: str) -> None:
+        news.put(f"{self.run}|{name}", text)
+
+    def names(self) -> list[str]:
+        split = (str(key).split("|", 1) for key in news.keys())
+        return sorted(name for run, name in split if run == self.run)
+
+    def read(self, name: str) -> str | None:
+        found: str | None = news.get(f"{self.run}|{name}", None)
+        return found
+
+
+def belongs(key: Any) -> tuple[str, str]:
+    """A step's key names its run first. Jobs without one have only their own name."""
+    run, _, name = str(key).partition("/")
+    return (run, name) if name else ("jobs", run)
 
 
 def with_engine(image: modal.Image) -> modal.Image:
@@ -80,6 +106,7 @@ def watched(limit: float) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     def around(function: Callable[..., Any]) -> Callable[..., Any]:
         @functools.wraps(function)
         def run(*args: Any, **kwargs: Any) -> Any:
+            from autonode_core import live
             from autonode_core.progress import Progress, watching
 
             card, call = gpu_name(), modal.current_function_call_id() or "here"
@@ -103,8 +130,15 @@ def watched(limit: float) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
                 print(f"{name} {what} {seconds / 60:.0f} minutes, {money}", flush=True)
 
             beat(0.0)
+            of, step = belongs(args[0] if args else name)
+            hourly = dollars(card, 3600)
+            about = {"card": card, "dollars_an_hour": hourly, "most_seconds": limit}
+            about |= {"call": call, "most_still_seconds": STALL_SECONDS}
             try:
-                with watching(Progress(limit, beat, functools.partial(say, "will take"))):
+                with (
+                    live.working(step, Sheets(of), **about),
+                    watching(Progress(limit, beat, functools.partial(say, "will take"))),
+                ):
                     return function(*args, **kwargs)
             finally:
                 say("took", time.monotonic() - started)

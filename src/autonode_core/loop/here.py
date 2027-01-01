@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 from weakref import WeakValueDictionary
 
+from autonode_core import live
 from autonode_core.continual.remote import Call, JobFailed, Permit, Stopped
 from autonode_core.contracts import Method
 from autonode_core.contracts.base import digest_of
@@ -79,7 +80,8 @@ class Here:
             if path.exists():
                 return call
             try:
-                found = {"done": work()}
+                with live.working(key):
+                    found = {"done": work()}
             except Exception as problem:
                 found = {"failed": repr(problem)[:300]}
             path.parent.mkdir(parents=True, exist_ok=True)

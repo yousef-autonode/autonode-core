@@ -14,6 +14,7 @@ from autonode_core.models.manifest import ModelManifest, load_weights
 from autonode_core.models.template import load_tokenizer
 from autonode_core.training.self_distill import MAX_DRIFT, Decision
 from autonode_core.training.sft import TrainingJob, adapter_config, time_limit
+from autonode_core.training.shown import Shown, tell_batches
 
 
 class TokenDistillationJob(TrainingJob):
@@ -54,6 +55,7 @@ def distill_tokens(
     teacher: tuple[ModelManifest, Path],
     points: Sequence[Decision],
     output: Path,
+    shown: Shown = (),
 ) -> dict[str, Any]:
     import torch
     from datasets import Dataset
@@ -122,6 +124,7 @@ def distill_tokens(
         raise ContractError("wrong_parameters", "only adapter weights may be trained")
     drift = _check_alignment(trainer, prompts[: job.batch_size])
     print("alignment", drift, flush=True)
+    tell_batches(trainer, shown)
     trainer.train()
     history = trainer.state.log_history
     trainer.save_model(str(output / "adapter"))

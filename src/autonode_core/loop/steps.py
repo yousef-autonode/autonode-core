@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from autonode_core import live
 from autonode_core.agents import Harness, lead, replies_for
 from autonode_core.continual import (
     Always,
@@ -280,6 +281,16 @@ class Steps:
         chosen = sorted(unique.values(), key=lambda worked: worked.case.case_id)
         random.Random(0).shuffle(chosen)
         about["used"] = len(chosen)
+        mine = [one.worked for one in lived if one.worked is not None]
+        live.thing(
+            "step",
+            "curate",
+            live=len(lived),
+            failed=sum(not one.outcome.success for one in lived),
+            kept_for_tests=sum(not self._free(one, kept) for one in mine),
+            usable=sum(self._free(one, kept) for one in mine),
+            used=len(chosen),
+        )
         self._write(f"{there.name}-gathered.json", json.dumps(about, indent=2))
         if not chosen:
             return Curated(dataset_id=NOTHING)
@@ -464,6 +475,9 @@ class Steps:
             "retried": [one.model_dump(mode="json") for one in retried],
         }
         self._write(f"{self.deployment.name}-diagnosis.json", json.dumps(told, indent=2))
+        causes: dict[str, int] = {str(cause): count for cause, count in found.causes.items()}
+        causes["unexplained"] = found.unexplained
+        live.thing("step", "diagnose", failures=len(failed), causes=causes)
         why = ", ".join(f"{count} {str(cause).replace('_', ' ')}" for cause, count in _most(found))
         reason = f"{found.reason} ({why})" if why else found.reason
         if hints.suspects or hints.together:
@@ -827,8 +841,19 @@ class Steps:
         retention = {"earlier_releases": all(kept.values())}
         judged: list[tuple[CaseScore, CaseScore]] = []
         chosen = there.usable(holdout)
+        # Only how many were right. What a test asks is never shown.
+        totals: dict[str, dict[str, float]] = {n: {"cases": len(c)} for n, c in chosen.items()}
+
+        def tell(name: str, who: str, scores: Sequence[CaseScore], **more: float) -> None:
+            right = sum(score.success and not score.errors for score in scores)
+            wrong = sum(bool(score.errors) for score in scores)
+            totals[name] |= {f"{who}_right": right, f"{who}_errors": wrong, **more}
+            live.thing("step", "test", sets=totals)
+
+        live.thing("step", "test", sets=totals)
         for name, asked in chosen.items():
             old, *_ = there.measured(parent, {name: asked}, permit)
+            tell(name, "old", old)
             new, receipts, slowest = there.measured(new_name, {name: asked}, permit)
             judged += zip(new, grade_all(workflow.reward, receipts), strict=True)
             together = there.exams.together(holdout, name, workflow)
@@ -842,6 +867,16 @@ class Steps:
             reasons += [f"{name}: {reason}" for reason in verdict.reasons]
             open_ones += [f"{name}: {verdict.unknown}"] if verdict.unknown else []
             gains.append(comparison.gain)
+            tell(
+                name,
+                "new",
+                new,
+                gain=comparison.gain,
+                proven=comparison.interval[0],
+                biggest_loss=max(0.0, -min(comparison.slice_gains.values(), default=0.0)),
+                invalid=comparison.invalid_rate,
+                slowest_ms=slowest,
+            )
             risks[name] = comparison.risks
             cases += comparison.cases
         seen = seen_by_guard([new for new, _ in judged])
@@ -996,6 +1031,7 @@ class Steps:
         def wait() -> None:
             there.wait()
             there.tell(rollouts[-1], since)
+            live.thing("release", new.digest(), **rollouts[-1].standing())
 
         try:
             released = roll_out(
@@ -1084,6 +1120,9 @@ class _Trainer:
                 **{**({} if stage is Method.REINFORCEMENT else {"epochs": 1}), **settings},
             )
             before = manifest.digest()
+            if trial := live.doing.get():
+                about = job.model_dump(mode="json")
+                live.thing("trial", trial, part=number, parts=recipe.stages, settings=about)
             model, manifest, seconds = self._teach(stage, job, lesson, model, compute - spent)
             spent += seconds
             if last and manifest.digest() == before:

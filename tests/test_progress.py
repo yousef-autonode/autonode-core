@@ -1,6 +1,7 @@
 """Long work that will not finish is stopped after a few minutes, not when the time is up."""
 
 import ast
+import importlib.util
 import pickle
 import sys
 from collections.abc import Iterator
@@ -129,6 +130,37 @@ def shared(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Any]:
     yield shared
     for name in ("shared", "jobs.on_ray"):
         sys.modules.pop(name, None)
+
+
+def test_a_watched_job_can_be_watched_from_elsewhere(
+    shared: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from autonode_core import live
+
+    @shared.watched(60)
+    def job(key: str) -> None:
+        progress.expect(2)
+        progress.add()
+
+    led = live.Sheet(shared.Sheets("20270101"), "run", "helpdesk", cycle="c1")
+    led.thing("job", "train/a", {"state": "running"})
+    job("20270101/train/a")
+    job("20270102/train/a")
+    led.close()
+    run = live.View(shared.Sheets("20270101")).run("c1")
+    assert run is not None
+    [shown] = run["jobs"]
+    assert (shown["name"], shown["done"], shown["planned"]) == ("train/a", 1, 2)
+    assert shown["about"]["card"] == "NVIDIA A100-SXM4-80GB"
+    assert shown["about"]["dollars_an_hour"] == pytest.approx(2.69 * 1.2)
+
+    monkeypatch.delitem(sys.modules, "live", raising=False)
+    spec = importlib.util.spec_from_file_location("live_job", JOBS / "live.py")
+    assert spec is not None and spec.loader is not None
+    page = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(page)
+    # The second run has a job that nobody led.
+    assert page.runs() == ["20270101"]
 
 
 def test_a_watched_job_says_its_time_and_cost(shared: Any, capsys: Any) -> None:

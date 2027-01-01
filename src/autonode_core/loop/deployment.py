@@ -6,12 +6,14 @@ Everything it knows is on disk, so after a crash a new one carries on where the 
 import json
 import threading
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import partial
 from pathlib import Path
 from typing import Any
 
+from autonode_core import live
 from autonode_core.continual import (
     Always,
     AutonomyPolicy,
@@ -187,6 +189,8 @@ class Deployment:
         self.ledger = ledger or Ledger(folder / f"{self.name}.sqlite")
         self.journal = Journal(folder / "journal.sqlite", clock=lambda: self.now().timestamp())
         self.book = JobBook(folder / "jobs.sqlite")
+        # Where people can watch. Jobs on other machines write to the same place.
+        self.sheets: live.Store = getattr(platform, "sheets", None) or live.Folder(folder / "live")
         self.exams = Exams(exams)
         self.spec = workflow.spec
         self._lock = threading.Lock()
@@ -664,7 +668,24 @@ class Deployment:
             holdouts=self.ready_exams(),
             approved_by=self.acceptance.approved_by or "nobody",
         )
-        return run_cycle(self.journal, frozen, steps, policy, self.acceptance)
+        marks = self.acceptance.model_dump(
+            mode="json",
+            include={"minimum_gain", "minimum_cases", "maximum_unacceptable_rate"}
+            | {"maximum_slice_loss", "maximum_latency_ms", "maximum_invalid_output_rate"},
+        )
+        about = {
+            "cycle": frozen.cycle_id,
+            "trigger": frozen.trigger,
+            "limit": maximum_compute,
+            "marks": marks,
+            # For the command that stops it.
+            "journal": str((self.folder / "journal.sqlite").resolve()),
+        }
+
+        def watched() -> AbstractContextManager[Any]:
+            return live.leading(self.sheets, self.name, base=self.base.source, **about)
+
+        return run_cycle(self.journal, frozen, steps, policy, self.acceptance, watched=watched)
 
     # Tests
 
@@ -794,7 +815,12 @@ class Deployment:
             # A missing attempt might be the one that went wrong.
             raise ContractError("missing_receipts", f"{key} does not cover every case once")
         slowest = max(found[name]["ms"] for name in sets)
-        return grade_all(self.workflow.grader, receipts), receipts, slowest
+        scores = grade_all(self.workflow.grader, receipts)
+        # Only how many were right. What a test asks is never shown.
+        right = sum(score.success and not score.errors for score in scores)
+        errors = sum(bool(score.errors) for score in scores)
+        live.thing("job", key, cases=len(scores), right=right, serious_errors=errors)
+        return scores, receipts, slowest
 
     def ask(self, asked: Asked, permit: Permit | None = None) -> tuple[list[Receipt], float]:
         """A model's attempts, and the seconds they took."""
@@ -819,9 +845,17 @@ class Deployment:
             allowed.require()
             return start()
 
-        return self.book.result(
-            key, begin, self.platform.attach, lambda call: self.platform.wait(call, allowed)
-        )
+        trial = live.doing.get()
+        live.thing("job", key, state="running", **({"trial": trial} if trial else {}))
+        try:
+            found = self.book.result(
+                key, begin, self.platform.attach, lambda call: self.platform.wait(call, allowed)
+            )
+        except Exception as problem:
+            live.thing("job", key, state="failed", problem=str(problem))
+            raise
+        live.thing("job", key, state="done")
+        return found
 
 
 def _words(item: Expertise) -> list[str]:

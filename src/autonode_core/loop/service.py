@@ -6,6 +6,7 @@ import threading
 from collections.abc import Callable
 from datetime import datetime
 
+from autonode_core import live
 from autonode_core.continual import Cycle, Ending
 from autonode_core.contracts import Revocation
 from autonode_core.contracts.base import Contract
@@ -69,6 +70,7 @@ class Service:
             )
             with self._path.open("a") as file:
                 file.write(made.model_dump_json() + "\n")
+        live.note(text, alarm=needs_a_person)
         self._send()
 
     def _send(self) -> None:

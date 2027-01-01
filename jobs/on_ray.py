@@ -119,6 +119,10 @@ class Dict:
     def _path(self, key: str) -> Path:
         return self._folder / hashlib.sha256(key.encode()).hexdigest()
 
+    def keys(self) -> list[str]:
+        found = ((path.with_suffix(""), path.read_text()) for path in self._folder.glob("*.key"))
+        return [key for place, key in found if place.exists()]
+
     def get(self, key: str, default: Any = None) -> Any:
         try:
             return pickle.loads(self._path(key).read_bytes())
@@ -126,6 +130,7 @@ class Dict:
             return default
 
     def put(self, key: str, value: Any, skip_if_exists: bool = False) -> bool:
+        self._path(key).with_suffix(".key").write_text(key)
         if not skip_if_exists:
             _save(self._path(key), value)
             return True

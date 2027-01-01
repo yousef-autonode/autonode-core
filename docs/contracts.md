@@ -361,6 +361,28 @@ Known limits:
 - All of this has only run with stand-ins for the GPUs and the experts (`tests/test_live_loop.py`,
   `tests/test_cycle_job.py`).
 
+## Watching a run
+
+- `autonode live <folder>` opens a page on this computer that shows the runs of a deployment, and
+  `python jobs/live.py` does so for a run on Modal. It only reads, and loads nothing
+  from the internet. To see it without a run: `python -m autonode_testbench.live_example <folder>`
+  makes one with invented numbers, and `autonode live <folder>` shows it.
+- While a model trains it also shows what it learns from: the examples of the latest two steps, or
+  the tasks with every attempt, the records before and after, and the end that the judge expects.
+  Older steps keep only how each attempt ended.
+- Whoever leads a cycle and every job it starts keep a sheet of their own (`live.Sheet`) and save it
+  every ten seconds: in the deployment's folder, or wherever the platform's `sheets` say. Work never
+  waits for a sheet, and a sheet that cannot be saved stops nothing.
+- It shows stages, trials, jobs, what they cost, the course of training, the readings of the reward
+  watch beside its limits, a release's results so far, problems, and attempts at practice cases. Of
+  tests and validation cases it shows only how many were right.
+- The cost is the time on a machine at its list price, also for jobs that failed. Starting a machine
+  and its idle time at the end are not in it.
+- Sheets hold people's requests. They stay for seven days after they were last written. When
+  permission for a request is withdrawn, delete the folder `live`, since they are not searched.
+- The page needs the code in the link that is printed at the start. It refuses to open to other
+  computers unless a server in front of it adds HTTPS (`--behind-https`).
+
 ## Handing a release to a customer
 
 - A package holds the release, its evidence, the runtime lock, reference answers and instructions.

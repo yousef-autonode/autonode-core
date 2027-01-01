@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from autonode_core import live
 from autonode_core.agents.harness import Harness
 from autonode_core.contracts import Method
 from autonode_core.environments import Case, Simulator
@@ -14,11 +15,13 @@ from autonode_core.errors import ContractError
 from autonode_core.evaluation import Grader
 from autonode_core.models.manifest import ModelManifest
 from autonode_core.models.template import load_tokenizer, prints_call_names, unfit
+from autonode_core.training import shown
 from autonode_core.training.demonstrations import Demonstration
 from autonode_core.training.prefer import PreferenceJob, prefer
 from autonode_core.training.reinforce import ReinforcementJob, reinforce
 from autonode_core.training.self_distill import SelfDistillationJob, decisions, self_distill
 from autonode_core.training.sft import TrainingJob, encode_all, export, renderer, train
+from autonode_core.training.shown import SOURCES
 from autonode_core.training.token_distill import TokenDistillationJob, distill_tokens
 from autonode_core.training.workers import LocalWorker, Worker
 from autonode_core.workflows import TaskSpec
@@ -92,6 +95,13 @@ def teach(
     if type(job) is not JOBS.get(method):
         raise ContractError("wrong_job", f"{type(job).__name__} does not describe {method}")
     began = time.monotonic()
+    demos = lesson.demonstrations
+    live.about(
+        method=method,
+        examples=len(demos) or len(lesson.cases),
+        settings=job.model_dump(mode="json"),
+        taught_by=SOURCES.get(method),
+    )
     manifest, folder = start
     if problems := unfit(folder, manifest):
         raise ContractError("unfit_base", "; ".join(problems))
@@ -121,14 +131,16 @@ def teach(
                 render,
             )
         ]
-        metrics = self_distill(job, manifest, folder, points, output)
+        metrics = self_distill(
+            job, manifest, folder, points, output, shown.points(demos, lesson.notes)
+        )
     elif method is Method.TOKEN_DISTILLATION:
         assert isinstance(job, TokenDistillationJob)
         if teacher is None:
             raise ContractError("no_teacher", "there is no teacher on this machine")
         render = renderer(load_tokenizer(folder, manifest))
         points = [p for demo in lesson.demonstrations for p in decisions(demo, None, render)]
-        metrics = distill_tokens(job, start, teacher, points, output)
+        metrics = distill_tokens(job, start, teacher, points, output, shown.points(demos, {}))
     elif method is Method.PREFERENCE:
         assert isinstance(job, PreferenceJob)
         about = lesson.demonstrations, work, lesson.cases, frozenset(lesson.reads), output
@@ -138,7 +150,7 @@ def teach(
         metrics = found
     else:
         examples = encode_all(folder, manifest, lesson.demonstrations, job.max_tokens)
-        metrics = train(job, manifest, folder, examples, output)
+        metrics = train(job, manifest, folder, examples, output, shown=shown.examples(demos))
     exported = export(manifest, folder, output / "adapter", output / "model")
     (output / "manifest.json").write_text(exported.model_dump_json(indent=2))
     return {**metrics, "seconds": round(time.monotonic() - began)}, exported

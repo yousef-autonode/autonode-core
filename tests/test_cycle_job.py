@@ -284,10 +284,16 @@ def test_live_replies_are_compared_with_what_training_would_show(
         monkeypatch.setattr(job, "gpu_name", lambda: "NVIDIA A10")
         monkeypatch.setattr(job, "_folder", lambda model: (Path(model), BASE))
         monkeypatch.setattr(exact, "shown_in_training", lambda *_: lambda *_: would_show)
-        host = job.InUse.make({"model": UNTRAINED})
+        host = job.InUse.make({"model": UNTRAINED, "run": "20270101"})
         host.load()
         said = host.generate(asked, [], Decoding().model_dump_json())
         assert Generation(**said).calls[0][0] == "look_up_request"
         would_show.append(6)
         with pytest.raises(ContractError, match="not_exact"):
             host.generate(asked, [], Decoding().model_dump_json())
+        host.unload()
+    # A model that serves live work costs money too, and no job tells of it.
+    sheets = job.Sheets("20270101")
+    [told] = [s for s in map(json.loads, map(sheets.read, sheets.names())) if s["ended"]]
+    assert told["kind"] == "serving" and told["done"] == 2
+    assert told["about"]["dollars_an_hour"] > 0

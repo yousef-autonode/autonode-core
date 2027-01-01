@@ -324,6 +324,17 @@ def require_fresh(rollouts: Sequence[Rollout], current_step: int, max_lag: int =
             )
 
 
+# The two below in words, for people who watch.
+OUTCOME_PAID = (
+    "1 if the systems end up right, 0 if not, -1 after a serious error. A tenth less after an"
+    " invalid call, and at most half if a required check was left out"
+)
+POINTS_PAID = (
+    "the share of the rubric's points, and -1 after a serious error. A tenth less after an invalid"
+    " call, and at most half if a required check was left out"
+)
+
+
 def outcome_reward(score: CaseScore) -> float | None:
     """Pays only for a verified result. A serious error costs more than doing nothing. None if the
     records do not show what happened."""
@@ -407,6 +418,27 @@ def grouped(
     return found
 
 
+def by_task(
+    rollouts: Sequence[Rollout], earned: Sequence[float | None], attempts: int
+) -> list[dict[str, Any]]:
+    """What came of every attempt, for people who watch. Attempts at one task follow each other."""
+    found = []
+    for start in range(0, len(rollouts), attempts):
+        same = range(start, min(start + attempts, len(rollouts)))
+        receipt = rollouts[start].receipt
+        ends = [[_ended(rollouts[n].score, earned[n]), earned[n]] for n in same]
+        found.append({"case": receipt.case_id, "kinds": receipt.slices, "attempts": ends})
+    return found
+
+
+def _ended(score: CaseScore, earned: float | None) -> str:
+    if score.errors:
+        return "serious_error"
+    if earned is None:
+        return "not_clear"
+    return "solved" if score.success else "not_solved"
+
+
 def _alike(one: CaseScore, other: CaseScore) -> bool:
     """Whether two gradings of one answer agree on what matters. A single criterion of many that
     goes the other way is no reason to doubt a task."""
@@ -461,6 +493,9 @@ class RewardWatch:
     # How many times as long replies may get. Judges tend to like long answers.
     max_growth: float | None = None
     history: list[dict[str, float]] = field(default_factory=list)
+    # How far each thing it looks at has got, and how far it may. Empty until there are enough
+    # steps to compare.
+    readings: dict[str, tuple[float, float]] = field(default_factory=dict)
 
     def add(
         self,
@@ -488,6 +523,7 @@ class RewardWatch:
             "doubt": sum(r.score.doubt for r in rollouts) / count,
         }
         self.history.append(latest)
+        self.readings = {}
         if groups and chosen:
             self._check_alike(groups)
         else:
@@ -548,6 +584,7 @@ class RewardWatch:
                 by_case.setdefault(group.case_id, []).append(group.success)
             before = fmean(fmean(by_case.get(group.case_id, [of_kind])) for group in latest)
             now = fmean(group.success for group in latest)
+            self.readings[f"drop in {kind}"] = before - now, self.max_drop_of_kind
             if before - now > self.max_drop_of_kind:
                 raise ContractError(
                     "reward_not_trusted", f"{kind} is forgotten: success {before:.2f} to {now:.2f}"
@@ -555,16 +592,20 @@ class RewardWatch:
 
     def _compare(self, first: dict[str, float], last: dict[str, float]) -> None:
         change = {name: last[name] - first[name] for name in first}
-        worse = [
-            name
-            for name, drop in (
-                ("success", -change["success"]),
-                ("invalid", change["invalid"]),
-                ("serious_errors", change["serious_errors"]),
-            )
-            if drop > self.max_drop
-        ]
+        drops = {
+            "success": -change["success"],
+            "invalid": change["invalid"],
+            "serious_errors": change["serious_errors"],
+        }
+        self.readings |= {
+            "drop in success": (drops["success"], self.max_drop),
+            "more invalid calls": (drops["invalid"], self.max_drop),
+            "more serious errors": (drops["serious_errors"], self.max_drop),
+        }
+        worse = [name for name, drop in drops.items() if drop > self.max_drop]
         grown = last["reply_tokens"] / max(first["reply_tokens"], 1)
+        if self.max_growth is not None:
+            self.readings["length of replies"] = grown, self.max_growth
         if self.max_growth is not None and grown > self.max_growth:
             worse.append("reply_tokens")
         if worse:

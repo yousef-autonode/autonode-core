@@ -210,6 +210,21 @@ class Rollout:
             elif self._policy.minimum_live_gain is not None and self._live_gain(0.999)[1] < 0:
                 self._roll_back(self._compared(), quarantine=True)
 
+    def standing(self) -> dict[str, float | str | None]:
+        """How far it is, for people who watch."""
+        with self._lock:
+            seen = self._seen
+            return {
+                "share": self._share,
+                "decision": self.decision,
+                "handled": len(seen.units),
+                "known": len(seen.outcomes),
+                "needed": self._policy.minimum_outcomes,
+                "solved": sum(seen.solved.values()),
+                "known_of_old": len(seen.solved_by_incumbent),
+                "solved_by_old": sum(seen.solved_by_incumbent.values()),
+            }
+
     def check(self) -> ReleaseDecision | None:
         """Promote, go back or keep waiting. Call it regularly."""
         with self._lock:

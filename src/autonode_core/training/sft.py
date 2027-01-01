@@ -9,7 +9,7 @@ from typing import Any
 
 from pydantic import Field
 
-from autonode_core import progress
+from autonode_core import live, progress
 from autonode_core.contracts.base import Contract, Digest, Identifier
 from autonode_core.errors import ContractError
 from autonode_core.models.agent import template_tools
@@ -23,6 +23,7 @@ from autonode_core.training.demonstrations import (
     encode,
     segments,
 )
+from autonode_core.training.shown import Shown, tell_batches
 
 # Gates with one number per attention head, too small for an adapter to be worth it.
 _LEFT_ALONE = frozenset({"in_proj_a", "in_proj_b"})
@@ -83,6 +84,11 @@ def time_limit(seconds: float) -> Any:
         def on_train_begin(self, args: Any, state: Any, control: Any, **_: Any) -> None:
             self.ends = time.monotonic() + seconds
             progress.expect(state.max_steps - state.global_step, seconds)
+            live.about(steps=state.max_steps)
+
+        def on_log(self, args: Any, state: Any, control: Any, logs: Any = None, **_: Any) -> None:
+            if logs and "loss" in logs:
+                live.point(state.global_step, {"loss": float(logs["loss"])})
 
         def on_step_end(self, args: Any, state: Any, control: Any, **_: Any) -> None:
             progress.add()
@@ -133,10 +139,12 @@ def train(
     examples: Sequence[Encoded],
     output: Path,
     stop_after: int | None = None,
+    shown: Shown = (),
 ) -> dict[str, Any]:
     """Train an adapter, continuing from the newest checkpoint in output if there is one.
 
-    stop_after ends the run early, as losing the worker would.
+    stop_after ends the run early, as losing the worker would. shown is each example as people who
+    watch should see it.
     """
     import torch
     from datasets import Dataset
@@ -185,6 +193,7 @@ def train(
     if not trainable or any("lora_" not in name for name in trainable):
         raise ContractError("wrong_parameters", "only adapter weights may be trained")
 
+    tell_batches(trainer, shown)
     output.mkdir(parents=True, exist_ok=True)
     checkpoint = get_last_checkpoint(str(output))
     trainer.train(resume_from_checkpoint=checkpoint)

@@ -2,10 +2,12 @@
 
 import logging
 from collections.abc import Callable
-from typing import Protocol, TypeVar
+from contextlib import AbstractContextManager, nullcontext
+from typing import Any, Protocol, TypeVar
 
 from pydantic import Field
 
+from autonode_core import live
 from autonode_core.continual.journal import Control, Cycle, Ending, Frozen, Journal, Pace
 from autonode_core.continual.remote import Permit, Stopped
 from autonode_core.contracts import ReleaseDecision, Split
@@ -104,10 +106,11 @@ def run_cycle(
     policy: AutonomyPolicy,
     acceptance: AcceptancePolicy,
     wait: Callable[[int], None] = lambda attempt: None,
+    watched: Callable[[], AbstractContextManager[Any]] = nullcontext,
 ) -> Cycle:
     """Run this cycle to its end, or carry on where it was. An open cycle means it is suspended.
 
-    wait is called before another attempt at a failed step.
+    wait is called before another attempt at a failed step. watched is open while there is work.
     """
     if frozen.workflow != policy.workflow:
         raise PolicyViolation("wrong_workflow", f"the approval is for {policy.workflow}")
@@ -115,17 +118,25 @@ def run_cycle(
         cycle = journal.open(frozen, policy.pace)
         if cycle.ending is not None:
             return cycle
-        try:
-            _Run(journal, frozen, work, policy, acceptance, wait).steps()
-        except PolicyViolation as refused:
-            return journal.end(frozen.cycle_id, Ending.PAUSE, f"not allowed: {refused}")
-        except _End as end:
-            return journal.end(frozen.cycle_id, end.ending, end.reason)
-        except _Held:
-            held = journal.find(frozen.cycle_id)
-            assert held is not None
-            return held
-        raise AssertionError("every path ends the cycle")
+        with watched():
+            cycle = _to_its_end(_Run(journal, frozen, work, policy, acceptance, wait))
+            live.thing("cycle", "end", ending=cycle.ending, reason=cycle.reason)
+            return cycle
+
+
+def _to_its_end(run: "_Run") -> Cycle:
+    journal, cycle_id = run.journal, run.cycle_id
+    try:
+        run.steps()
+    except PolicyViolation as refused:
+        return journal.end(cycle_id, Ending.PAUSE, f"not allowed: {refused}")
+    except _End as end:
+        return journal.end(cycle_id, end.ending, end.reason)
+    except _Held:
+        held = journal.find(cycle_id)
+        assert held is not None
+        return held
+    raise AssertionError("every path ends the cycle")
 
 
 class _Permit:
@@ -152,9 +163,9 @@ class _Run:
         acceptance: AcceptancePolicy,
         wait: Callable[[int], None],
     ) -> None:
-        self._journal, self._frozen, self._work = journal, frozen, work
+        self.journal, self._frozen, self._work = journal, frozen, work
         self._policy, self._acceptance, self._wait = policy, acceptance, wait
-        self._id = frozen.cycle_id
+        self.cycle_id = frozen.cycle_id
         self._permit = _Permit(journal, frozen)
 
     def steps(self) -> None:
@@ -177,7 +188,7 @@ class _Run:
             raise _End(Ending.RETAIN, chosen.reason)
         candidate = chosen.candidate
 
-        holdout = self._journal.take_holdout(self._id, self._policy.holdouts)
+        holdout = self.journal.take_holdout(self.cycle_id, self._policy.holdouts)
         if holdout is None:
             raise _End(Ending.PAUSE, "every sealed case set has been used")
         tested = self._step("test", Tested, lambda key: work.test(key, candidate, holdout, permit))
@@ -200,10 +211,10 @@ class _Run:
 
     def _objection(self) -> str | None:
         """Asked by a rollout before it starts and before it promotes."""
-        state = self._journal.control(self._frozen.workflow)
+        state = self.journal.control(self._frozen.workflow)
         if state is Control.STOPPED:
             return "an emergency stop"
-        cycle = self._journal.find(self._id)
+        cycle = self.journal.find(self.cycle_id)
         if cycle is None or cycle.ending is not None:
             # Stopped and resumed since: this cycle must not come back to life.
             return "the cycle was stopped"
@@ -220,9 +231,11 @@ class _Run:
         do: Callable[[str], R],
     ) -> R:
         """Run a step once. What it returned is kept, and used again after a restart."""
-        saved = self._journal.result(self._id, name)
+        saved = self.journal.result(self.cycle_id, name)
         if saved is not None:
-            return result_type.model_validate_json(saved)
+            kept = result_type.model_validate_json(saved)
+            live.thing("step", name, state="done", kept=True, reason=getattr(kept, "reason", ""))
+            return kept
         problem = "the process stopped"
         tried = 0
         while True:
@@ -231,15 +244,16 @@ class _Run:
                 self._wait(tried)
                 self._require_running()
             try:
-                if not self._journal.attempt(self._id, name, self._policy.maximum_attempts):
+                if not self.journal.attempt(self.cycle_id, name, self._policy.maximum_attempts):
                     raise _End(Ending.PAUSE, f"{name} failed too often, last: {problem}")
-                result = do(f"{self._id}/{name}")
+                live.thing("step", name, state="running")
+                result = do(f"{self.cycle_id}/{name}")
             except PolicyViolation as refused:
                 raise _End(Ending.PAUSE, f"{name} is not allowed: {refused}") from refused
             except _End:
                 raise
             except Stopped:
-                self._journal.give_back(self._id, name)
+                self.journal.give_back(self.cycle_id, name)
                 self._require_running()
                 # Resumed in the meantime.
                 continue
@@ -248,15 +262,18 @@ class _Run:
                 problem = f"{type(error).__name__}: {error}"
                 # The journal keeps only the last problem, and only if every try fails.
                 _LOG.warning("%s failed (%s)", name, problem, exc_info=True)
+                live.thing("step", name, state="failed", problem=problem)
+                live.note(f"{name} failed: {problem}", alarm=True)
                 continue
-            self._journal.save(self._id, name, result.model_dump_json())
+            self.journal.save(self.cycle_id, name, result.model_dump_json())
+            live.thing("step", name, state="done", reason=getattr(result, "reason", ""))
             return result
 
     def _require_running(self) -> None:
-        cycle = self._journal.find(self._id)
+        cycle = self.journal.find(self.cycle_id)
         if cycle is None or cycle.ending is not None:
             raise _Held
-        if self._journal.control(self._frozen.workflow) is not Control.RUNNING:
+        if self.journal.control(self._frozen.workflow) is not Control.RUNNING:
             raise _Held
         if self._work.policies() != self._frozen.policies:
             raise _End(Ending.PAUSE, "a policy changed during the cycle")

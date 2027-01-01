@@ -18,6 +18,7 @@ from autonode_core.models.manifest import ModelManifest, load_weights
 from autonode_core.models.template import load_tokenizer
 from autonode_core.training.demonstrations import Demonstration, Render
 from autonode_core.training.sft import TrainingJob, adapter_config, time_limit
+from autonode_core.training.shown import Shown, tell_batches
 from autonode_core.training.teacher import instruct
 
 # Two ways of running the same model differ by rounding. More than this is a real misalignment.
@@ -67,6 +68,7 @@ def self_distill(
     folder: Path,
     points: Sequence[Decision],
     output: Path,
+    shown: Shown = (),
 ) -> dict[str, Any]:
     import torch
     from datasets import Dataset
@@ -137,6 +139,7 @@ def self_distill(
 
     checks = _check_alignment(trainer, points[: job.batch_size])
     print("alignment", checks, flush=True)
+    tell_batches(trainer, shown)
     trainer.train()
     history = trainer.state.log_history
     trainer.save_model(str(output / "adapter"))
