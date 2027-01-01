@@ -63,6 +63,8 @@ class RepairResult:
     # The share of tuning cases that each version solved. "" is the workflow as it was.
     tuning: dict[str, float]
     proof: Comparison | None = None
+    # Proof cases that nobody can tell about. They count as not solved.
+    unknown: str | None = None
 
 
 def repair(
@@ -109,7 +111,7 @@ def repair(
         raise ContractError("not_independent", f"{len(seen)} proof cases were used for tuning")
     found = compare(before.scores, after.scores, acceptance.confidence, family_of=family_of)
     verdict = judge(acceptance, found, after.latency_ms)
-    return RepairResult(best, verdict.accepted, verdict.reasons, results, found)
+    return RepairResult(best, not verdict.reasons, verdict.reasons, results, found, verdict.unknown)
 
 
 def _good(score: CaseScore) -> bool:

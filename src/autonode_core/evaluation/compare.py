@@ -63,8 +63,9 @@ class Comparison:
 class Verdict:
     accepted: bool
     reasons: tuple[str, ...] = field(default=())
-    # Nothing is wrong, but some cases have no result, so a person has to look at them.
-    undecided: bool = False
+    # Set if some cases have no result. They count as not solved, and nothing may be released
+    # before a person has looked at them. Choosing what to test does not have to wait for that.
+    unknown: str | None = None
 
 
 def compare(
@@ -218,7 +219,5 @@ def judge(
     if latency_ms > policy.maximum_latency_ms:
         reasons.append(f"latency {latency_ms:.0f} ms")
     unknown = next(risk.unknown for risk in comparison.risks if risk.kind == EVERYTHING)
-    if unknown:
-        told = f"nobody can tell how {unknown} of {comparison.cases} cases went"
-        return Verdict(False, (*reasons, told), undecided=not reasons)
-    return Verdict(not reasons, tuple(reasons))
+    told = f"nobody can tell how {unknown} of {comparison.cases} cases went" if unknown else None
+    return Verdict(not reasons and not unknown, tuple(reasons), told)

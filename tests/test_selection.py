@@ -1,4 +1,4 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import pytest
 from pydantic import ValidationError
@@ -99,6 +99,23 @@ class Scripted:
             latency_ms=3000 if recipe.name in self.slow else 500,
             compute=self.compute.get(recipe.name, 1.0) * compute,
         )
+
+
+@dataclass
+class Unsure(Scripted):
+    """Nobody can tell about one of the cases that were not solved."""
+
+    def run(self, recipe: Recipe, effort: float, seed: int, compute: float) -> TrialResult:
+        found = super().run(recipe, effort, seed, compute)
+        unsure = found.scores[-1].model_copy(update={"doubt": 1})
+        return replace(found, scores=[*found.scores[:-1], unsure])
+
+
+def test_a_case_nobody_can_tell_about_does_not_end_every_recipe() -> None:
+    right = {"sft": GOOD, "rl": {0.25: 140, 1: 185}}
+    sure, unsure = choose(Scripted(right), SFT, RL), choose(Unsure(right), SFT, RL)
+    assert unsure.recipe == sure.recipe == "rl"
+    assert all("nobody can tell" in str(t.unknown) and not t.obstacles for t in unsure.trials[-1:])
 
 
 def among(*recipes: Recipe) -> Eligibility:

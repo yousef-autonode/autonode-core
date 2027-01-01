@@ -89,6 +89,9 @@ class TrialNote(Contract):
     lower_bound: float | None = None
     # Why this candidate could not be released. Empty if it could.
     obstacles: tuple[str, ...] = ()
+    # Cases that nobody can tell about. They count as not solved, and do not end a recipe: the
+    # release test is where a person looks at them.
+    unknown: str | None = None
 
 
 class Decision(Contract):
@@ -246,6 +249,7 @@ class _Trials:
             self._acceptance.confidence,
             family_of=self._family_of,
         )
+        verdict = judge(self._acceptance, comparison, result.latency_ms, result.retention)
         return TrialNote(
             recipe=recipe.name,
             effort=effort,
@@ -254,9 +258,8 @@ class _Trials:
             candidate=result.candidate,
             gain=comparison.gain,
             lower_bound=comparison.interval[0],
-            obstacles=judge(
-                self._acceptance, comparison, result.latency_ms, result.retention
-            ).reasons,
+            obstacles=verdict.reasons,
+            unknown=verdict.unknown,
         )
 
     def _of(self, recipe: Recipe, effort: float) -> list[TrialNote]:

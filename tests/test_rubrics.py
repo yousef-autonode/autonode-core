@@ -3,6 +3,7 @@
 import csv
 import dataclasses
 import json
+import re
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
@@ -54,6 +55,7 @@ from autonode_core.rubrics import (
     settle,
     write_marking_sheet,
 )
+from autonode_core.rubrics.fields import plant_contradiction
 from autonode_core.rubrics.judge_check import WOULD_USE
 from autonode_core.rubrics.judges import _ask
 from autonode_core.rubrics.scoring import ScoringRule, check, figures, score
@@ -435,6 +437,22 @@ def test_a_right_field_does_not_excuse_an_answer_that_says_otherwise() -> None:
     assert worth(given().replace("It is fine", "It is 99"), careful=False) == 1
     assert worth(given().replace("It is fine", "It is 15.2")) == 1
     assert worth(given(), open_on="fine") == 0
+
+
+@pytest.mark.parametrize(
+    ("value", "tolerance"), [(-2, 0), (2, 3), (0, 0), (15.2, 0.05), (1e6, 9e6)]
+)
+def test_a_planted_contradiction_is_far_outside_the_tolerance(
+    value: float, tolerance: float
+) -> None:
+    how = FieldCheck(field="net_amount", value=value, tolerance=tolerance)
+    for number in range(3):
+        line = f'FIGURES: {{"net_amount": {{"value": {value}}}}}'
+        text = plant_contradiction(f"Fine.\n{line}", how, number)
+        assert check(text, how) and text.endswith(line)
+        said = text.removesuffix(line)
+        [told] = [float(one.replace(",", "")) for one in re.findall(r"-?\d[\d,]*(?:\.\d+)?", said)]
+        assert abs(told - value) > 2 * tolerance and told != value
 
 
 def test_a_judge_has_to_notice_every_contradiction_planted_in_the_text() -> None:

@@ -181,10 +181,10 @@ def test_cases_without_a_result_are_never_accepted() -> None:
     assert judge(marks, compare(old, clean, 0.95), 1).accepted
     gap = clean[0].model_copy(update={"success": False, "doubt": 1.0})
     verdict = judge(marks, compare(old, [gap, *clean[1:]], 0.95), 1)
-    assert not verdict.accepted and verdict.undecided
-    assert verdict.reasons == ("nobody can tell how 1 of 1200 cases went",)
+    assert not verdict.accepted and verdict.reasons == ()
+    assert verdict.unknown == "nobody can tell how 1 of 1200 cases went"
     worse = judge(marks, compare(clean, [gap, *clean[1:]], 0.95), 1)
-    assert not worse.accepted and not worse.undecided and len(worse.reasons) == 2
+    assert not worse.accepted and worse.unknown and len(worse.reasons) == 1
 
 
 def test_kinds_with_too_few_cases_are_named() -> None:

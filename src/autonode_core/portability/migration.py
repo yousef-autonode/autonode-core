@@ -29,6 +29,8 @@ class Migration:
     move: Move
     # Why each alternative was turned down.
     obstacles: dict[Move, tuple[str, ...]]
+    # Cases that nobody can tell about, for each alternative. They count as not solved.
+    unknown: dict[Move, str] = field(default_factory=dict)
 
 
 def decide_migration(
@@ -46,15 +48,19 @@ def decide_migration(
     """
     if maximum_loss < 0:
         raise ValueError("maximum_loss is a share of cases, so it cannot be negative")
-    obstacles = {}
+    obstacles: dict[Move, tuple[str, ...]] = {}
+    unknown: dict[Move, str] = {}
     options = {Move.NEW_BASE: new_base}
     if candidate is not None:
         options[Move.NEW_CANDIDATE] = candidate
     for move, measured in options.items():
         comparison = compare(existing, measured.scores, policy.confidence, family_of=family_of)
-        obstacles[move] = judge(
+        verdict = judge(
             policy, comparison, measured.latency_ms, measured.retention, minimum_gain=-maximum_loss
-        ).reasons
+        )
+        obstacles[move] = verdict.reasons
+        if verdict.unknown:
+            unknown[move] = verdict.unknown
 
     fit = [move for move in options if not obstacles[move]]
     if len(fit) == 2 and candidate is not None:
@@ -63,4 +69,6 @@ def decide_migration(
             # Training that is not proven to help only adds something to maintain.
             obstacles[Move.NEW_CANDIDATE] = ("not proven better than the new model untrained",)
             fit.remove(Move.NEW_CANDIDATE)
-    return Migration(fit[-1] if fit else Move.KEEP, {m: o for m, o in obstacles.items() if o})
+    return Migration(
+        fit[-1] if fit else Move.KEEP, {m: o for m, o in obstacles.items() if o}, unknown
+    )

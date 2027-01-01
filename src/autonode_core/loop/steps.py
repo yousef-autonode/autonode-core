@@ -413,6 +413,7 @@ class Steps:
             "best": best.model_dump(mode="json") if best else None,
             "accepted": found.accepted,
             "reasons": found.reasons,
+            "unknown": found.unknown,
             "solved": found.tuning,
         }
         self._write(f"{there.name}-repair.json", json.dumps(told, indent=2))
@@ -632,11 +633,8 @@ class Steps:
                 family_of=_lookup(together),
             )
             verdict = judge(there.acceptance, comparison, slowest, retention)
-            told = [f"{name}: {reason}" for reason in verdict.reasons]
-            if verdict.undecided:
-                open_ones += told
-            else:
-                reasons += told
+            reasons += [f"{name}: {reason}" for reason in verdict.reasons]
+            open_ones += [f"{name}: {verdict.unknown}"] if verdict.unknown else []
             gains.append(comparison.gain)
             risks[name] = comparison.risks
             cases += comparison.cases

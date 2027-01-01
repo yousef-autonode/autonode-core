@@ -1,6 +1,7 @@
 """Key figures in fixed fields at the end of an answer, so that a program can read them exactly."""
 
 import json
+import math
 import re
 from collections.abc import Iterable, Mapping
 from typing import Any
@@ -81,7 +82,9 @@ def contradiction(field: str) -> str:
 
 def plant_contradiction(text: str, how: FieldCheck, number: int) -> str:
     """The answer with a sentence that says something else than its right field."""
-    other = round(how.value * 1.5 + 1, 2)
+    # Further from zero, and far outside what the check allows.
+    apart = 1 + max(abs(how.value) / 2, 3 * how.tolerance)
+    other = round(how.value + math.copysign(apart, how.value), 2)
     told = f"{int(other) if other == int(other) else other:,} {how.unit}".strip()
     told = f"{how.currency} {told}".strip()
     what, above, line = how.field.replace("_", " "), *text.rsplit(MARK, 1)

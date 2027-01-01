@@ -395,6 +395,15 @@ def test_a_trained_new_model_replaces_the_old_one_if_it_loses_nothing() -> None:
     assert move(Measured(scores(120), 500), Measured(scores(180), 500)).move is Move.NEW_CANDIDATE
 
 
+def test_a_case_nobody_can_tell_about_is_noted_and_does_not_rule_out_a_model() -> None:
+    found = scores(185)
+    last = max(n for n, one in enumerate(found) if not one.success)
+    found[last] = found[last].model_copy(update={"doubt": 1})
+    chosen = move(Measured(found, 500), None)
+    assert chosen.move is Move.NEW_BASE and not chosen.obstacles
+    assert "nobody can tell how 1 of" in chosen.unknown[Move.NEW_BASE]
+
+
 def test_training_that_adds_nothing_is_skipped() -> None:
     same = Measured(scores(185), 500)
     found = move(same, same)
