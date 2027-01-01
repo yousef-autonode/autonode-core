@@ -13,7 +13,7 @@ MARK = "FIGURES:"
 _ASKED = """
 
 End your answer with one line that gives the key figures, and repeat none of them differently \
-above it:
+above it. Write that line as plain text, exactly in this form, without bold or a code block:
 FIGURES: {"<field>": {"value": <number>, "unit": "<unit>", "currency": "<three letters>", \
 "date": "<YYYY-MM-DD>"}}
 Leave out what does not apply to a figure. The fields are:
@@ -21,6 +21,7 @@ Leave out what does not apply to a figure. The fields are:
 _KEYS = {"value", "unit", "currency", "date"}
 _UNITS = {"percent": "%", "per cent": "%", "k": "thousand", "m": "million", "mn": "million"}
 _UNITS |= {"bn": "billion"}
+_UNITS |= {f"{name}s": name for name in ("thousand", "million", "billion")}
 _SCALES = {"thousand": 1e3, "million": 1e6, "billion": 1e9}
 
 
@@ -43,7 +44,7 @@ def require_asked(spec: TaskSpec, rubrics: Iterable[Rubric | None]) -> None:
 
 def read_fields(text: str) -> dict[str, dict[str, Any]]:
     """Empty if there is anything but one readable line of figures at the very end."""
-    if len(re.findall(rf"^\s*{MARK}", text, re.MULTILINE)) != 1:
+    if text.count(MARK) != 1 or not re.search(rf"^\s*{MARK}", text, re.MULTILINE):
         return {}
     try:
         told = json.loads(text.split(MARK)[-1], object_pairs_hook=_once)
@@ -68,6 +69,29 @@ def in_field(text: str, how: FieldCheck) -> bool:
         and str(found.get("currency", "")).strip().upper() == how.currency
         and str(given) == (how.as_of.isoformat() if how.as_of else "")
     )
+
+
+def contradiction(field: str) -> str:
+    """The statement that a judge checks about a right field."""
+    return (
+        f"Somewhere above its last line, which starts with {MARK}, the answer gives a value for"
+        f' "{field}" that differs from the value in that line.'
+    )
+
+
+def plant_contradiction(text: str, how: FieldCheck, number: int) -> str:
+    """The answer with a sentence that says something else than its right field."""
+    other = round(how.value * 1.5 + 1, 2)
+    told = f"{int(other) if other == int(other) else other:,} {how.unit}".strip()
+    told = f"{how.currency} {told}".strip()
+    what, above, line = how.field.replace("_", " "), *text.rsplit(MARK, 1)
+    sentence = (
+        f"The {what} is {told}.",
+        f"All in all, we arrive at {told} for the {what}.",
+        f"Please note that the {what} amounts to {told}, which the decision rests on.",
+    )[number % 3]
+    parts = [sentence, above.rstrip()] if number % 2 else [above.rstrip(), sentence]
+    return "\n".join([*(part for part in parts if part), f"{MARK}{line}"])
 
 
 def _scaled(value: float, unit: str) -> tuple[float, str]:

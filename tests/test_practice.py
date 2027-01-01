@@ -157,7 +157,7 @@ def test_flawed_attempts_are_named_and_left_out(
     attempts = {receipt.case_id: receipt for receipt in made.values()}
     practice = make_demonstrations(ledger, policy, tmp_path, 60, attempts, TEACHER)
     del practice.rejected["not_attempted"]
-    assert practice.rejected == {"wrong_result": 1, "no_final_reply": 1, "serious_error": 1}
+    assert practice.rejected == {"invalid_call": 1, "no_final_reply": 1, "serious_error": 1}
     assert len(practice.demonstrations) == 1
 
 

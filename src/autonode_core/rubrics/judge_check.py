@@ -16,11 +16,12 @@ from pathlib import Path
 from pydantic import Field
 
 from autonode_core.contracts.base import Contract
-from autonode_core.contracts.rubric import Criterion
+from autonode_core.contracts.rubric import Criterion, FieldCheck
 from autonode_core.environments import Receipt
 from autonode_core.errors import ContractError
 from autonode_core.evaluation.grading import grade
 from autonode_core.evaluation.people import BlindSet, blind, harmless
+from autonode_core.rubrics.fields import MARK, plant_contradiction
 from autonode_core.rubrics.grader import (
     JudgeCheck,
     RubricGrader,
@@ -29,6 +30,7 @@ from autonode_core.rubrics.grader import (
     with_people,
     work_of,
 )
+from autonode_core.rubrics.judges import Brief
 from autonode_core.rubrics.scoring import PROGRAM
 from autonode_core.workflows import TaskSpec
 
@@ -59,6 +61,9 @@ class JudgePolicy(Contract):
     unusable_passes: float = Field(default=0.05, ge=0, lt=1)
     minimum_answers: int = Field(default=40, ge=1)
     minimum_unusable: int = Field(default=20, ge=1)
+    # Contradictions that Core plants in right answers, if the work gives figures in fields. The
+    # judge has to notice every one.
+    minimum_planted: int = Field(default=20, ge=1)
 
 
 def blind_answers(receipts: Mapping[str, Sequence[Receipt]], secret: bytes) -> BlindSet:
@@ -137,6 +142,7 @@ def check_judge(
         raise ContractError("unknown_item", " ".join(sorted(strange)[0]))
 
     agreed = marks = failed = wrong = unsure = 0
+    planted = missed = 0
     differs = []
     whole: list[tuple[str, bool, bool, bool]] = []
     for name in sorted(marked):
@@ -154,6 +160,14 @@ def check_judge(
             if finding.by == PROGRAM:
                 differs += [] if finding.met is expert[key] else [" ".join(key)]
                 continue
+            criterion = criteria[key]
+            how = criterion.check
+            if isinstance(how, FieldCheck) and criterion.wanted and expert[key] and finding.met:
+                receipt = answers[name]
+                text = plant_contradiction(receipt.final_message or "", how, planted)
+                seen = grader.decide(Brief(task=shown(receipt), answer=text), criterion)
+                planted += 1
+                missed += seen.met is True
             marks += 1
             agreed += finding.met is expert[key]
             unsure += finding.met is None
@@ -184,6 +198,12 @@ def check_judge(
         problems.append(f"it agrees with the expert on {agreement:.1%}, people on {people:.1%}")
     if wrong > policy.wrong_passes * failed:
         problems.append(f"it let {wrong} of {failed} failed musts and serious errors pass")
+    if missed:
+        problems.append(f"it overlooked {missed} of {planted} contradictions planted in the text")
+    if MARK in spec.instructions and planted < policy.minimum_planted:
+        problems.append(
+            f"only {planted} of {policy.minimum_planted} right answers to plant a contradiction in"
+        )
     if differs:
         problems.append(f"a program check and the expert differ on {len(differs)}: {differs[0]}")
     unusable = [one for one in whole if not one[1]]
@@ -213,6 +233,8 @@ def check_judge(
         rubric_agreement=meets,
         grader_agreement=passes,
         unusable_passes=slipped,
+        planted=planted,
+        planted_missed=missed,
         rubric_differs=tuple(name for name, use, passed, _ in whole if use is not passed),
         marks=marks,
         agreement=agreement,

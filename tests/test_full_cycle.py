@@ -2,6 +2,7 @@
 jobs/full_cycle.py uses real ones with the same code."""
 
 import dataclasses
+import functools
 import json
 from collections import Counter
 from collections.abc import Callable, Sequence
@@ -39,6 +40,7 @@ from autonode_core.loop import (
     Service,
     Steps,
 )
+from autonode_core.loop import steps as loop_steps
 from autonode_testbench.full_cycle import Desk, ReadyMade
 from autonode_testbench.workplace import WORKFLOWS
 
@@ -167,10 +169,14 @@ def test_a_serious_error_long_after_the_promotion_brings_the_old_model_back(
 
 
 def test_a_model_that_solves_no_more_live_work_is_not_promoted(
-    make: Callable[..., Desk], gpu: Laptop
+    make: Callable[..., Desk], gpu: Laptop, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     desk = make()
     desk.live([701, 702])
+    # Which model gets which request follows from this id. By chance, about one split in fifty makes
+    # a model that is no better look better, as the confidence asked for allows.
+    same_id = functools.partial(Evaluation, record_id="one")
+    monkeypatch.setattr(loop_steps, "Evaluation", same_id)
 
     def only_in_tests(view: Any) -> Any:
         live = int(view.inputs["request_id"][1:].split("-")[0]) > 5000

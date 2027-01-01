@@ -17,9 +17,9 @@ from autonode_core.contracts.rubric import (
     Rubric,
     WordsCheck,
 )
-from autonode_core.environments import AttemptStatus, Receipt
+from autonode_core.environments import Receipt
 from autonode_core.errors import ContractError
-from autonode_core.evaluation.grading import CaseScore
+from autonode_core.evaluation.grading import CaseScore, had_invalid_output
 from autonode_core.rubrics.fields import in_field
 
 PROGRAM = "program"
@@ -115,8 +115,7 @@ def score(
         errors=tuple(sorted({SERIOUS_ERROR, *(actions.errors if actions else ())}))
         if marks.serious
         else (),
-        invalid=receipt.status is not AttemptStatus.FINISHED
-        or (actions is not None and actions.invalid),
+        invalid=had_invalid_output(receipt) or (actions is not None and actions.invalid),
         points=marks.points,
         doubt=marks.doubt,
         findings=tuple(

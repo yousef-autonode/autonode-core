@@ -30,6 +30,8 @@ from autonode_core.contracts.rubric import (
     WordsCheck,
 )
 from autonode_core.environments import Finish, Receipt, ToolCall, ToolStatus, run_attempt
+from autonode_core.environments.runner import Step
+from autonode_core.environments.simulator import ToolResult
 from autonode_core.errors import ContractError, PolicyViolation
 from autonode_core.loop import NO_RUBRIC, UNTRAINED, CaseSets, Exams, Steps
 from autonode_core.models import Decoding, EngineError
@@ -412,6 +414,7 @@ def test_a_figure_in_a_field_has_to_be_right_in_every_part() -> None:
         'FIGURES: {"net": {"value": 99}, "net": {"value": 15.2, "unit": "million"}}',
         'FIGURES: {"other": {"value": 15.2}}',
         "FIGURES: [15.2]",
+        f"{given(value=99)}\nor maybe {given().splitlines()[1]}",
         "FIGURES: {",
     ):
         assert not check(wrong, NET), wrong
@@ -427,8 +430,50 @@ def test_a_right_field_does_not_excuse_an_answer_that_says_otherwise() -> None:
         return proven(Reader("first", **judge)).grade(receipt).points
 
     assert worth(given()) == 1 and worth(given(value=99)) == 0
-    assert worth(given().replace("It is fine", "It is 99")) == 1, "this judge cannot read"
+    # The judge is asked about the text by itself, since a right field looks like a right answer.
+    assert worth(given().replace("It is fine", "It is 99")) == 0
+    assert worth(given().replace("It is fine", "It is 99"), careful=False) == 1
+    assert worth(given().replace("It is fine", "It is 15.2")) == 1
     assert worth(given(), open_on="fine") == 0
+
+
+def test_a_judge_has_to_notice_every_contradiction_planted_in_the_text() -> None:
+    spec = ask_for_figures(SPEC, {"net": "The net amount"})
+    asked = Criterion(name="net", kind=Kind.MUST, points=1, text="Says: 15.2", check=NET)
+    rubric = Rubric(author="x", reference="x", criteria=(asked,))
+    answers = {
+        f"a{n}": answered(given() if n % 3 else given(value=99)).model_copy(
+            update={"rubric": rubric, "spec_digest": spec.digest()}
+        )
+        for n in range(30)
+    }
+    expert = {
+        (name, line): bool(int(name[1:]) % 3) for name in answers for line in ("net", WOULD_USE)
+    }
+
+    def checked(judge: Any, marks: Any = expert) -> Any:
+        few = LOOSE.model_copy(update={"minimum_marks": 1, "minimum_failed": 0})
+        return check_judge(RubricGrader(judge), spec, answers, marks, few)
+
+    careful = checked(Reader("x"))
+    assert (careful.planted, careful.planted_missed, careful.problems) == (20, 0, ())
+    # It agrees with the expert on everything, so only the planted ones show it.
+    careless = checked(Reader("x", careful=False))
+    assert careless.agreement == 1 and careless.planted_missed == 20
+    assert careless.problems == ("it overlooked 20 of 20 contradictions planted in the text",)
+    some = {key: said for key, said in expert.items() if key[0] not in ("a1", "a2")}
+    assert "only 18 of 20 right answers to plant" in " ".join(checked(Reader("x"), some).problems)
+
+
+def test_an_invalid_call_costs_a_little_in_work_that_only_looks_things_up() -> None:
+    tried = Step(
+        action=ToolCall(tool="nope", arguments={}),
+        result=ToolResult(status=ToolStatus.INVALID, result="no such tool"),
+    )
+    receipt = answered(right(TOTAL)).model_copy(update={"steps": (tried,)})
+    marked = proven(Reader("first"), actions=NothingChanged()).grade(receipt)
+    assert marked.invalid and marked.success and marked.points == 1
+    assert rubric_reward(marked) == pytest.approx(0.9)
 
 
 def test_the_model_is_told_which_figures_to_give(tmp_path: Path) -> None:

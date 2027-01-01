@@ -5,11 +5,12 @@ from collections.abc import Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 
 from autonode_core.contracts.base import Contract, Identifier, digest_of
-from autonode_core.contracts.rubric import Criterion, Finding, Rubric
+from autonode_core.contracts.rubric import Criterion, FieldCheck, Finding, Kind, Rubric
 from autonode_core.environments import Receipt
 from autonode_core.errors import ContractError, PolicyViolation
 from autonode_core.evaluation.grading import CaseScore, Grader, grade
 from autonode_core.models.agent import opening_messages
+from autonode_core.rubrics.fields import contradiction
 from autonode_core.rubrics.judges import Brief, Judge
 from autonode_core.rubrics.scoring import PROGRAM, NothingChanged, ScoringRule, check, score
 from autonode_core.workflows import TaskSpec
@@ -41,6 +42,10 @@ class JudgeCheck(Contract):
     grader_agreement: float
     # Answers they would not use that pass all the same.
     unusable_passes: int
+    # Right answers with a figure in the text that contradicts the right field, and how many of
+    # them passed for right. Only for work that gives figures in fields.
+    planted: int = 0
+    planted_missed: int = 0
     # The answers on which the filled-in rubric and the expert differ. These rubrics need mending.
     rubric_differs: tuple[str, ...] = ()
     # Where a program and the expert differ, as answer and criterion. The rubric needs mending.
@@ -71,7 +76,7 @@ class RubricGrader:
         self.actions = actions
         self._pool = ThreadPoolExecutor(parallel, thread_name_prefix="judge")
         about = [judge.name, self.rule.digest(), *([actions.version] if actions else [])]
-        self.version = f"rubric.v3:{digest_of(about)[7:19]}"
+        self.version = f"rubric.v4:{digest_of(about)[7:19]}"
         if proof is not None and proof.judge != judge.name:
             raise ContractError("wrong_proof", f"{proof.judge} was checked, not {judge.name}")
         if proof is not None and proof.version != self.version:
@@ -94,14 +99,27 @@ class RubricGrader:
             )
         brief = Brief(task=shown(receipt), answer=answer)
 
-        def decide(criterion: Criterion) -> Finding:
-            if criterion.check is None or check(answer, criterion.check):
-                return self.judge.decide(brief, criterion)
+        return tuple(self._pool.map(lambda one: self.decide(brief, one), rubric.criteria))
+
+    def decide(self, brief: Brief, criterion: Criterion) -> Finding:
+        how = criterion.check
+        if how is not None and not check(brief.answer, how):
             return Finding(
                 criterion=criterion.name, met=False, reason="it is not there", by=PROGRAM
             )
-
-        return tuple(self._pool.map(decide, rubric.criteria))
+        found = self.judge.decide(brief, criterion)
+        if not (isinstance(how, FieldCheck) and criterion.wanted and found.met):
+            return found
+        # A question of its own, because a right field is easily taken for a right answer.
+        asked = Criterion(
+            name="contradiction", kind=Kind.PENALTY, points=-1, text=contradiction(how.field)
+        )
+        other = self.judge.decide(brief, asked)
+        if other.met is False:
+            return found
+        met = None if other.met is None else False
+        reason = f"another value in the text: {other.reason}"[:1000]
+        return found.model_copy(update={"met": met, "reason": reason})
 
     def grade(self, receipt: Receipt) -> CaseScore:
         return self.scored(receipt, self.findings(receipt))

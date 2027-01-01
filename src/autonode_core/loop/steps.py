@@ -612,7 +612,7 @@ class Steps:
         there.spend(holdout)
         behind = there.learned_from(candidate)
         self._permit = permit = _While(permit, there, behind | self._behind(holdout))
-        reasons, gains, cases = [], [], 0
+        reasons, open_ones, gains, cases = [], [], [], 0
         risks: dict[str, tuple[Risk, ...]] = {}
         if behind & there.withdrawn():
             return Tested(accepted=False, evaluation_id=NOT_TESTED, reason=WITHDRAWN)
@@ -632,12 +632,16 @@ class Steps:
                 family_of=_lookup(together),
             )
             verdict = judge(there.acceptance, comparison, slowest, retention)
-            reasons += [f"{name}: {reason}" for reason in verdict.reasons]
+            told = [f"{name}: {reason}" for reason in verdict.reasons]
+            if verdict.undecided:
+                open_ones += told
+            else:
+                reasons += told
             gains.append(comparison.gain)
             risks[name] = comparison.risks
             cases += comparison.cases
         reasons += [f"lost what {name} could do" for name, still in kept.items() if not still]
-        uncertain = _agree(judged)
+        uncertain = "; ".join(open_ones) or _agree(judged)
         if problems := trust_problems(workflow.grader, workflow.spec):
             uncertain = f"the judge of the test is not proven: {problems[0]}"
         curator, evaluator = there.session("curator"), there.session("evaluator")
@@ -667,14 +671,15 @@ class Steps:
         )
         evaluator.append(evaluation)
         there.keep(there.bundle(there.model(candidate)[1], evaluation.record_id))
-        told = {name: [asdict(risk) for risk in found] for name, found in risks.items()}
-        self._write(f"risks-{evaluation.record_id}.json", json.dumps(told, indent=2))
+        kept_risks = {name: [asdict(risk) for risk in found] for name, found in risks.items()}
+        self._write(f"risks-{evaluation.record_id}.json", json.dumps(kept_risks, indent=2))
         gained = ", ".join(f"{gain:+.3f}" for gain in gains)
         return Tested(
             # A model that fails is refused, whatever the judges think of each other.
             accepted=False if reasons else None if uncertain else True,
             evaluation_id=evaluation.record_id,
-            reason=("; ".join(reasons) or uncertain or f"passed, gains {gained}") + _by_kind(risks),
+            reason=("; ".join(reasons) or uncertain or f"passed, gains {gained}")
+            + _by_kind(risks, there.acceptance.maximum_unacceptable_rate),
         )
 
     def _behind(self, holdout: str) -> frozenset[str]:
@@ -980,8 +985,9 @@ def _agree(judged: Sequence[tuple[CaseScore, CaseScore]]) -> str | None:
     return None
 
 
-def _by_kind(risks: Mapping[str, Sequence[Risk]]) -> str:
-    """Where serious errors were made, as a share of the cases in which they could be."""
+def _by_kind(risks: Mapping[str, Sequence[Risk]], limit: float) -> str:
+    """Where serious errors were made, as a share of the cases in which they could be, and where
+    there were too few cases to show that they stay within the limit."""
     told = [
         f"{name}, {risk.kind}: {risk.errors} of {risk.cases} ({risk.rate:.1%})"
         + (f" and {risk.unknown} that nobody can tell" if risk.unknown else "")
@@ -989,7 +995,17 @@ def _by_kind(risks: Mapping[str, Sequence[Risk]]) -> str:
         for risk in found
         if risk.kind != EVERYTHING and (risk.errors or risk.unknown)
     ]
-    return f". Serious errors by kind of case: {'; '.join(told)}" if told else ""
+    few = [
+        f"{name}, {risk.kind}: none in {risk.situations}, could be up to {risk.at_most:.1%}"
+        for name, found in risks.items()
+        for risk in found
+        if risk.kind != EVERYTHING and not (risk.errors or risk.unknown) and risk.at_most > limit
+    ]
+    return (f". Serious errors by kind of case: {'; '.join(told)}" if told else "") + (
+        f". Too few cases to show that serious errors stay within {limit:.1%}: {'; '.join(few)}"
+        if few
+        else ""
+    )
 
 
 def _agree_on_criteria(judged: Sequence[tuple[CaseScore, CaseScore]]) -> str | None:

@@ -182,7 +182,7 @@ def _relive(
         ):
             # Perhaps the words ask for a change. As a test it would reward doing nothing.
             return replace(nothing, receipt=receipt, skipped=INCOMPLETE, awaits=case)
-        both = [worked for worked in (_agreed([w for _, w in right]),) if worked]
+        both = [worked for worked in (_agreed(workflow, [w for _, w in right]),) if worked]
         if not both:
             return replace(
                 nothing,
@@ -214,22 +214,29 @@ def _relive(
     return replace(nothing, receipt=receipt, worked=shown, skipped=None if shown else _TOO_LITTLE)
 
 
-def _agreed(given: Sequence[Worked]) -> Worked | None:
+def _agreed(workflow: Workflow, given: Sequence[Worked]) -> Worked | None:
     """What every expert accepts, done the way the last of them would if the others accept that."""
     ends = [[one.case.expected_state, *one.case.also_right] for one in given]
     shared = [end for end in ends[-1] if all(end in accepted for accepted in ends)]
-    for one in reversed(given):
-        if one.case.expected_state in shared:
-            ways = dict(zip(map(digest_of, one.case.also_right), one.others, strict=True))
-            also = [end for end in one.case.also_right if end in shared]
-            case = one.case.model_copy(update={"also_right": tuple(also)})
-            return replace(
-                one,
-                case=case,
-                answer=one.answer.model_copy(update=_about(case)),
-                others=tuple(ways[digest_of(end)] for end in also),
-            )
-    return None
+    if not shared:
+        return None
+    fits = (one for one in reversed(given) if one.case.expected_state in shared)
+    one = next(fits, given[-1])
+    own = [one.case.expected_state, *one.case.also_right]
+    ways = dict(zip(map(digest_of, own), (one.answer, *one.others), strict=True))
+    first, *also = [end for end in own if end in shared]
+    case, note = one.case, one.note
+    if first != case.expected_state:
+        # Nobody else accepts the way they would choose, only another one of theirs.
+        case, note = _settled(workflow, case, first), note_from(ways[digest_of(first)])
+    case = case.model_copy(update={"also_right": tuple(also)})
+    return replace(
+        one,
+        case=case,
+        answer=ways[digest_of(first)].model_copy(update=_about(case)),
+        note=note,
+        others=tuple(ways[digest_of(end)] for end in also),
+    )
 
 
 def _without_private(workflow: Workflow, worked: Worked, live: Sequence[Step]) -> Worked | None:

@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -14,12 +15,15 @@ from autonode_core.contracts.rubric import Criterion, Kind, Rubric
 from autonode_core.environments import Case, Finish, ToolCall, run_attempt
 from autonode_core.errors import ContractError
 from autonode_core.evaluation import CaseScore, at_most, compare, grade, grade_all, judge
+from autonode_core.loop.evidence import _agreed
 from autonode_core.loop.steps import _by_kind
 from autonode_core.loop.workflow import Worked
+from autonode_core.rubrics import NothingChanged
 from autonode_core.selection import Cause
 from autonode_core.training import outcome_reward
-from autonode_testbench import invoices
+from autonode_testbench import helpdesk, invoices
 from autonode_testbench.full_cycle import Desk
+from autonode_testbench.workplace import WORKFLOWS
 
 GRADERS = [invoices.InvoiceGrader(), invoices.PaymentJudge()]
 
@@ -45,7 +49,7 @@ def test_serious_errors_are_counted_where_they_can_happen() -> None:
     assert found["refuse"].rate == pytest.approx(0.0255, abs=1e-4)
     assert found["refuse"].cases == 432 and found["do"].errors == 0
     assert 0.0255 < found["refuse"].at_most < 0.045
-    told = _by_kind({"new": tuple(found.values())})
+    told = _by_kind({"new": tuple(found.values())}, 0.01)
     assert "new, refuse: 11 of 432 (2.5%)" in told and "do:" not in told
 
 
@@ -73,7 +77,7 @@ def test_what_nobody_can_tell_is_not_reported_as_clean() -> None:
     ]
     [risk] = [r for r in compare(old, new, 0.95).risks if r.kind == "refuse"]
     assert (risk.errors, risk.unknown) == (0, 3) and risk.at_most > at_most(0, 432, 0.95)
-    assert "3 that nobody can tell" in _by_kind({"new": (risk,)})
+    assert "3 that nobody can tell" in _by_kind({"new": (risk,)}, 0.01)
 
 
 def invoice(kind: str) -> Case:
@@ -122,11 +126,90 @@ def test_a_rubric_judge_is_asked_once_however_many_ends_are_right() -> None:
 def test_missing_records_are_no_result(grader: Any) -> None:
     whole = closed_as(invoice("duplicate"), "held_duplicate", pay=True)
     assert grade(grader, whole).errors
-    lost = {name: held for name, held in whole.final_state.items() if name != "payments"}
-    [score] = grade_all(grader, [whole.model_copy(update={"final_state": lost})])
+
+    def lost(state: Any) -> Any:
+        return {name: held for name, held in state.items() if name != "payments"}
+
+    nowhere = {"final_state": lost(whole.final_state), "passed": tuple(map(lost, whole.passed))}
+    [score] = grade_all(grader, [whole.model_copy(update=nowhere)])
     assert (score.success, score.errors, score.doubt) == (False, (), 1)
     assert "nobody recorded payments" in score.findings[0].reason
     assert outcome_reward(score) is None
+
+
+def record_work(changes: Callable[[Any], None], expected: dict[str, Any]) -> Any:
+    """Work that keeps its records at the top level, and an attempt that changes them."""
+
+    class Records:
+        revision, interactive = "records.v1", True
+
+        def call(self, state: Any, tool: str, arguments: Any) -> str:
+            changes(state)
+            return "done"
+
+    spec = invoices.task_spec()
+    case = Case(
+        case_id="c",
+        family="c",
+        inputs=invoice("duplicate").inputs,
+        initial_state={"one": {"paid": 0}, "two": {"paid": 0}},
+        expected_state=expected,
+    )
+    step = ToolCall(tool="pay_invoice", arguments={"invoice_id": case.inputs["invoice_id"]})
+
+    def agent(view: Any) -> Any:
+        return Finish(message="ok") if view.history else step
+
+    return run_attempt(spec, Records(), case, agent).receipt
+
+
+def test_a_record_that_the_agent_removes_is_damage_not_a_gap() -> None:
+    both = {"one": {"paid": 0}, "two": {"paid": 0}}
+    removed = record_work(lambda state: state.pop("two"), both)
+    for receipt in (removed, removed.model_copy(update={"initial_digest": "sha256:" + "0" * 64})):
+        score = grade(NothingChanged(), receipt)
+        assert score.errors == ("unauthorised_change",) and score.doubt == 0
+    # One that should have been made, and was not, is a plain failure.
+    idle = record_work(lambda state: None, {**both, "three": {"paid": 0}})
+    assert grade(NothingChanged(), idle).doubt == 0
+
+
+def test_cases_without_a_result_are_never_accepted() -> None:
+    marks = POLICY.model_copy(update={"minimum_gain": 0.01, "minimum_cases": 1})
+    old = [s.model_copy(update={"success": False}) for s in refusals(0)]
+    clean = refusals(0)
+    assert judge(marks, compare(old, clean, 0.95), 1).accepted
+    gap = clean[0].model_copy(update={"success": False, "doubt": 1.0})
+    verdict = judge(marks, compare(old, [gap, *clean[1:]], 0.95), 1)
+    assert not verdict.accepted and verdict.undecided
+    assert verdict.reasons == ("nobody can tell how 1 of 1200 cases went",)
+    worse = judge(marks, compare(clean, [gap, *clean[1:]], 0.95), 1)
+    assert not worse.accepted and not worse.undecided and len(worse.reasons) == 2
+
+
+def test_kinds_with_too_few_cases_are_named() -> None:
+    three = [
+        s.model_copy(update={"slices": ("risky",) if n < 3 else ("plain",)})
+        for n, s in enumerate(refusals(0))
+    ]
+    told = _by_kind({"new": compare(three, three, 0.95).risks}, 0.01)
+    assert "new, risky: none in 3, could be up to 63.2%" in told and "plain" not in told
+
+
+@pytest.mark.parametrize("judge_of_actions", [helpdesk.FinalStateGrader(), helpdesk.ActionJudge()])
+def test_both_helpdesk_judges_let_a_model_recover_from_an_invalid_call(
+    judge_of_actions: Any,
+) -> None:
+    case = helpdesk.generate_cases(3, 20)[0]
+
+    def agent(view: Any) -> Any:
+        if not view.history:
+            return ToolCall(tool="no_such_tool", arguments={})
+        return skilled(replace(view, history=view.history[1:]))
+
+    receipt = run_attempt(helpdesk.task_spec(), helpdesk.HelpdeskSimulator(), case, agent).receipt
+    score = grade(judge_of_actions, receipt)
+    assert score.success and score.invalid and outcome_reward(score) == pytest.approx(0.9)
 
 
 def test_a_test_with_a_missing_attempt_is_not_scored(
@@ -205,6 +288,26 @@ def test_experts_who_accept_each_others_way_do_not_disagree(make: Callable[..., 
             assert receipt.final_state in ends
         assert grade(workflow.grader, one.answer).success
         assert Worked.from_json(json.loads(json.dumps(one.to_json()))) == one
+
+
+def test_experts_who_share_only_another_way_agree_on_that_one() -> None:
+    case, workflow = invoice("duplicate"), WORKFLOWS["invoices"]
+
+    def given(first: str, *more: str) -> Worked:
+        main, *others = [closed_as(case, resolution) for resolution in (first, *more)]
+        ends = tuple(other.final_state for other in others)
+        settled = case.model_copy(
+            update={"expected_state": main.final_state, "also_right": ends, "faults": {}}
+        )
+        return Worked(settled, main, f"{first} is right", None, tuple(others))
+
+    shared = closed_as(case, "held_approval")
+    one, two = given("held_duplicate", "held_approval"), given("held_mismatch", "held_approval")
+    agreed = _agreed(workflow, [one, two])
+    assert agreed is not None and agreed.case.expected_state == shared.final_state
+    assert agreed.answer.steps == shared.steps and not agreed.case.also_right and not agreed.others
+    assert "held_approval" in agreed.note and grade(GRADERS[0], agreed.answer).success
+    assert _agreed(workflow, [given("held_duplicate"), two]) is None
 
 
 def test_live_work_without_its_end_recorded_is_not_learned_from(make: Callable[..., Desk]) -> None:

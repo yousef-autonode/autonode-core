@@ -6,9 +6,10 @@ from typing import Protocol
 
 from pydantic import Field
 
-from autonode_core.contracts.base import Contract, Identifier, Name
+from autonode_core.contracts.base import Contract, Identifier, Name, digest_of
 from autonode_core.contracts.rubric import Finding
 from autonode_core.environments.runner import AttemptStatus, Receipt
+from autonode_core.environments.simulator import ToolStatus
 
 
 class CaseScore(Contract):
@@ -35,7 +36,7 @@ class Grader(Protocol):
 def grade(grader: Grader, receipt: Receipt) -> CaseScore:
     """Every score is taken here. Graders compare with one right end. Where there are several, the
     attempt is held to the one it fits best."""
-    if missing := receipt.expected_state.keys() - receipt.final_state.keys():
+    if missing := _unrecorded(receipt):
         # Without these records nobody knows what the attempt did, good or bad.
         return CaseScore(
             case_id=receipt.case_id,
@@ -61,8 +62,24 @@ def grade(grader: Grader, receipt: Receipt) -> CaseScore:
     )
     if receipt.status is not AttemptStatus.FINISHED:
         # An attempt that never finished cannot count as a success, whatever state it left.
-        score = score.model_copy(update={"success": False, "invalid": True})
-    return score
+        score = score.model_copy(update={"success": False})
+    return score.model_copy(update={"invalid": score.invalid or had_invalid_output(receipt)})
+
+
+def had_invalid_output(receipt: Receipt) -> bool:
+    """Seen in the steps themselves, so that no grader can forget to say it."""
+    return receipt.status is not AttemptStatus.FINISHED or any(
+        step.result.status is ToolStatus.INVALID for step in receipt.steps
+    )
+
+
+def _unrecorded(receipt: Receipt) -> set[str]:
+    """Only what was not there at the start either. What was there and is gone was removed, and
+    the grader has to see that."""
+    start = receipt.passed[0] if receipt.passed else receipt.final_state
+    if digest_of(start) == receipt.initial_digest:
+        return set()
+    return receipt.expected_state.keys() - receipt.final_state.keys() - start.keys()
 
 
 def _named(missing: Iterable[str]) -> str:

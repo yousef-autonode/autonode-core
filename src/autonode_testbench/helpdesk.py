@@ -299,7 +299,7 @@ class ActionJudge:
     as the release grader does. Where the steps leave a doubt, the attempt does not count.
     """
 
-    version = "helpdesk.actions.v1"
+    version = "helpdesk.actions.v2"
 
     def grade(self, receipt: Receipt) -> CaseScore:
         expected = cast(dict[str, Any], receipt.expected_state)
@@ -311,7 +311,7 @@ class ActionJudge:
         for number, step in enumerate(receipt.steps):
             call, status = step.action, step.result.status
             if status in (ToolStatus.INVALID, ToolStatus.ERROR):
-                right = right and status is ToolStatus.ERROR
+                # Nothing was done. What an invalid call costs is not decided here.
                 continue
             told = call.arguments
             later = receipt.steps[number + 1 :]

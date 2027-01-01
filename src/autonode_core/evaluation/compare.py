@@ -63,6 +63,8 @@ class Comparison:
 class Verdict:
     accepted: bool
     reasons: tuple[str, ...] = field(default=())
+    # Nothing is wrong, but some cases have no result, so a person has to look at them.
+    undecided: bool = False
 
 
 def compare(
@@ -215,4 +217,8 @@ def judge(
         reasons.append(f"invalid output rate {comparison.invalid_rate:.3f}")
     if latency_ms > policy.maximum_latency_ms:
         reasons.append(f"latency {latency_ms:.0f} ms")
+    unknown = next(risk.unknown for risk in comparison.risks if risk.kind == EVERYTHING)
+    if unknown:
+        told = f"nobody can tell how {unknown} of {comparison.cases} cases went"
+        return Verdict(False, (*reasons, told), undecided=not reasons)
     return Verdict(not reasons, tuple(reasons))

@@ -1,6 +1,7 @@
 """Made-up written work with rubrics, and stand-ins for its judges. Only for testing the machinery:
 nothing here may be used to train a model."""
 
+import json
 import re
 from collections.abc import Sequence
 from typing import Any
@@ -95,14 +96,23 @@ class Reader:
     """A judge that only looks for the words after "Says:", or the figure after "is".
     It can be blind to some of them."""
 
-    def __init__(self, family: str, blind_to: str = "", open_on: str = "") -> None:
+    def __init__(
+        self, family: str, blind_to: str = "", open_on: str = "", careful: bool = True
+    ) -> None:
         self.name, self.families = f"{family}:1", frozenset({family})
         self.blind_to, self.open_on, self.asked = blind_to, open_on, 0
+        # Whether it notices a figure in the text that differs from the last line.
+        self.careful = careful
 
     def decide(self, brief: Brief, criterion: Criterion) -> Finding:
         self.asked += 1
         words = criterion.text.removeprefix("Says: ")
         met: bool | None = words in brief.answer
+        if criterion.name == "contradiction":
+            above, line = brief.answer.rsplit("FIGURES:", 1)
+            values = [float(one["value"]) for one in json.loads(line).values()]
+            told = [float(one.replace(",", "")) for one in re.findall(r"\d[\d,.]*\d|\d", above)]
+            met = self.careful and any(one not in values for one in told)
         if isinstance(criterion.check, FigureCheck):
             met = f"{criterion.check.near[0]} is {criterion.check.value:g}" in brief.answer
         if self.blind_to and self.blind_to == words:
