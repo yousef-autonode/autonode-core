@@ -5,7 +5,7 @@ python tools/small_run.py --modal    sends its news through Modal, as a run on G
                                      python jobs/live.py shows it from any computer
 
 It teaches a very small model to put notes into the right box, from the first missed notes to the
-release. Nothing is rented, so it costs nothing.
+release. Nothing is rented, so it costs nothing. It needs pip install -e '.[local,dev]' first.
 """
 
 import argparse
@@ -82,7 +82,7 @@ def main() -> None:
         print(f"The live page: {server.link}", flush=True)
         if not args.no_browser:
             webbrowser.open(server.link)
-    print("The whole run takes about half an hour. Ctrl and C ends it.", flush=True)
+    print("The whole run takes about ten minutes. Ctrl and C ends it.", flush=True)
     try:
         print("The run ended.", run(folder, sheets), flush=True)
         while not (args.leave or args.modal):

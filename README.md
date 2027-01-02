@@ -88,6 +88,9 @@ request ended, what the systems held before and after, and what their experts wo
 of the server. `tests/test_local_path.py` goes through all of it with a tiny model, in about a
 minute. A real model needs far more memory and time.
 
+`pip install -e ".[local,dev]"` and then `python tools/small_run.py` shows the live page with a
+real small run on it, from the first missed requests to the release.
+
 ## GPU jobs
 
 Files in `jobs/` run on Modal, started from GitHub Actions. Pushing a branch named `run/<job>` runs
