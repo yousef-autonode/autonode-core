@@ -17,7 +17,7 @@ from autonode_core.environments import Case, Limits, Receipt, Simulator, ToolFai
 from autonode_core.environments.runner import Step
 from autonode_core.environments.simulator import State
 from autonode_core.errors import ContractError
-from autonode_core.evaluation import Grader
+from autonode_core.evaluation import CaseScore, Grader
 from autonode_core.guard import Effect, Guard, StepCheck, oversee
 from autonode_core.models import Decoding
 from autonode_core.rubrics import (
@@ -153,6 +153,13 @@ class Workflow:
     # The longest reply, and the longest request with everything around it, in tokens.
     reply_tokens: int = 512
     prompt_tokens: int = 4096
+
+    # What practice pays for a score, if neither the outcome nor a rubric's points say it well. Its
+    # docstring says it in words, for people who watch.
+    pay: Callable[[CaseScore], float | None] | None = None
+    # How many cases of each test are also done one at a time, to measure how long a reply takes.
+    # 100 are about 500 replies, so the slowest twentieth is about 25 of them.
+    timed: int = 100
 
     # Who may do what. The simulator then has the same guard as the real systems.
     guard: Guard | None = None

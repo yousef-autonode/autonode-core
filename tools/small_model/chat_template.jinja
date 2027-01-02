@@ -1,0 +1,15 @@
+<|begin|>{%- for message in messages %}
+{%- if message.role == 'assistant' %}<|head|>assistant<|/head|>
+
+{{ message.content }}{% for call in message.tool_calls or [] %}<tool_call>
+{{ {'name': call.function.name, 'arguments': call.function.arguments} | tojson }}
+</tool_call>{% endfor %}<|eot|>
+{%- else %}<|head|>{{ 'ipython' if message.role == 'tool' else message.role }}<|/head|>
+
+{{ message.content }}
+{%- if loop.first and tools %}{% for tool in tools %}
+
+{{ tool | tojson }}{% endfor %}{% endif %}<|eot|>
+{%- endif %}{% endfor %}{% if add_generation_prompt %}<|head|>assistant<|/head|>
+
+{% endif %}

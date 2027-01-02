@@ -2,7 +2,7 @@
 
 import shutil
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -12,7 +12,7 @@ from autonode_core.agents.harness import Harness
 from autonode_core.contracts import Method
 from autonode_core.environments import Case, Simulator
 from autonode_core.errors import ContractError
-from autonode_core.evaluation import Grader
+from autonode_core.evaluation import CaseScore, Grader
 from autonode_core.models.manifest import ModelManifest
 from autonode_core.models.template import load_tokenizer, prints_call_names, unfit
 from autonode_core.training import shown
@@ -79,6 +79,7 @@ def teach(
     workers: Sequence[Worker] = (),
     teacher: tuple[ModelManifest, Path] | None = None,
     harness: Harness | None = None,
+    pay: Callable[[CaseScore], float | None] | None = None,
 ) -> tuple[dict[str, Any], ModelManifest]:
     """Train start with this method and save the result in output/model.
 
@@ -86,7 +87,7 @@ def teach(
     workers are for reinforcement learning on a machine that cannot make its own attempts. Without
     a graphics card this process makes them, one at a time. teacher is the stronger model, for
     learning from it word by word. harness is the agent that the model works for, if that is
-    not Core's own.
+    not Core's own. pay is what practice pays for a score, if the usual way does not fit the work.
 
     If there was nothing to learn, the result is start itself.
     """
@@ -116,7 +117,7 @@ def teach(
         if not workers and not torch.cuda.is_available():
             workers = [LocalWorker(folder, manifest, job.max_reply_tokens)]
         practised = job, manifest, folder, *work, lesson.cases, output
-        metrics = reinforce(*practised, workers=workers, harness=harness)
+        metrics = reinforce(*practised, reward=pay, workers=workers, harness=harness)
     elif not lesson.demonstrations:
         raise ContractError("empty_lesson", "no verified attempts to learn from")
     elif method is Method.SELF_DISTILLATION:

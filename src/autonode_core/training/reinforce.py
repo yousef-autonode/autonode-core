@@ -137,7 +137,7 @@ def reinforce(
             "revision": simulator.revision,
             "tools": [{"name": tool.name, "about": tool.description} for tool in spec.tools],
             "most_steps": job.max_turns,
-            "reward": "one of its own" if reward else POINTS_PAID if by_rubric else OUTCOME_PAID,
+            "reward": _in_words(reward) if reward else POINTS_PAID if by_rubric else OUTCOME_PAID,
             "judge": grader.version,
             "agent": harness.version if harness else None,
         }
@@ -302,6 +302,10 @@ def reinforce(
         if torch.cuda.is_available()
         else None,
     }
+
+
+def _in_words(reward: Callable[[CaseScore], float | None]) -> str:
+    return " ".join((reward.__doc__ or "one of its own").split())
 
 
 def _both_scores(

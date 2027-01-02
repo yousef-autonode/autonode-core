@@ -5,6 +5,7 @@ writes on it, so nothing needs to be shared or locked between machines. Saying s
 open sheet does nothing, and a sheet that cannot be saved never holds up the work.
 """
 
+import gzip
 import json
 import logging
 import math
@@ -26,6 +27,8 @@ EVERY = 10.0
 ANSWERS, NOTES, POINTS, LESSONS = 24, 200, 2000, 2
 COURSE = 500
 LONGEST = 2000
+# In what a step learns from. Records that are cut off cannot be compared with each other.
+LONGEST_RECORD = 8000
 # Sheets hold people's requests, and what was said there is kept properly elsewhere.
 KEPT_SECONDS = 7 * 24 * 3600
 # How long the end of a job waits for its last news to be saved. Once that was not enough, later
@@ -85,6 +88,49 @@ class Folder:
         for path in self.path.glob("*.json"):
             if now - path.stat().st_mtime > KEPT_SECONDS:
                 path.unlink(missing_ok=True)
+
+
+class Keeping:
+    """A store that also keeps every version of a sheet, so that a run can be played back later.
+    Without this only the last version stays, and with it the words of the last steps."""
+
+    def __init__(self, store: Store, folder: Path) -> None:
+        self._store, self._folder = store, folder
+        self._moved: dict[str, Any] = {}
+
+    def write(self, name: str, text: str) -> None:
+        self._keep(name, text)
+        self._store.write(name, text)
+
+    def names(self) -> list[str]:
+        return self._store.names()
+
+    def read(self, name: str) -> str | None:
+        return self._store.read(name)
+
+    @harmless
+    def _keep(self, name: str, text: str) -> None:
+        moved = json.loads(text)["moved"]
+        if self._moved.get(name) == moved:
+            return  # Only a sign of life.
+        self._folder.mkdir(parents=True, exist_ok=True)
+        # Each version is complete by itself, so a crash costs the last one at most.
+        with gzip.open(self._folder / f"{name}.jsonl.gz", "at", encoding="utf-8") as kept:
+            kept.write(f"{text}\n")
+        self._moved[name] = moved
+
+
+def versions(folder: Path) -> Iterator[tuple[str, dict[str, Any]]]:
+    """Everything that Keeping kept, in the order in which it was written."""
+    found = []
+    for path in folder.glob("*.jsonl.gz"):
+        try:
+            with gzip.open(path, "rt", encoding="utf-8") as kept:
+                for line in kept:
+                    found.append((path.name.removesuffix(".jsonl.gz"), json.loads(line)))
+        except (EOFError, gzip.BadGzipFile, json.JSONDecodeError):
+            _LOG.warning("the last news in %s is cut off", path.name)
+    yield from sorted(found, key=lambda one: one[1]["seen"])
 
 
 class Sheet:
@@ -155,7 +201,7 @@ class Sheet:
 
     def lesson(self, step: int, sort: str, items: Sequence[Mapping[str, Any]]) -> None:
         with self._telling() as told:
-            made = {"step": step, "sort": sort, "items": _plain(items)}
+            made = {"step": step, "sort": sort, "items": _plain(items, LONGEST_RECORD)}
             told["lessons"] = [*told["lessons"], made][-LESSONS:]
 
     def note(self, text: str, alarm: bool) -> None:
@@ -214,14 +260,14 @@ class Sheet:
             self._over.wait(self._every)
 
 
-def _plain(value: Any) -> Any:
+def _plain(value: Any, longest: int = LONGEST) -> Any:
     """Cut to a size that a page can show."""
     if isinstance(value, str):
-        return value if len(value) <= LONGEST else f"{value[:LONGEST]} ..."
+        return value if len(value) <= longest else f"{value[:longest]} ..."
     if isinstance(value, Mapping):
-        return {str(name): _plain(one) for name, one in value.items()}
+        return {str(name): _plain(one, longest) for name, one in value.items()}
     if isinstance(value, (list, tuple, set, frozenset)):
-        return [_plain(one) for one in value]
+        return [_plain(one, longest) for one in value]
     # A browser cannot read these.
     if isinstance(value, float) and not math.isfinite(value):
         return None

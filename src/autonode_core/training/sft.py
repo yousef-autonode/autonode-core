@@ -62,6 +62,8 @@ class TrainingJob(Contract):
     seed: int = 0
     epochs: int = Field(default=2, ge=1)
     batch_size: int = Field(default=8, ge=1)
+    # Batches before each update, for examples so long that few fit at once. Supervised only.
+    accumulate: int = Field(default=1, ge=1)
     learning_rate: float = Field(default=1e-4, gt=0)
     warmup_steps: int = Field(default=10, ge=0)
     max_tokens: int = Field(default=4096, ge=1)
@@ -165,6 +167,7 @@ def train(
         output_dir=str(output),
         num_train_epochs=job.epochs,
         per_device_train_batch_size=job.batch_size,
+        gradient_accumulation_steps=job.accumulate,
         learning_rate=job.learning_rate,
         warmup_steps=job.warmup_steps,
         lr_scheduler_type="cosine",

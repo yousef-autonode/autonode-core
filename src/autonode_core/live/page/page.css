@@ -81,6 +81,7 @@ button.rows:hover,button.rows[aria-pressed=true]{background:var(--fill)}
 .serious_error{background:var(--sun);border-color:var(--sun)!important;color:#0A303C}
 .not_clear{background:var(--unclear);border-color:var(--unclear)!important;color:#0A303C}
 .card{background:var(--deep);border-radius:14px;padding:22px 24px;align-self:start;min-width:0}
+.card .long{max-height:360px;overflow:auto}
 .card .quote{font-size:18px;line-height:1.35;margin-bottom:16px;max-height:220px;overflow:auto}
 .tries{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:8px;margin-bottom:18px}
 .tries button{height:44px;border-radius:8px;border:1px solid;text-align:center;font-weight:600;padding:0}

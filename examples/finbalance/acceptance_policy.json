@@ -1,0 +1,18 @@
+{
+  "scope_id": "demo_customer",
+  "task_family": "finbalance",
+  "version": 1,
+  "incumbent": "Qwen/Qwen3.5-4B@851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a",
+  "minimum_gain": 0.05,
+  "confidence": 0.95,
+  "minimum_cases": 100,
+  "unacceptable_errors": [],
+  "maximum_unacceptable_rate": 0.01,
+  "maximum_slice_loss": null,
+  "retention_checks": [],
+  "maximum_latency_ms": 120000,
+  "maximum_invalid_output_rate": 0.01,
+  "allowed_automation": [],
+  "automatic_release_evidence": [],
+  "approved_by": "nobody"
+}

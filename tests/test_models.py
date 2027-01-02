@@ -54,7 +54,9 @@ class ScriptedModel:
         self.requests.append(json.loads(json.dumps([messages, tools])))
         # Notes from earlier work may stand below the request.
         request = messages[1]["content"].split(f"\n\n{QUOTED}")[0]
-        inputs = dict(line.split(": ", 1) for line in request.split("\n"))
+        # The only input of some work is a text of many lines.
+        lines = [request] if request.startswith("packet: ") else request.split("\n")
+        inputs = dict(line.split(": ", 1) for line in lines)
         history = []
         for asked, answered in zip(messages[2::2], messages[3::2], strict=True):
             call, result = asked["tool_calls"][0], json.loads(answered["content"])

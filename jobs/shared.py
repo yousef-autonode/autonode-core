@@ -136,7 +136,7 @@ def watched(limit: float) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
             about |= {"call": call, "most_still_seconds": STALL_SECONDS}
             try:
                 with (
-                    live.working(step, Sheets(of), **about),
+                    live.working(step, live.Keeping(Sheets(of), WEIGHTS / "live" / of), **about),
                     watching(Progress(limit, beat, functools.partial(say, "will take"))),
                 ):
                     return function(*args, **kwargs)

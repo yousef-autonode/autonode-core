@@ -7,6 +7,7 @@ from typing import Any
 from autonode_core import live
 from autonode_core.contracts import Method
 from autonode_core.environments import Case
+from autonode_core.environments.simulator import State
 from autonode_core.models.engine import Message
 from autonode_core.training.demonstrations import Demonstration
 from autonode_core.training.rollouts import Rollout, by_task
@@ -112,15 +113,17 @@ def tasks(
     cases: Sequence[Case],
     rollouts: Sequence[Rollout],
     earned: Sequence[float | None],
-    ends: Sequence[Mapping[str, Any]],
+    outcomes: Sequence[Mapping[str, Any]],
     attempts: int,
 ) -> Shown:
     """Each task of a step with every attempt at it. The right end is for the judge, and no model
     ever sees it."""
     found = []
-    for number, end in enumerate(ends):
+    for number, end in enumerate(outcomes):
         same = range(number * attempts, min((number + 1) * attempts, len(rollouts)))
         case, made = cases[same[0]], []
+        ends = [case.expected_state, *(rollouts[n].receipt.final_state for n in same)]
+        alike = _untouched(case.initial_state, ends)
         for n in same:
             receipt = rollouts[n].receipt
             changed = receipt.final_state != case.initial_state
@@ -129,18 +132,39 @@ def tasks(
                     **live.attempt(receipt, rollouts[n].score),
                     "ended": end["attempts"][n - same[0]][0],
                     "reward": earned[n],
-                    "after": live.as_text(receipt.final_state) if changed else None,
+                    "after": _without(receipt.final_state, alike) if changed else None,
                 }
             )
         found.append(
             {
                 "case": case.case_id,
                 "kinds": case.slices,
-                "asked": live.as_text(case.inputs),
-                "before": live.as_text(case.initial_state),
-                "right_end": live.as_text(case.expected_state),
+                "asked": _asked(case),
+                "before": _without(case.initial_state, alike),
+                "right_end": _without(case.expected_state, alike),
                 "faults": {tool: str(fault) for tool, fault in case.faults.items()},
                 "attempts": made,
             }
         )
     return found
+
+
+def _asked(case: Case) -> str:
+    """Documents as they are read, and not as JSON, where every new line is a sign."""
+    if any("\n" in value for value in case.inputs.values() if isinstance(value, str)):
+        return "\n".join(f"{name}: {live.as_text(one)}" for name, one in case.inputs.items())
+    return live.as_text(case.inputs)
+
+
+def _untouched(before: State, ends: Sequence[State]) -> set[str]:
+    """Parts of long records that nobody changed or should have. Records that are cut off cannot be
+    compared, so these leave room for the others."""
+    if all(len(live.as_text(state)) <= live.LONGEST for state in (before, *ends)):
+        return set()
+    return {
+        name for name in before if all(name in end and end[name] == before[name] for end in ends)
+    }
+
+
+def _without(state: State, names: set[str]) -> str:
+    return live.as_text({name: part for name, part in state.items() if name not in names})

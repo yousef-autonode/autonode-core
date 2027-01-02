@@ -11,7 +11,7 @@ from pathlib import Path
 from autonode_core.environments import Case
 from autonode_core.loop import CaseSets, Exams, Workflow
 from autonode_core.selection import Repair
-from autonode_testbench import guards, helpdesk, invoices
+from autonode_testbench import finbalance, guards, helpdesk, invoices
 from autonode_testbench.family import Family
 from autonode_testbench.helpdesk import HELPDESK, generate_cases
 from autonode_testbench.measure import DEVELOPMENT, DEVELOPMENT_REWORDED
@@ -19,6 +19,7 @@ from autonode_testbench.practice import practice_cases, worked_by_expert
 from autonode_testbench.wording import PRACTICE, STANDARD, Wording
 
 WORKFLOWS = {
+    "finbalance": finbalance.WORKFLOW,
     "helpdesk": Workflow(
         spec=helpdesk.task_spec(),
         simulator=helpdesk.HelpdeskSimulator(),

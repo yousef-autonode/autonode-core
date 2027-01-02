@@ -293,6 +293,9 @@ export function readable(text) {
 function flat(value, path = [], found = new Map()) {
   if (value !== null && typeof value === "object" && !Array.isArray(value)) {
     for (const [name, one] of Object.entries(value)) flat(one, [...path, name], found);
+  } else if (Array.isArray(value) && value.length && value.every((one) => one !== null && typeof one === "object" && !Array.isArray(one))) {
+    // A list of records gets a row for each of them.
+    value.forEach((one, i) => found.set([...path, i + 1].join(" "), Object.values(one).map((part) => [part].flat().join(" and ")).join(", ")));
   } else {
     found.set(path.join(" / "), Array.isArray(value) ? value.map((one) =>
       typeof one === "object" ? JSON.stringify(one) : one).join(", ") || "None" : String(value ?? "None"));

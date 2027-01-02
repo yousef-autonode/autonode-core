@@ -1,6 +1,8 @@
 from autonode_core.live.server import Watching
 from autonode_core.live.sheet import (
+    LONGEST,
     Folder,
+    Keeping,
     Sheet,
     Store,
     about,
@@ -19,13 +21,16 @@ from autonode_core.live.sheet import (
     sealed,
     thing,
     told,
+    versions,
     watched,
     working,
 )
 from autonode_core.live.view import View
 
 __all__ = [
+    "LONGEST",
     "Folder",
+    "Keeping",
     "Sheet",
     "Store",
     "View",
@@ -46,6 +51,7 @@ __all__ = [
     "sealed",
     "thing",
     "told",
+    "versions",
     "watched",
     "working",
 ]

@@ -32,9 +32,6 @@ from autonode_core.training import (
     teacher_attempts,
 )
 
-# About 500 replies, so the slowest twentieth is about 25 of them.
-TIMED = 100
-
 
 class Asked(Contract):
     """Attempts wanted from a model, and everything that decides how they turn out."""
@@ -110,7 +107,7 @@ def measure_sets(
     workflow: Workflow,
     engine: Engine,
     sets: Sets,
-    timed: int = TIMED,
+    timed: int | None = None,
     notes: Mapping[str, str] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Runs on the worker. For each set the receipts, and how slow the slowest twentieth is.
@@ -118,6 +115,7 @@ def measure_sets(
     notes is what the model would find in its memory, by the message that opens the request."""
     if notes is not None:
         engine = Corrected(engine, notes)
+    timed = workflow.timed if timed is None else timed
     counts = [len(cases) for cases in sets.values()]
     progress.expect(sum(count + ALONE * min(count, timed) for count in counts))
     found, decoding = {}, workflow.decoding

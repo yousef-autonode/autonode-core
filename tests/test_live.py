@@ -315,3 +315,22 @@ def test_only_someone_with_the_code_sees_anything(tmp_path: Path) -> None:
         server.server_close()
     with pytest.raises(ContractError, match="HTTPS"):
         Watching(("0.0.0.0", 0), View(Folder(tmp_path)))
+
+
+def test_every_version_of_a_sheet_is_kept_for_later(tmp_path: Path) -> None:
+    clock, kept = Clock(), tmp_path / "kept"
+    store = live.Keeping(Folder(tmp_path / "now"), kept)
+    job = Sheet(store, "job", "train/a", clock, every=1000)
+    for step in (1, 2, 3):
+        clock.now += 1
+        job.lesson(step, "tasks", [{"asked": f"question {step}"}])
+        job.save()
+        job.save()  # Nothing new, so nothing is added.
+    job.close()
+    found = [told["lessons"][-1]["step"] for _, told in live.versions(kept) if told["lessons"]]
+    assert sorted(set(found)) == [1, 2, 3] and len(found) <= 4
+    assert len(json.loads(str(store.read(job.file)))["lessons"]) == 2
+    # One that was cut off while it was written does not hide the rest.
+    [path] = kept.iterdir()
+    path.write_bytes(path.read_bytes()[:-9])
+    assert len(list(live.versions(kept))) >= 3

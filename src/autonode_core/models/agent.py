@@ -189,6 +189,8 @@ def tool_definitions(task: dict[str, Any]) -> list[dict[str, Any]]:
 def _read_arguments(raw: str) -> dict[str, JsonValue] | None:
     try:
         value = json.loads(raw)
-    except ValueError:
+        # Python also reads numbers without an end, which no record can hold.
+        json.dumps(value, allow_nan=False)
+    except (ValueError, RecursionError):
         return None
     return value if isinstance(value, dict) else None

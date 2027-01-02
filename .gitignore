@@ -8,3 +8,4 @@ dist/
 *.sqlite
 .env
 output/
+data/

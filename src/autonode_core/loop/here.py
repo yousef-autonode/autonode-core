@@ -114,6 +114,7 @@ class Here:
                 (),
                 self._teacher,
                 chosen.harness,
+                chosen.pay,
             )
             return json.loads(json.dumps(metrics, default=str)), made.model_dump_json()
 

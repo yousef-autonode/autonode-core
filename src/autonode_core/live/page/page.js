@@ -170,6 +170,8 @@ function story(run, way, stage) {
   if (run.ending && !run.look) return [data.ENDINGS[run.ending]?.[0] ?? words(run.ending), data.plain(run.reason ?? "")];
   if (stage === "curate") {
     const live = data.stageOf(run, "curate")?.live;
+    const used = data.stageOf(run, "curate")?.used;
+    if (live === 0 && used) return [`${whole(used)} worked examples gathered`, "This run learns from prepared work, not from live requests."];
     return live === undefined
       ? ["Gathering live work", "Core collects what the model in use did and how it ended."]
       : [`${whole(live)} live requests gathered`, "Every grain is work that was really done."];
@@ -216,7 +218,7 @@ function story(run, way, stage) {
     ];
   }
   const loss = scene.lossAt(job, scene.box(innerWidth));
-  if (!loss) return [over ? "No course was written down" : "The lesson is about to begin", `${name}. ${data.methodName(job.about.method)}.`];
+  if (!loss) return [over ? "No course was written down" : "The lesson is about to begin", `${name}. ${job.about.method ? data.methodName(job.about.method) : "The model is loading"}.`];
   return [
     `${over ? "It learned from examples. Loss ended at" : "Learning from examples. Loss is"} ${data.small(loss.now)}`,
     `It was ${data.small(loss.first)} at the start, and lower is better. ${percent(clamp(loss.far))} of this lesson done. ${name}.`,
@@ -457,7 +459,7 @@ function inside({ job, steps, step, full, items, item, attempt, held, rl, pick }
 function taught(one, job) {
   return [
     el("h3", {}, "The answer it learns"),
-    el("p.text", {}, one.taught),
+    el("p.text.long", {}, one.taught),
     one.note ? el("p.text.line.small", {}, el("b", {}, "The note it saw: "), one.note) : null,
     job.about.taught_by ? el("p.soft.small.line", {}, `Comes from: ${job.about.taught_by}.`) : null,
   ];
@@ -472,8 +474,8 @@ function tried(task, number, pick) {
     el("div.pair.strong", {}, el("span", {}, `Try ${number + 1} of ${task.attempts.length}`),
       el(`span${one.ended === "serious_error" ? ".hot" : one.ended === "solved" ? ".go" : ""}`, {}, `${data.END_WORDS[one.ended]}, ${earned}`)),
     one.did ? el("ol.steps", {}, one.did.map((step, i) =>
-      el("li.line", {}, el("span.soft", {}, String(i + 1)), el("div.text", {}, step.call, el("div.soft.small", {}, step.got))))) : null,
-    one.said ? el("p.line.text", {}, el("b", {}, "It said: "), one.said) : null,
+      el("li.line", {}, el("span.soft", {}, String(i + 1)), el("div.text.long", {}, step.call, el("div.soft.small", {}, step.got))))) : null,
+    one.said ? el("p.line.text.long", {}, el("b", {}, "It said: "), one.said) : null,
     one.errors?.length ? el("p.line.hot", {}, one.errors.map(words).join(", ")) : null,
     one.missing?.length ? el("p.line", {}, el("b", {}, "Left out: "), one.missing.map(words).join(", ")) : null,
   ];

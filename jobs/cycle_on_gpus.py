@@ -33,6 +33,8 @@ TEACHER = "teacher"
 BASE = "models/qwen3.5-4b.json"
 # The most one method may use for one full trial, and a little more to load and save.
 TRIAL_SECONDS = 3 * 60 * 60
+# Long exams with long answers take most of it.
+MEASURE_SECONDS = 150 * 60
 GIVE_UP_SECONDS = 4 * 60 * 60
 # GitHub takes its machine away after six hours, and the longest job takes 200 minutes. After this
 # long nothing new is started. .github/workflows/gpu-job.yml then carries on with a new machine.
@@ -100,6 +102,7 @@ def teach_once(
             WEIGHTS / "candidates" / name,
             teacher=teacher,
             harness=workflow.harness,
+            pay=workflow.pay,
         )
         weights.commit()
         return metrics, exported.model_dump_json()
@@ -177,10 +180,10 @@ def _folder(model: str) -> tuple[Path, Any]:
 @app.function(
     image=serving.add_local_python_source("cycle_on_gpus", "teacher_run"),
     gpu=CARD,
-    timeout=60 * 60,
+    timeout=MEASURE_SECONDS,
     **{**common, "max_containers": 5},
 )
-@watched(60 * 60)
+@watched(MEASURE_SECONDS)
 def measure_once(
     key: str,
     work: str,
